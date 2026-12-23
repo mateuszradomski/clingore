@@ -61,6 +61,7 @@ The nearest `clok.json`, from the working directory upwards. Flags win over it. 
   },
   "linter": {
     "rules": {
+      "unsafeVariable": "error",
       "unusedVariable": "warn",
       "undefinedPredicate": "error",
       "unusedPredicate": "warn"
@@ -90,6 +91,21 @@ A program is not judged when some of it cannot be known: a file does not parse, 
 includes a file that is not listed. The output says so.
 
 ## Lint rules
+
+### `lint/unsafeVariable`
+
+```prolog
+owner(X, Y) :- actor(X), not blocked(Y).
+```
+
+Nothing gives `Y` a value, so clingo refuses the program. It says so for the first bad program it loads; clok points at
+each such variable in all files, without the other files or `#const`s of the program.
+
+This follows clingo 5.8, down to `X = 1..N`, `N = #count { .. }` and `0 < X, X < 9`. When the answer depends on something
+clok cannot see, it stays silent: theory atoms, pools with variables (`p(X;Y)`), factors that are constants (`n*X`),
+negated chains (`not 0 < X < 5`), and arithmetic next to a comparison of constants only (`n > 3`). The other way around
+there is one exception: clingo accepts anything in a rule whose numbers can never fit, such as `X > 5, X < 1`, and clok
+may still report it. A variable that is reported here is not also reported as unused.
 
 ### `lint/unusedVariable`
 

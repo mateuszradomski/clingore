@@ -134,6 +134,11 @@ test "lint reports files in order and fails only for errors" {
 
 test "lint takes its levels from the configuration" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/unsafe.json", b"{\"linter\":{\"rules\":{\"unsafeVariable\":\"warn\"}}}")?
+        std.sys.Stdio.Capture.feed_text("a(X).")
+        let warned = run_captured(["lint", "--config-path", "/unsafe.json", "--stdin-file-path", "x.lp"])?
+        assert warned.code == EXIT_OK
+        assert warned.out.contains("x.lp:1:3 lint/unsafeVariable")
         for (level, code) in [("off", EXIT_OK), ("warn", EXIT_OK), ("error", EXIT_FOUND), ("loud", EXIT_USAGE)] {
             std.sys.Fs.write("/c.json", std.bytes.of_str("{\"linter\":{\"rules\":{\"unusedVariable\":\"$level\"}}}"))?
             std.sys.Stdio.Capture.feed_text("a(X) :- b(X, Y).")

@@ -27,6 +27,11 @@ pub fn Linter.unused_variables(mut l: Linter, source: [u8], mut tree: clok.synta
         let span = tree.token(occurrences.token).span
         // An underscore in front says that it is on purpose.
         if source[span.start.to_u64()] == '_' { continue }
+        // A variable without a value is the bigger problem, and mending it often mends this one.
+        if (try l.unsafe_tokens.binary_search(occurrences.token)).is_ok() {
+            l.suppressions.leave_undecided(.UnusedVariable)
+            continue
+        }
         if l.suppressions.silences(.UnusedVariable) { continue }
         tree.link()
         l.report(.UnusedVariable, unused_variable(source, tree, occurrences.token))

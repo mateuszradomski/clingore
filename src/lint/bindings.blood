@@ -1,0 +1,195 @@
+/// Finds out which variables have a value, from implications such as "once Y and Z have one, so has
+/// X". Each implication waits for a count to run out, so the time taken is linear in their size.
+namespace clok.lint
+
+/// Like clingo, a variable also gets its values from a lower and an upper bound: `0 < X, X < 5`.
+@derive(Copy, Eq)
+pub enum Fact { Value, Lower, Upper }
+
+priv const FACT_COUNT: u64 = 3
+
+/// How a variable counts in a sum. `Either` when that depends on a constant nobody knows yet.
+@derive(Copy, Eq)
+pub enum Sign { Plus, Minus, Either }
+
+@derive(Copy)
+priv struct Term {
+    slot: u32
+    sign: Sign
+    /// Whether the implication may say something about it, or only looks at it.
+    can_gain: bool
+}
+
+@derive(Copy)
+priv struct Implication {
+    /// A sum that is at least some number, instead of an assignment.
+    is_sum: bool
+    /// How many facts it still waits for.
+    missing: u32
+    /// Its part of `terms`. For an assignment, what gets a value.
+    start: u32
+    end: u32
+}
+
+@derive(Copy)
+priv struct Watcher {
+    implication: u32
+    next: u32
+}
+
+/// Variables are slots, numbered from 0.
+pub struct Bindings {
+    priv implications: Vec<Implication>
+    priv terms: Vec<Term>
+    priv watchers: Vec<Watcher>
+    /// For each fact about each slot: whether it holds, and the latest of its `watchers`.
+    priv is_known: Vec<bool>
+    priv watched_by: Vec<u32>
+    /// For each slot, its latest term. Finds a variable that a sum already has.
+    priv latest_term: Vec<u32>
+    /// Facts that hold, but nobody was told yet.
+    priv news: Vec<u32>
+}
+
+pub fn Bindings.new() -> Bindings {
+    Bindings { implications: [], terms: [], watchers: [], is_known: [], watched_by: [], latest_term: [], news: [] }
+}
+
+pub fn Bindings.reset(mut b: Bindings, slot_count: u64) {
+    b.implications.clear()
+    b.terms.clear()
+    b.watchers.clear()
+    b.is_known.clear()
+    b.watched_by.clear()
+    b.latest_term.clear()
+    b.news.clear()
+    for _ in 0..slot_count {
+        b.latest_term.push(clok.syntax.NONE)
+        for _ in 0..FACT_COUNT {
+            b.is_known.push(false)
+            b.watched_by.push(clok.syntax.NONE)
+        }
+    }
+}
+
+priv fn index_of(slot: u32, fact: Fact) -> u32 {
+    let offset: u32 = match fact {
+        .Value => 0
+        .Lower => 1
+        .Upper => 2
+    }
+    slot * FACT_COUNT.to_u32() + offset
+}
+
+pub fn Bindings.has_value(b: Bindings, slot: u32) -> bool { b.is_known[index_of(slot, .Value).to_u64()] }
+
+pub fn Bindings.learn(mut b: Bindings, slot: u32, fact: Fact) {
+    let index = index_of(slot, fact)
+    if b.is_known[index.to_u64()] { return }
+    b.is_known[index.to_u64()] = true
+    b.news.push(index)
+}
+
+/// Begins an implication; `needs`, `gives` or `add_term` fill it in.
+pub fn Bindings.open(mut b: Bindings, is_sum: bool) {
+    let start = b.terms.len().to_u32()
+    b.implications.push(Implication { is_sum, missing: 0, start, end: start })
+}
+
+pub fn Bindings.needs(mut b: Bindings, slot: u32, fact: Fact) {
+    let last = b.implications.len() - 1
+    b.implications[last].missing += 1
+    let index = index_of(slot, fact).to_u64()
+    b.watchers.push(Watcher { implication: last.to_u32(), next: b.watched_by[index] })
+    b.watched_by[index] = (b.watchers.len() - 1).to_u32()
+}
+
+pub fn Bindings.gives(mut b: Bindings, slot: u32) {
+    let last = b.implications.len() - 1
+    assert !b.implications[last].is_sum
+    b.terms.push(Term { slot, sign: .Either, can_gain: true })
+    b.implications[last].end = b.terms.len().to_u32()
+}
+
+pub fn Bindings.add_term(mut b: Bindings, slot: u32, sign: Sign, can_gain: bool) {
+    let last = b.implications.len() - 1
+    assert b.implications[last].is_sum
+    let known = b.latest_term[slot.to_u64()]
+    if known != clok.syntax.NONE && known >= b.implications[last].start {
+        // `X - X` may leave nothing of X, `2 * X - X` does not.
+        if b.terms[known.to_u64()].sign != sign { b.terms[known.to_u64()].sign = .Either }
+        return
+    }
+    b.latest_term[slot.to_u64()] = b.terms.len().to_u32()
+    b.terms.push(Term { slot, sign, can_gain })
+    b.implications[last].end = b.terms.len().to_u32()
+}
+
+/// What a term of a sum has to have, so that the sum limits the others: nothing for `Either`.
+priv fn needed_by(sign: Sign) -> Option<Fact> {
+    match sign {
+        .Plus => .Some(.Upper)
+        .Minus => .Some(.Lower)
+        .Either => .None
+    }
+}
+
+/// Ends a sum, whose signs are only known now. False when there may be no variable left in it.
+pub fn Bindings.close_sum(mut b: Bindings) -> bool {
+    let sum = b.implications[b.implications.len() - 1]
+    assert sum.is_sum
+    let has_variable = false
+    for index in sum.start..sum.end {
+        let term = b.terms[index.to_u64()]
+        if needed_by(term.sign) is .Some(fact) {
+            has_variable = true
+            b.needs(term.slot, fact)
+        }
+    }
+    has_variable
+}
+
+/// Draws every conclusion there is.
+pub fn Bindings.conclude(mut b: Bindings) {
+    for index in 0..b.implications.len() { b.fire(index) }
+    while b.news.len() > 0 {
+        let last = b.news.len() - 1
+        let index = b.news[last]
+        b.news.truncate(last)
+        let slot = index / FACT_COUNT.to_u32()
+        let has_bounds = b.is_known[index_of(slot, .Lower).to_u64()] && b.is_known[index_of(slot, .Upper).to_u64()]
+        if has_bounds { b.learn(slot, .Value) }
+        let watcher = b.watched_by[index.to_u64()]
+        while watcher != clok.syntax.NONE {
+            let current = b.watchers[watcher.to_u64()]
+            assert b.implications[current.implication.to_u64()].missing > 0
+            b.implications[current.implication.to_u64()].missing -= 1
+            b.fire(current.implication.to_u64())
+            watcher = current.next
+        }
+    }
+}
+
+/// Each implication gets here with one fact and with none missing only once, which bounds the work.
+priv fn Bindings.fire(mut b: Bindings, index: u64) {
+    let implication = b.implications[index]
+    if implication.missing > 1 { return }
+    if implication.missing == 1 && !implication.is_sum { return }
+    for at in implication.start..implication.end {
+        let term = b.terms[at.to_u64()]
+        if !term.can_gain { continue }
+        if !implication.is_sum {
+            b.learn(term.slot, .Value)
+            continue
+        }
+        // A sum limits a term when all the others are limited.
+        if implication.missing == 1 && !b.is_last_missing(term) { continue }
+        if !(term.sign is .Minus) { b.learn(term.slot, .Lower) }
+        if !(term.sign is .Plus) { b.learn(term.slot, .Upper) }
+    }
+}
+
+priv fn Bindings.is_last_missing(b: Bindings, term: Term) -> bool {
+    let .Some(fact) = needed_by(term.sign) else { return false }
+    !b.is_known[index_of(term.slot, fact).to_u64()]
+}

@@ -3,30 +3,32 @@
 namespace clok.lint
 
 @derive(Copy, Eq)
-pub enum Rule { UnusedVariable, UndefinedPredicate, UnusedPredicate }
+pub enum Rule { UnsafeVariable, UnusedVariable, UndefinedPredicate, UnusedPredicate }
 
-pub const RULES: [Rule; 3] = [.UnusedVariable, .UndefinedPredicate, .UnusedPredicate]
+pub const RULES: [Rule; 4] = [.UnsafeVariable, .UnusedVariable, .UndefinedPredicate, .UnusedPredicate]
 
 @derive(Copy, Eq)
 pub enum Level { Off, Warn, Error }
 
 /// How seriously each rule is taken, at its `Rule.index`.
 @derive(Copy)
-pub struct Levels { pub by_rule: [Level; 3] }
+pub struct Levels { pub by_rule: [Level; 4] }
 
-pub const LEVELS_DEFAULT: Levels = Levels { by_rule: [.Warn, .Error, .Warn] }
+pub const LEVELS_DEFAULT: Levels = Levels { by_rule: [.Error, .Warn, .Error, .Warn] }
 
 pub fn Rule.index(rule: Rule) -> u64 {
     match rule {
-        .UnusedVariable => 0
-        .UndefinedPredicate => 1
-        .UnusedPredicate => 2
+        .UnsafeVariable => 0
+        .UnusedVariable => 1
+        .UndefinedPredicate => 2
+        .UnusedPredicate => 3
     }
 }
 
 /// What diagnostics and suppressions call the rule. The configuration leaves out the `lint/`.
 pub fn Rule.category(rule: Rule) -> str {
     match rule {
+        .UnsafeVariable => "lint/unsafeVariable"
         .UnusedVariable => "lint/unusedVariable"
         .UndefinedPredicate => "lint/undefinedPredicate"
         .UnusedPredicate => "lint/unusedPredicate"

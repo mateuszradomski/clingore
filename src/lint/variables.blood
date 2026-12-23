@@ -1,0 +1,346 @@
+/// The variables of one statement: where they occur, which occurrences are the same variable, and how
+/// each one is wrapped in its term.
+namespace clok.lint
+
+/// The scope of variables that belong to the statement as a whole. Any other scope is the index of
+/// the node it spans: an element of an aggregate, or a literal with a condition.
+pub const SCOPE_STATEMENT: u32 = clok.syntax.NONE
+/// Not looked at: theory atoms, whose meaning is not known.
+pub const SCOPE_IGNORED: u32 = clok.syntax.NONE - 1
+
+/// How a term lets a variable inside it be read off its value.
+@derive(Copy)
+pub struct Wrapping {
+    /// `f(X, 2 * X + 1)` gives X a value when it matches one, `X * X` does not.
+    pub can_bind: bool = true
+    /// Nothing but names and brackets, where `_` just means anything.
+    pub is_plain: bool = true
+    /// Its sign when the term is a sum. `None` when it is not.
+    pub sign: Option<Sign> = .Some(.Plus)
+    /// `0 * X`: as if it were not there.
+    pub is_erased: bool = false
+    /// Calculated with.
+    pub is_operand: bool = false
+}
+
+@derive(Copy)
+pub struct Occurrence {
+    pub token: u32
+    pub is_anonymous: bool
+    pub scope: u32
+    /// Its scope can also give values to the statement's variables.
+    pub joins_statement: bool = false
+    /// `NONE` when it is ignored.
+    pub slot: u32 = clok.syntax.NONE
+    pub wrapping: Wrapping = Wrapping {}
+}
+
+@derive(Copy)
+pub struct Slot {
+    pub scope: u32
+    /// Its first occurrence.
+    pub token: u32
+    pub is_anonymous: bool
+    /// Occurs after the `:` of its element.
+    pub is_in_condition: bool = false
+    /// A sum limits it.
+    pub is_in_sum: bool = false
+}
+
+pub struct Variables {
+    /// In the order of the source.
+    pub occurrences: Vec<Occurrence>
+    pub slots: Vec<Slot>
+    /// Something was not understood, or depends on what is not known. Nothing wrong is said because
+    /// of it, but maybe too little.
+    pub is_uncertain: bool = false
+    /// It calculates with something that is not a number, as in `f(X) + 1`. clingo then ignores what
+    /// is around it, and with it the variables there.
+    pub is_void: bool = false
+    /// It has a comparison that may be false whatever the variables are, such as `n > 3` or `X < X`.
+    pub is_maybe_impossible: bool = false
+    priv names: Names
+    /// For each name, the slot it was last given.
+    priv latest_slot: Vec<u32>
+    /// For each node.
+    priv wrappings: Vec<Wrapping>
+}
+
+pub fn Variables.new() -> Variables {
+    Variables { occurrences: [], slots: [], names: Names.new(), latest_slot: [], wrappings: [] }
+}
+
+/// False when the statement has no variables. Otherwise reads them all and links the tree.
+pub fn Variables.read(mut v: Variables, source: [u8], mut tree: clok.syntax.Tree, start: u64, end: u64) -> bool {
+    v.occurrences.clear()
+    for index in start..end {
+        let kind = tree.tokens[index].kind
+        if !(kind is .Variable | .Anonymous) { continue }
+        let is_anonymous = kind is .Anonymous
+        v.occurrences.push(Occurrence { token: index.to_u32(), is_anonymous, scope: SCOPE_STATEMENT })
+    }
+    if v.occurrences.len() == 0 { return false }
+    v.is_uncertain = false
+    v.is_void = false
+    v.is_maybe_impossible = false
+    tree.link()
+    v.assign_scopes(tree)
+    v.assign_slots(source, tree)
+    v.mark_conditions(tree)
+    v.wrap(source, tree)
+    true
+}
+
+/// The occurrences from this one on are not before `token`.
+pub fn Variables.first_at(v: Variables, token: u32) -> u64 {
+    let low: u64 = 0
+    let high = v.occurrences.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if v.occurrences[middle].token < token { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+pub fn Variables.has_any(v: Variables, node: clok.syntax.Node) -> bool {
+    v.first_at(node.token_start) < v.first_at(node.token_end)
+}
+
+// Scopes nest at most three deep, so giving each occurrence the outermost one that comes last is cheap.
+priv fn Variables.assign_scopes(mut v: Variables, tree: clok.syntax.Tree) {
+    for index in 0..tree.nodes.len() {
+        let node = tree.nodes[index]
+        let scope = index.to_u32()
+        match node.kind {
+            .TheoryAtom => scope = SCOPE_IGNORED
+            .Aggregate => {
+                if !is_unguarded_condition(tree, index.to_u32()) { continue }
+                scope = SCOPE_IGNORED
+            }
+            .ConditionalLiteral | .AggregateElement | .PredicateLiteral | .ComparisonLiteral | .BooleanLiteral => {
+                if !is_scope(tree, index.to_u32()) { continue }
+            }
+            _ => continue
+        }
+        if scope == SCOPE_IGNORED { v.is_uncertain = true }
+        let joins_statement = scope != SCOPE_IGNORED && is_lone_choice(tree, node)
+        for at in v.first_at(node.token_start)..v.first_at(node.token_end) {
+            v.occurrences[at].scope = scope
+            v.occurrences[at].joins_statement = joins_statement
+        }
+    }
+}
+
+priv fn is_scope(tree: clok.syntax.Tree, index: u32) -> bool {
+    let is_conditional = tree.node(index).kind is .ConditionalLiteral
+    match tree.node(tree.node(index).parent).kind {
+        .Body | .Rule | .Disjunction => is_conditional
+        .BracedSet => true
+        _ => false
+    }
+}
+
+/// `{ a : b } :- c.` without guards is `{ a } :- b, c.` to clingo.
+priv fn is_lone_choice(tree: clok.syntax.Tree, element: clok.syntax.Node) -> bool {
+    let set = tree.node(element.parent)
+    if !(set.kind is .BracedSet) || element.next_sibling != clok.syntax.NONE { return false }
+    if tree.node(set.first_child).token_start != element.token_start { return false }
+    let aggregate = tree.node(set.parent)
+    if !(aggregate.kind is .Aggregate) || !(tree.node(aggregate.parent).kind is .Rule) { return false }
+    set.next_sibling == clok.syntax.NONE && tree.node(aggregate.first_child).kind is .BracedSet
+}
+
+/// `a :- { b(X) }.` always holds, and clingo does not look inside.
+priv fn is_unguarded_condition(tree: clok.syntax.Tree, aggregate: u32) -> bool {
+    let node = tree.node(aggregate)
+    let set = tree.node(node.first_child)
+    tree.node(node.parent).kind is .Body && set.kind is .BracedSet && set.next_sibling == clok.syntax.NONE
+}
+
+/// A name that the statement uses outside of all elements means the same inside of them. Any other
+/// is a new variable in each element.
+priv fn Variables.assign_slots(mut v: Variables, source: [u8], tree: clok.syntax.Tree) {
+    v.slots.clear()
+    v.names.clear()
+    v.latest_slot.clear()
+    for is_local_turn in [false, true] {
+        for index in 0..v.occurrences.len() {
+            let occurrence = v.occurrences[index]
+            if occurrence.scope == SCOPE_IGNORED { continue }
+            if (occurrence.scope != SCOPE_STATEMENT) != is_local_turn { continue }
+            v.occurrences[index].slot = v.slot_of(source, tree, occurrence)
+        }
+    }
+}
+
+priv fn Variables.slot_of(mut v: Variables, source: [u8], tree: clok.syntax.Tree, occurrence: Occurrence) -> u32 {
+    let next = v.slots.len().to_u32()
+    let slot = Slot { scope: occurrence.scope, token: occurrence.token, is_anonymous: occurrence.is_anonymous }
+    if occurrence.is_anonymous {
+        v.slots.push(slot)
+        return next
+    }
+    let name = v.names.id_of(source, tree.token(occurrence.token).span).to_u64()
+    if name == v.latest_slot.len() { v.latest_slot.push(clok.syntax.NONE) }
+    let latest = v.latest_slot[name]
+    if latest != clok.syntax.NONE {
+        let scope = v.slots[latest.to_u64()].scope
+        if scope == SCOPE_STATEMENT || scope == occurrence.scope { return latest }
+    }
+    v.slots.push(slot)
+    v.latest_slot[name] = next
+    next
+}
+
+priv fn Variables.mark_conditions(mut v: Variables, tree: clok.syntax.Tree) {
+    for node in tree.nodes {
+        if !(node.kind is .Condition) { continue }
+        for index in v.first_at(node.token_start)..v.first_at(node.token_end) {
+            let slot = v.occurrences[index].slot
+            if slot != clok.syntax.NONE { v.slots[slot.to_u64()].is_in_condition = true }
+        }
+    }
+}
+
+/// From the top down: parents come after their children, so this goes backwards.
+priv fn Variables.wrap(mut v: Variables, source: [u8], tree: clok.syntax.Tree) {
+    let count = tree.nodes.len()
+    v.wrappings.clear()
+    for _ in 0..count { v.wrappings.push(Wrapping {}) }
+    let next = v.occurrences.len()
+    let index = count - 1
+    while index > 0 {
+        index -= 1
+        let node = tree.nodes[index]
+        let outer = v.wrappings[node.parent.to_u64()]
+        v.wrappings[index] = v.wrapping_within(source, tree, index.to_u32(), outer)
+        if v.wrappings[index].is_operand && is_never_number(tree, node) { v.is_void = true }
+        // `X + (1..Y)` or `1..(1..Y)`: rare, and more work than it is worth.
+        if v.wrappings[index].is_operand && node.kind is .IntervalTerm && v.has_any(node) { v.is_void = true }
+        if !(node.kind is .VariableTerm | .AnonymousTerm) { continue }
+        next -= 1
+        assert v.occurrences[next].token == node.token_start
+        v.occurrences[next].wrapping = v.wrappings[index]
+    }
+    assert next == 0
+}
+
+priv fn is_never_number(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+    match node.kind {
+        .FunctionTerm => !(tree.token(node.token_start).kind is .At)
+        .TupleTerm => {
+            if node.first_child == clok.syntax.NONE { return true }
+            let list = tree.node(node.first_child)
+            list.next_sibling == clok.syntax.NONE && !is_single_term(tree, list)
+        }
+        .ConstantTerm => tree.token(node.token_start).kind is .String | .KeywordInfimum | .KeywordSupremum
+        _ => false
+    }
+}
+
+/// Unlike `X, Y` and `X,`.
+pub fn is_single_term(tree: clok.syntax.Tree, list: clok.syntax.Node) -> bool {
+    assert list.kind is .TermList
+    list.first_child != clok.syntax.NONE && tree.node(list.first_child).token_end == list.token_end
+}
+
+/// Inside of something that does not tell its variables, such as `X * X` or `|X|`.
+priv const OPAQUE: Wrapping = Wrapping { can_bind: false, is_plain: false, sign: .None }
+priv const OPERAND: Wrapping = Wrapping { is_operand: true, ..OPAQUE }
+
+priv fn Variables.wrapping_within(
+    mut v: Variables, source: [u8], tree: clok.syntax.Tree, index: u32, outer: Wrapping,
+) -> Wrapping {
+    let node = tree.node(index)
+    let parent = tree.node(node.parent)
+    match parent.kind {
+        .FunctionTerm => if tree.token(parent.token_start).kind is .At { OPAQUE } else { Wrapping { sign: .None, is_operand: false, ..outer } }
+        .TupleTerm | .ArgumentList => v.wrapping_in_brackets(tree, node, parent, outer)
+        .TermList => outer
+        .UnaryTerm => {
+            if !(tree.token(parent.token_start).kind is .Minus) { return OPERAND }
+            // `-f(1)` is a term like any other, `-"a"` is not.
+            let is_operand = outer.is_operand || node.kind is .ConstantTerm
+            Wrapping { is_plain: false, sign: negated(outer.sign), is_operand, ..outer }
+        }
+        .BinaryTerm => v.wrapping_in_operation(source, tree, node, parent, outer)
+        .IntervalTerm => Wrapping { sign: .Some(.Plus), ..OPERAND }
+        .AbsoluteTerm => OPERAND
+        _ => Wrapping {}
+    }
+}
+
+priv fn negated(sign: Option<Sign>) -> Option<Sign> {
+    match sign {
+        .Some(.Plus) => .Some(.Minus)
+        .Some(.Minus) => .Some(.Plus)
+        _ => sign
+    }
+}
+
+/// `(X)` is X, `(X, Y)` a tuple, and `(X; Y)` a choice that clingo tries one by one. Whether the
+/// variables have a value then depends on the choice, so take the one that suits.
+priv fn Variables.wrapping_in_brackets(
+    mut v: Variables, tree: clok.syntax.Tree, list: clok.syntax.Node, brackets: clok.syntax.Node, outer: Wrapping,
+) -> Wrapping {
+    let is_only = list.token_end - list.token_start == brackets.token_end - brackets.token_start - 2
+    if !is_only {
+        if v.has_any(brackets) { v.is_uncertain = true }
+        return Wrapping { sign: if outer.sign is .Some(_) { .Some(.Either) } else { .None }, ..outer }
+    }
+    if is_single_term(tree, list) { outer } else { Wrapping { sign: .None, is_operand: false, ..outer } }
+}
+
+priv fn Variables.wrapping_in_operation(
+    mut v: Variables, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node, operation: clok.syntax.Node,
+    outer: Wrapping,
+) -> Wrapping {
+    let left = tree.node(operation.first_child)
+    let is_left = node.token_start == left.token_start
+    let other = if is_left { tree.node(left.next_sibling) } else { left }
+    let can_bind = outer.can_bind && v.has_any(node) && !v.has_any(other) && !has_many_values(tree, other)
+    match tree.token(left.token_end).kind {
+        .Plus => Wrapping { can_bind, is_plain: false, is_operand: true, ..outer }
+        .Minus => {
+            let sign = if is_left { outer.sign } else { negated(outer.sign) }
+            Wrapping { can_bind, is_plain: false, sign, is_operand: true, ..outer }
+        }
+        .Star => {
+            if v.has_any(other) { return OPERAND }
+            v.wrapping_in_product(source, tree, other, Wrapping { can_bind, ..outer })
+        }
+        .Slash | .Backslash => {
+            if !is_left && is_zero(source, tree, node) { v.is_void = true }
+            OPERAND
+        }
+        _ => OPERAND
+    }
+}
+
+/// `X + (1..2)` or `X + @f()`. Only asked about what is next to the single variables of a sum, so no
+/// token is looked at twice.
+priv fn has_many_values(tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
+    for index in term.token_start..term.token_end {
+        if tree.token(index).kind is .DotDot | .At { return true }
+    }
+    false
+}
+
+priv fn Variables.wrapping_in_product(
+    mut v: Variables, source: [u8], tree: clok.syntax.Tree, factor: clok.syntax.Node, outer: Wrapping,
+) -> Wrapping {
+    if is_zero(source, tree, factor) {
+        return Wrapping { can_bind: false, is_plain: false, sign: outer.sign, is_erased: true, is_operand: true }
+    }
+    let is_number = factor.token_end - factor.token_start == 1 && tree.token(factor.token_start).kind is .Number
+    if is_number { return Wrapping { is_plain: false, is_operand: true, ..outer } }
+    // A constant, a placeholder or something to calculate: it may be zero or negative.
+    v.is_uncertain = true
+    let sign: Option<Sign> = if outer.sign is .Some(_) { .Some(.Either) } else { .None }
+    Wrapping { is_plain: false, sign, is_operand: true, ..outer }
+}
+
+priv fn is_zero(source: [u8], tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
+    let is_leaf = term.token_end - term.token_start == 1
+    is_leaf && std.bytes.eq(clok.syntax.text_of(source, tree.token(term.token_start).span), "0")
+}

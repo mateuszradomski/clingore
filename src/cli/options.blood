@@ -68,6 +68,8 @@ priv struct ConfigLinter {
 /// One field for each `clok.lint.Rule`.
 @derive(std.Json) @std.Json(deny_unknown_fields)
 priv struct ConfigRules {
+    @std.Json(rename: "unsafeVariable")
+    unsafe_variable: Option<str> = .None
     @std.Json(rename: "unusedVariable")
     unused_variable: Option<str> = .None
     @std.Json(rename: "undefinedPredicate")
@@ -171,6 +173,7 @@ priv fn resolve_input(stdin_name: Option<str>, move paths: Vec<str>) -> Input fa
 
 priv fn resolve_levels(rules: ConfigRules) -> clok.lint.Levels fails { OptionError } {
     let levels = clok.lint.LEVELS_DEFAULT
+    set_level(mut levels, .UnsafeVariable, rules.unsafe_variable)?
     set_level(mut levels, .UnusedVariable, rules.unused_variable)?
     set_level(mut levels, .UndefinedPredicate, rules.undefined_predicate)?
     set_level(mut levels, .UnusedPredicate, rules.unused_predicate)?

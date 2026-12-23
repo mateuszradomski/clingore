@@ -24,11 +24,11 @@ priv struct InForce {
 
 pub struct Suppressions {
     priv all: Vec<Suppression>
-    priv in_force: [InForce; 3]
+    priv in_force: [InForce; 4]
 }
 
 pub fn Suppressions.new() -> Suppressions {
-    Suppressions { all: [], in_force: [InForce {}, InForce {}, InForce {}] }
+    Suppressions { all: [], in_force: [InForce {}, InForce {}, InForce {}, InForce {}] }
 }
 
 /// Where a comment stands decides which scopes make sense.

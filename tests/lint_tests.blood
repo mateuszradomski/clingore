@@ -61,7 +61,7 @@ test "a suppression that does nothing is reported" {
 
 test "a suppression is not blamed when nobody looked" {
     assert findings_of("% clok-ignore lint/unusedVariable: why\na :- ,.") == "2:6 parse"
-    let is_off = Levels { by_rule: [.Off, .Off, .Off] }
+    let is_off = Levels { by_rule: [.Off, .Off, .Off, .Off] }
     assert findings_at("% clok-ignore lint/unusedVariable: why\na.", is_off) == ""
 }
 
@@ -81,7 +81,7 @@ priv fn program_findings_of(source: str) -> str {
     let program = Program.new()
     program.add("f.lp", summarize(source))
     let output: str = ""
-    for diagnostic in lint(source, Levels { by_rule: [.Off, .Error, .Warn] }, [program], [0]) {
+    for diagnostic in lint(source, Levels { by_rule: [.Off, .Off, .Error, .Warn] }, [program], [0]) {
         let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))
         if output.len() > 0 { output.push(", ") }
         output.push("${diagnostic.span.start} ${diagnostic.category.replace("lint/", "")} $text")
