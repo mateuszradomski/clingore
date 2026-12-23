@@ -109,7 +109,9 @@ priv fn Comparison.advance_by_token(
     for index in 0..tokens.len() {
         let span = tokens[index].span
         let start = c.start_of_next(output)?
-        while comment_index < comments.len() && starts_comment(output, start) {
+        // Nothing can stand in front of code, which may itself begin like a comment.
+        let may_be_comment = !(tokens[index].kind is .ScriptCode)
+        while may_be_comment && comment_index < comments.len() && starts_comment(output, start) {
             c.confirm_comments(source, comments[comment_index..comment_index + 1], output)?
             comment_index += 1
             start = c.start_of_next(output)?

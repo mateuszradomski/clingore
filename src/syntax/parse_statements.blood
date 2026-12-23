@@ -112,9 +112,11 @@ priv fn parse_signature(mut p: Parser, source: [u8]) fails { SyntaxError } {
     p.finish(.Signature, start)
 }
 
-/// `#show a/1.` names a predicate but `#show a/1 : b.` shows a quotient. Only the dot tells them
-/// apart, and clingo refuses to look past a comment.
-priv fn at_signature(p: Parser, source: [u8]) -> bool {
+@derive(Copy, Eq)
+priv enum SignatureAhead { None, Plain, WithComments }
+
+/// Looks for `name/arity.`, which only the dot tells apart from the quotient in `#show a/1 : b.`
+priv fn signature_ahead(p: Parser, source: [u8]) -> SignatureAhead {
     let comments: Vec<Comment> = []
     let kind = p.kind
     let end = p.span().end.to_u64()
@@ -126,20 +128,21 @@ priv fn at_signature(p: Parser, source: [u8]) -> bool {
         end = scanned.end
     }
     for index in 0..wanted.len() {
-        if kind != wanted[index] { return false }
+        if kind != wanted[index] { return .None }
+        if index + 1 == wanted.len() { break }
         let start = scan_trivia(source, end, mut comments).end
         let scanned = scan_token(source, start, .Normal)
-        if index + 1 < wanted.len() && comments.len() > 0 { return false }
         kind = scanned.kind
         end = scanned.end
     }
-    true
+    if comments.len() > 0 || p.lookahead_comments().len() > 0 { .WithComments } else { .Plain }
 }
 
 priv fn parse_show(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let start = p.mark()
     p.bump(source)
-    if at_signature(p, source) {
+    // clingo refuses to look past a comment here, and shows the quotient.
+    if signature_ahead(p, source) is .Plain {
         parse_signature(mut p, source)?
     } else if !(p.kind is .Dot) {
         parse_term(mut p, source)?
@@ -220,7 +223,7 @@ priv fn parse_heuristic(mut p: Parser, source: [u8]) fails { SyntaxError } {
 priv fn parse_project(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let start = p.mark()
     p.bump(source)
-    if at_signature(p, source) {
+    if !(signature_ahead(p, source) is .None) {
         parse_signature(mut p, source)?
         expect_dot(mut p, source, "`.`")?
     } else {
@@ -272,8 +275,7 @@ priv fn parse_script(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let .Some(code_end) = script_code_end(source, code_start) else {
         fail SyntaxError { message: "This script is never closed.", span: keyword, hint: .Some("Scripts end with `#end.`") }
     }
-    p.bump(source)
-    p.replace_lookahead(.ScriptCode, trimmed_code(source, code_start, code_end))
+    p.bump_to_code(source, trimmed_code(source, code_start, code_end))
     p.bump(source)
 
     p.expect(source, .KeywordEnd)?

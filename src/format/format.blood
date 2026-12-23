@@ -34,13 +34,16 @@ pub fn format(source: [u8], style: clok.pretty.Style) -> std.bytes.Bytes fails {
     let parser = clok.syntax.Parser.open(source)
     let f = Formatter.new(source, style)
     let is_ignored = has_file_directive(source, parser.tree.comments.view_of())
-    let directive = last_directive(source, parser.tree.comments.view_of())
+    let coverage = coverage_after(source, parser.tree.comments.view_of(), false)
     while true {
         let start = parser.next
         if !parser.next_statement(source) { break }
-        let is_verbatim = directive is .Some(.Statement | .Start)
-        if directive is .Some(.Start) { read_to_end_directive(mut parser, source) }
-        directive = last_directive(source, parser.lookahead_comments())
+        let is_verbatim = coverage.includes_next()
+        coverage = if coverage.is_range_open {
+            read_to_range_end(mut parser, source)
+        } else {
+            coverage_after(source, parser.lookahead_comments(), false)
+        }
         // Errors are collected to the end, but there will be no output.
         if !is_ignored && parser.diagnostics.len() == 0 {
             f.statement(source, mut parser.tree, start, parser.next, is_verbatim)?
@@ -56,11 +59,14 @@ pub fn format(source: [u8], style: clok.pretty.Style) -> std.bytes.Bytes fails {
     clok.pretty.Output.into_bytes(move output)
 }
 
-/// Adds the statements that `% clok-ignore-start` covers to the one already in the tree.
-priv fn read_to_end_directive(mut parser: clok.syntax.Parser, source: [u8]) {
-    while !(last_directive(source, parser.lookahead_comments()) is .Some(.End)) {
-        if !parser.next_statement(source) { return }
+/// Adds the statements that `% clok-ignore-start` covers to the one already in the tree. Answers what
+/// the comments behind them ask for.
+priv fn read_to_range_end(mut parser: clok.syntax.Parser, source: [u8]) -> Coverage {
+    let coverage = coverage_after(source, parser.lookahead_comments(), true)
+    while coverage.is_range_open && parser.next_statement(source) {
+        coverage = coverage_after(source, parser.lookahead_comments(), true)
     }
+    coverage
 }
 
 /// Whether `source` is ready for `format`.
@@ -119,7 +125,7 @@ priv fn Formatter.statement(
         f.leading_comments(source, tree)
         f.print(source)
     }
-    if is_verbatim {
+    if is_verbatim || is_quotient_by_comment(source, tree, start, end) {
         f.verbatim(tree, start, end)
     } else {
         f.spacing.read(source, mut tree, start.to_u32())
@@ -195,6 +201,22 @@ pub fn Formatter.statement_as_document(mut f: Formatter, source: [u8], tree: clo
         }
     }
     assert f.layouts.len() == 0
+}
+
+/// `#show a/1.` names a predicate, but with a comment in it clingo shows a quotient. Where a comment
+/// could move behind the dot the statement stays as it is, or it would come to mean something else.
+@inline(always)
+priv fn is_quotient_by_comment(source: [u8], tree: clok.syntax.Tree, start: u64, end: u64) -> bool {
+    if !(tree.tokens[start].kind is .KeywordShow) { return false }
+    let last = tree.tokens[end - 1]
+    if last.comment_end == tree.tokens[start].comment_end || end - start < 5 { return false }
+    let has_signature_form = tree.tokens[end - 2].kind is .Number
+        && tree.tokens[end - 3].kind is .Slash
+        && tree.tokens[end - 4].kind is .Identifier
+        && (end - start == 5 || (end - start == 6 && tree.tokens[end - 5].kind is .Minus))
+    if !has_signature_form { return false }
+    let text = source[tree.tokens[start].span.start.to_u64()..last.span.start.to_u64()]
+    std.bytes.find_byte(text, 0, text.len(), '\n') < text.len()
 }
 
 /// Copies whole statements, and everything between them, as they are.

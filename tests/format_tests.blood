@@ -146,6 +146,19 @@ test "disjunctions stay above the body" {
     )
 }
 
+test "a comment that makes `#show` show a quotient stays in it" {
+    // Behind the dot it would leave `#show a/1.`, which names a predicate instead.
+    check_format("#show a/1 % c\n.", "#show a/1 % c\n.\n")
+    check_format("#show % c\n -a/1.  b( ).", "#show % c\n -a/1.\nb().\n")
+    check_format("#show a/1 %* c *%\n. % d", "#show a/1 %* c *%\n. % d\n")
+    check_format("#show a/1. % c", "#show a/1. % c\n")
+}
+
+test "`#project` names a predicate whatever the comments" {
+    check_format("#project a/1 % c\n.", "#project a/1. % c\n")
+    check_format("#project - %* c *% a/1.", "#project - %* c *%a/1.\n")
+}
+
 test "directives" {
     check_format("#show. #show a/1. #show -a/1. #show X:p(X).", "#show.\n#show a/1.\n#show -a/1.\n#show X : p(X).\n")
     check_format("#show a/1:b. #show a/ %**% 1.", "#show a / 1 : b.\n#show a / %**% 1.\n")
@@ -161,6 +174,9 @@ test "directives" {
 test "scripts are copied byte for byte" {
     check_format("#script(lua)  \nfunction  f( )\n\treturn 1  \nend\n  #end .", "#script (lua)\nfunction  f( )\n\treturn 1  \nend\n#end.\n")
     check_format("#script (python) x = 1 #end.", "#script (python) x = 1 #end.\n")
+    // Code may begin with what would be a comment elsewhere.
+    check_format("#script(python)\n#!/bin/python\nx = 1\n#end. % c", "#script (python)\n#!/bin/python\nx = 1\n#end. % c\n")
+    check_format("% c\n#script(lua)%* x\n#end.a( ).", "% c\n#script (lua) %* x\n#end.\na().\n")
 }
 
 test "theory atoms keep adjacent operators apart" {
@@ -221,6 +237,11 @@ test "ignored code is left alone" {
         "% clok-ignore-start format\na( 1 ).   b( 2 ).\n\n\nc( 3 ).\n% clok-ignore-end format\nd(4).\n",
     )
     check_format("% clok-ignore-all format\na( 1 ).", "% clok-ignore-all format\na( 1 ).")
+    // Each of several comments counts, not just the last one.
+    check_format(
+        "% clok-ignore-start format\na( 1 ).\n% clok-ignore-end format\n% clok-ignore format: one\nb( 2 ).\nc( 3 ).",
+        "% clok-ignore-start format\na( 1 ).\n% clok-ignore-end format\n% clok-ignore format: one\nb( 2 ).\nc(3).\n",
+    )
     check_format("% clok-ignore lint: not ours\na( 1 ).", "% clok-ignore lint: not ours\na(1).\n")
 }
 

@@ -161,6 +161,18 @@ pub fn Parser.replace_lookahead(mut p: Parser, kind: TokenKind, span: Span) {
     p.kind = kind
 }
 
+/// Moves on to script code. By then it has been scanned as if it were clingo's, and whatever looked like
+/// a comment in it is none.
+pub fn Parser.bump_to_code(mut p: Parser, source: [u8], code: Span) {
+    let comment_count = p.tree.comments.len()
+    let diagnostic_count = p.diagnostics.len()
+    p.bump(source)
+    p.tree.comments.truncate(comment_count)
+    p.diagnostics.truncate(diagnostic_count)
+    p.replace_lookahead(.ScriptCode, code)
+    p.tree.tokens[p.next].comment_end = comment_count.to_u32()
+}
+
 /// Several statements' worth, and still few enough to scan again when the mode changes.
 priv const RUN_TOKENS_MAX: u64 = 64
 
