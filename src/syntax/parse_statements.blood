@@ -275,7 +275,7 @@ priv fn parse_script(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let .Some(code_end) = script_code_end(source, code_start) else {
         fail SyntaxError { message: "This script is never closed.", span: keyword, hint: .Some("Scripts end with `#end.`") }
     }
-    p.bump_to_code(source, trimmed_code(source, code_start, code_end))
+    p.bump_to_code(trimmed_code(source, code_start, code_end))
     p.bump(source)
 
     p.expect(source, .KeywordEnd)?

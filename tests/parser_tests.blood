@@ -156,3 +156,27 @@ test "nesting is bounded and never touches the call stack" {
     long.push(").")
     assert first_error(long) == ""
 }
+
+test "script code is not read as if it were clingo's" {
+    for code in ["%* open", "% c", "#! c", "\"open", "\"\\q\"", "#nope", "é", "x = 1 % 2", ""] {
+        let source = "% a\n#script (lua) $code\n#end. b. % c"
+        let parsed = parse(source)
+        assert "$code ${parsed.diagnostics.len()}" == "$code 0"
+        // The comments are those around the script.
+        assert parsed.tree.comments.len() == 2
+        let codes: Vec<str> = []
+        for token in parsed.tree.tokens {
+            if token.kind is .ScriptCode { codes.push(std.text.from_utf8_lossy(text_of(source, token.span)).trim()) }
+        }
+        assert codes == [code.clone()]
+    }
+}
+
+test "code that looks like an open comment is not searched for its end" {
+    // Each script would be read to the end of the file, which takes minutes for this many.
+    let source: str = ""
+    for _ in 0..60_000 { source.push("#script (lua) %* x\n#end.\n") }
+    let parsed = parse(source)
+    assert parsed.diagnostics.len() == 0
+    assert parsed.tree.comments.len() == 0
+}
