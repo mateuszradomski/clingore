@@ -59,17 +59,21 @@ pub fn load_programs(
     // Pass 2: read every file that matters once, then put the programs together.
     let stdin_path = if stdin is .Some(_) { resolved[0].clone() } else { "" }
     let summaries = std.tasks.par_map_dynamic(members.view_of(), 1, |member| summarize_member(member, stdin_path, stdin))
-    for indices in members_of {
-        let program = clok.lint.Program.new()
-        for index in indices {
-            let at = index.to_u64()
-            let summary = summaries.view_of()[at]
-            program.add(members[at].shown, summary)
-            check_includes(mut program, members[at], summary, indices, members, directory)
-        }
-        loaded.programs.push(move program)
-    }
+    loaded.programs = std.tasks.par_map_dynamic(members_of.view_of(), 1, |indices| assemble(indices, members, summaries, directory))
     loaded
+}
+
+/// Only reads what the programs share, so all of them can be put together at the same time.
+priv fn assemble(
+    indices: Vec<u32>, members: Vec<Member>, summaries: Vec<clok.lint.Summary>, directory: str,
+) -> clok.lint.Program {
+    let program = clok.lint.Program.new()
+    for index in indices {
+        let at = index.to_u64()
+        program.add(members[at].shown, summaries[at])
+        check_includes(mut program, members[at], summaries[at], indices, members, directory)
+    }
+    program
 }
 
 priv fn resolve_all(files: Vec<str>, directory: str) -> Vec<str> needs { std.sys.Fs } {

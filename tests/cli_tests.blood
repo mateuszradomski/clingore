@@ -248,6 +248,31 @@ test "programs that share files are still judged one by one" {
     }
 }
 
+test "programs keep their order, whichever is put together first" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.Fs.write("/p/shared.lp", b"shared.")?
+        let lists: Vec<Vec<str>> = []
+        for index in 0..60 {
+            // The earlier a program the bigger, so that later ones overtake it.
+            let text: str = ""
+            for fact in 0..(60 - index) * 20 { text.push("p$fact(1). ") }
+            if index % 3 == 0 { text.push("#include \"none$index.lp\".") }
+            std.sys.Fs.write("/p/f$index.lp", std.bytes.of_str(text))?
+            lists.push(["shared.lp", "f$index.lp"])
+        }
+        let loaded = load_programs(ProgramPatterns { lists, config_path: "/p/clok.json" }, clok.lint.Levels.default(), ["/p/shared.lp"], .None)?
+        assert loaded.programs.len() == 60
+        for index in 0..60 {
+            let obstacle = loaded.programs[index].obstacle.clone() ?? ""
+            assert obstacle.contains("none$index.lp") == (index % 3 == 0)
+            assert obstacle.is_empty() == (index % 3 != 0)
+            assert loaded.programs[index].find("p${(60 - index) * 20 - 1}/1", .Derived) is .Some(_)
+            assert loaded.programs[index].find("p${(60 - index) * 20}/1", .Derived) is .None
+        }
+    }
+}
+
 test "every file knows its programs, by whatever name it is given" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         write_program([("/p/a.lp", "a."), ("/p/b.lp", "b."), ("/p/sub/c.lp", "c."), ("/p/alone.lp", "d.")])?
