@@ -42,13 +42,14 @@ jobs:
           printf 'a(X) :- b(X, Y), not c.\n' | diff - formatted.lp
           ./clok format formatted.lp
 
+      # Not in the checkout, where Blood refuses to build next to a symbolic link.
       - name: Format files with permissions and links in place
         run: |
           umask 022
-          mkdir files && cd files
+          mkdir "$RUNNER_TEMP/files" && cd "$RUNNER_TEMP/files"
           for mode in 600 644 666 755; do echo 'a:-b.' > $mode.lp; chmod $mode $mode.lp; done
           echo 'a:-b.' > target; ln -s target link.lp
-          ../clok format --write . link.lp
+          "$GITHUB_WORKSPACE/clok" format --write . link.lp
           for mode in 600 644 666 755; do test "$(stat -c %a $mode.lp)" = $mode; done
           test -L link.lp
           for file in *; do echo 'a :- b.' | diff - $file; done
