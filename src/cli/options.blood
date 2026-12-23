@@ -61,6 +61,8 @@ priv struct ConfigFormatter {
 @derive(std.Json) @std.Json(deny_unknown_fields)
 priv struct ConfigLinter {
     rules: Option<ConfigRules> = .None
+    /// Files, directories and patterns, relative to the configuration file.
+    programs: Option<Vec<Vec<str>>> = .None
 }
 
 /// One field for each `clok.lint.Rule`.
@@ -68,6 +70,10 @@ priv struct ConfigLinter {
 priv struct ConfigRules {
     @std.Json(rename: "unusedVariable")
     unused_variable: Option<str> = .None
+    @std.Json(rename: "undefinedPredicate")
+    undefined_predicate: Option<str> = .None
+    @std.Json(rename: "unusedPredicate")
+    unused_predicate: Option<str> = .None
 }
 
 pub enum Request {
@@ -89,9 +95,18 @@ pub struct FormatOptions {
     pub color: Option<bool>
 }
 
+/// `linter.programs`, still to be looked up on the disk.
+pub struct ProgramPatterns {
+    /// Each is one program.
+    pub lists: Vec<Vec<str>>
+    /// The configuration file, for messages. The patterns are relative to its directory.
+    pub config_path: str
+}
+
 pub struct LintOptions {
     pub input: Input
     pub levels: clok.lint.Levels
+    pub programs: ProgramPatterns
     /// `None` lets the terminal decide.
     pub color: Option<bool>
 }
@@ -116,7 +131,7 @@ pub fn parse_options(arguments: Vec<str>) -> Request
     }
     match move command {
         .Format { write, stdin_file_path, line_width, indent_width, indent_style, config_path, color, paths } => {
-            let config = load_config(config_path)?
+            let config = load_config(config_path_of(config_path))?
             let flags = ConfigFormatter { line_width, indent_width, indent_style }
             let formatter = move config.formatter ?? ConfigFormatter {}
             let style = resolve_style(flags, formatter)?
@@ -127,12 +142,14 @@ pub fn parse_options(arguments: Vec<str>) -> Request
             Request.Format(FormatOptions { input, should_write: write, style, color: parse_color(color)? })
         }
         .Lint { stdin_file_path, config_path, color, paths } => {
-            let config = load_config(config_path)?
+            let path = config_path_of(config_path)
+            let config = load_config(path)?
             let linter = move config.linter ?? ConfigLinter {}
+            let programs = ProgramPatterns { lists: linter.programs.clone() ?? [], config_path: move path }
             let rules = move linter.rules ?? ConfigRules {}
             let levels = resolve_levels(rules)?
             let input = resolve_input(stdin_file_path, move paths)?
-            Request.Lint(LintOptions { input, levels, color: parse_color(color)? })
+            Request.Lint(LintOptions { input, levels, programs, color: parse_color(color)? })
         }
     }
 }
@@ -155,6 +172,8 @@ priv fn resolve_input(stdin_name: Option<str>, move paths: Vec<str>) -> Input fa
 priv fn resolve_levels(rules: ConfigRules) -> clok.lint.Levels fails { OptionError } {
     let levels = clok.lint.LEVELS_DEFAULT
     set_level(mut levels, .UnusedVariable, rules.unused_variable)?
+    set_level(mut levels, .UndefinedPredicate, rules.undefined_predicate)?
+    set_level(mut levels, .UnusedPredicate, rules.unused_predicate)?
     levels
 }
 
@@ -200,8 +219,12 @@ priv fn parse_color(value: Option<str>) -> Option<bool> fails { OptionError } {
     fail OptionError.Usage("clok: --color must be `auto`, `always` or `never`, not `$when`.")
 }
 
-priv fn load_config(explicit: Option<str>) -> ConfigFile needs { std.sys.Fs } fails { OptionError } {
-    let path = if explicit is .Some(given) { given.clone() } else { find_config() ?? "" }
+/// Empty when there is no configuration.
+priv fn config_path_of(explicit: Option<str>) -> str needs { std.sys.Fs } {
+    if explicit is .Some(given) { given.clone() } else { find_config() ?? "" }
+}
+
+priv fn load_config(path: str) -> ConfigFile needs { std.sys.Fs } fails { OptionError } {
     if path.is_empty() { return ConfigFile {} }
     try {
         let text = std.sys.Fs.read_text(path)?

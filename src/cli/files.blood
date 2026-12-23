@@ -33,7 +33,7 @@ priv fn is_skipped(name: str) -> bool {
     name.starts_with(".") || name == "node_modules"
 }
 
-priv fn without_repeats(sorted: Vec<str>) -> Vec<str> {
+pub fn without_repeats(sorted: Vec<str>) -> Vec<str> {
     let unique: Vec<str> = Vec.with_capacity(sorted.len())
     for path in sorted {
         if unique.len() > 0 && unique[unique.len() - 1] == path { continue }

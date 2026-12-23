@@ -3,27 +3,38 @@
 namespace clok.lint
 
 @derive(Copy, Eq)
-pub enum Rule { UnusedVariable }
+pub enum Rule { UnusedVariable, UndefinedPredicate, UnusedPredicate }
 
-pub const RULES: [Rule; 1] = [.UnusedVariable]
+pub const RULES: [Rule; 3] = [.UnusedVariable, .UndefinedPredicate, .UnusedPredicate]
 
 @derive(Copy, Eq)
 pub enum Level { Off, Warn, Error }
 
 /// How seriously each rule is taken, at its `Rule.index`.
 @derive(Copy)
-pub struct Levels { pub by_rule: [Level; 1] }
+pub struct Levels { pub by_rule: [Level; 3] }
 
-pub const LEVELS_DEFAULT: Levels = Levels { by_rule: [.Warn] }
+pub const LEVELS_DEFAULT: Levels = Levels { by_rule: [.Warn, .Error, .Warn] }
 
 pub fn Rule.index(rule: Rule) -> u64 {
-    match rule { .UnusedVariable => 0 }
+    match rule {
+        .UnusedVariable => 0
+        .UndefinedPredicate => 1
+        .UnusedPredicate => 2
+    }
 }
 
 /// What diagnostics and suppressions call the rule. The configuration leaves out the `lint/`.
 pub fn Rule.category(rule: Rule) -> str {
-    match rule { .UnusedVariable => "lint/unusedVariable" }
+    match rule {
+        .UnusedVariable => "lint/unusedVariable"
+        .UndefinedPredicate => "lint/undefinedPredicate"
+        .UnusedPredicate => "lint/unusedPredicate"
+    }
 }
+
+/// Whether it takes a whole program to judge.
+pub fn Rule.is_about_programs(rule: Rule) -> bool { rule is .UndefinedPredicate | .UnusedPredicate }
 
 pub fn Rule.from_category(name: [u8]) -> Option<Rule> {
     for rule in RULES {

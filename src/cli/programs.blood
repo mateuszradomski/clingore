@@ -1,0 +1,147 @@
+/// Looks up the programs of `clok.json` and reads what lint has to know about their files.
+namespace clok.cli
+
+pub struct LoadedPrograms {
+    /// In the order of the configuration. Those that none of the files belong to stay empty.
+    pub programs: Vec<clok.lint.Program>
+    /// For each file to lint, the indices of its programs.
+    pub own: Vec<Vec<u32>>
+}
+
+/// A file of some program that has to be read.
+priv struct Member {
+    /// Resolved, so that each file has one name only.
+    path: str
+    /// The way it is shown.
+    shown: str
+}
+
+/// `stdin` stands in for the only one of `files`, which it is a newer version of.
+pub fn load_programs(
+    patterns: ProgramPatterns, levels: clok.lint.Levels, files: Vec<str>, stdin: Option<[u8]>,
+) -> LoadedPrograms needs { std.sys.Fs, std.tasks.Tasks } fails { OptionError, std.sys.IoError } {
+    let loaded = LoadedPrograms { programs: [], own: files.map { _ => [] } }
+    if !levels.is_on(.UndefinedPredicate) && !levels.is_on(.UnusedPredicate) { return loaded }
+    if patterns.lists.len() == 0 { return loaded }
+
+    let directory = std.sys.Fs.resolve(".")?
+    // The same file may have been given twice, by different names.
+    let resolved = resolve_all(files, directory)
+    let wanted: Set<str> = Set.new()
+    for path in resolved { let _ = wanted.insert(path.clone()) }
+    let base = std.path.parent(resolve_or_normalize(patterns.config_path, directory)) catch { std.NotFound { .. } => "/" }
+
+    // Pass 1: which files make up which program, and which programs matter.
+    let members: Vec<Member> = []
+    let member_indices: Map<str, u32> = Map.new()
+    let members_of: Vec<Vec<u32>> = []
+    for list_index in 0..patterns.lists.len() {
+        let paths = expand_program(patterns.lists[list_index], base, patterns.config_path)?
+        let is_active = false
+        for path in paths { is_active = is_active || wanted.contains(path) }
+        for index in 0..files.len() {
+            if is_active && (try paths.binary_search(resolved[index])).is_ok() {
+                loaded.own[index].push(list_index.to_u32())
+            }
+        }
+        members_of.push(if is_active { indices_of(paths, directory, mut members, mut member_indices) } else { [] })
+    }
+
+    // Pass 2: read every file that matters once, then put the programs together.
+    let stdin_path = if stdin is .Some(_) { resolved[0].clone() } else { "" }
+    let summaries = std.tasks.par_map_dynamic(members.view_of(), 1, |member| summarize_member(member, stdin_path, stdin))
+    for indices in members_of {
+        let program = clok.lint.Program.new()
+        for index in indices {
+            let at = index.to_u64()
+            let summary = summaries.view_of()[at]
+            program.add(members[at].shown, summary)
+            check_includes(mut program, members[at], summary, indices, members, directory)
+        }
+        loaded.programs.push(move program)
+    }
+    loaded
+}
+
+priv fn resolve_all(files: Vec<str>, directory: str) -> Vec<str> needs { std.sys.Fs } {
+    let resolved: Vec<str> = Vec.with_capacity(files.len())
+    for file in files { resolved.push(resolve_or_normalize(file, directory)) }
+    resolved
+}
+
+priv fn resolve_or_normalize(path: str, directory: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => std.path.normalize(std.path.join(directory, path)) }
+}
+
+priv fn indices_of(
+    paths: Vec<str>, directory: str, mut members: Vec<Member>, mut member_indices: Map<str, u32>,
+) -> Vec<u32> {
+    let indices: Vec<u32> = Vec.with_capacity(paths.len())
+    for path in paths {
+        if member_indices.lookup(path) is .Some(known) {
+            indices.push(known)
+            continue
+        }
+        let index = members.len().to_u32()
+        let is_below = path.starts_with(directory)
+        let shown = if is_below { std.path.relative(directory, path) } else { path.clone() }
+        members.push(Member { path: path.clone(), shown })
+        member_indices.insert(path.clone(), index)
+        indices.push(index)
+    }
+    indices
+}
+
+/// The resolved paths of one program, sorted. An entry that matches nothing is a mistake.
+priv fn expand_program(list: Vec<str>, base: str, config_path: str) -> Vec<str>
+    needs { std.sys.Fs } fails { OptionError, std.sys.IoError } {
+    let paths: Vec<str> = []
+    for entry in list {
+        let pattern = std.path.normalize(std.path.join(base, entry))
+        let start = if is_pattern(pattern) { pattern_base(pattern) } else { pattern.clone() }
+        let found = collect_files([start]) catch {
+            std.sys.IoError { .. } => fail OptionError.Usage("clok: $config_path: there is no `$entry`.")
+        }
+        let count = paths.len()
+        for path in found {
+            if !is_pattern(pattern) || matches_pattern(pattern, path) { paths.push(std.sys.Fs.resolve(path)?) }
+        }
+        if paths.len() == count { fail OptionError.Usage("clok: $config_path: no .lp file matches `$entry`.") }
+    }
+    paths.sort()
+    without_repeats(paths)
+}
+
+priv fn summarize_member(member: Member, stdin_path: str, stdin: Option<[u8]>) -> clok.lint.Summary needs { std.sys.Fs } {
+    if member.path == stdin_path && stdin is .Some(source) { return clok.lint.summarize(source) }
+    let input = std.sys.Fs.read(member.path) catch {
+        std.sys.IoError { .. } => {
+            return clok.lint.Summary { signatures: [], includes: [], obstacle: .Some("cannot be read") }
+        }
+    }
+    if clok.format.is_normal(input) { return clok.lint.summarize(input) }
+    let normalized = clok.format.copy_of(input)
+    clok.format.normalize(mut normalized)
+    clok.lint.summarize(normalized.view_of())
+}
+
+/// What a file includes has to be part of the program, or something may be missing. clingo looks in
+/// the working directory first, then next to the file.
+priv fn check_includes(
+    mut program: clok.lint.Program, member: Member, summary: clok.lint.Summary, indices: Vec<u32>,
+    members: Vec<Member>, directory: str,
+) {
+    for include in summary.includes {
+        let own_directory = std.path.parent(member.path) catch { std.NotFound { .. } => "/" }
+        let from_directory = std.path.normalize(std.path.join(directory, include))
+        let from_file = std.path.normalize(std.path.join(own_directory, include))
+        let is_known = false
+        for index in indices {
+            let path: view str = members[index.to_u64()].path
+            if path == from_directory || path == from_file { is_known = true }
+        }
+        if !is_known && program.obstacle is .None {
+            program.obstacle = .Some("${member.shown} includes `$include`, which is not in its list")
+        }
+    }
+}

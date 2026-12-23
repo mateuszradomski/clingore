@@ -1,0 +1,46 @@
+/// The distinct predicates of one file, numbered from 0 in the order they come up.
+namespace clok.lint
+
+@derive(Copy)
+pub struct Signature {
+    pub name: clok.syntax.Span
+    pub arity: u32
+    pub is_negative: bool
+    /// Another one with the same name, or `NONE`.
+    priv next: u32
+}
+
+pub struct Signatures {
+    pub all: Vec<Signature>
+    priv names: Names
+    /// The latest signature of each name.
+    priv latest: Vec<u32>
+}
+
+pub fn Signatures.new() -> Signatures { Signatures { all: [], names: Names.new(), latest: [] } }
+
+/// A new number is always the count of those before it.
+pub fn Signatures.id_of(mut s: Signatures, source: [u8], atom: Atom) -> u64 {
+    let name = s.names.id_of(source, atom.name).to_u64()
+    if name == s.latest.len() { s.latest.push(clok.syntax.NONE) }
+    let id = s.latest[name]
+    while id != clok.syntax.NONE {
+        let known = s.all[id.to_u64()]
+        if known.arity == atom.arity && known.is_negative == atom.is_negative { return id.to_u64() }
+        id = known.next
+    }
+    let count = s.all.len()
+    s.all.push(Signature { name: atom.name, arity: atom.arity, is_negative: atom.is_negative, next: s.latest[name] })
+    s.latest[name] = count.to_u32()
+    count
+}
+
+/// `-name/arity`, the way clingo writes it.
+pub fn Signature.text(signature: Signature, source: [u8]) -> str {
+    let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, signature.name))
+    signature_text(name, signature.arity, signature.is_negative)
+}
+
+pub fn signature_text(name: str, arity: u32, is_negative: bool) -> str {
+    if is_negative { "-$name/$arity" } else { "$name/$arity" }
+}

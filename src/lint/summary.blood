@@ -1,0 +1,88 @@
+/// What the rest of a program has to know about one of its files. Grows with the number of
+/// predicates, not with the number of facts.
+namespace clok.lint
+
+@derive(Copy)
+pub struct Roles {
+    pub is_derived: bool = false
+    pub is_derived_by_choice: bool = false
+    pub is_used: bool = false
+    pub is_declared: bool = false
+}
+
+pub fn Roles.add(mut roles: Roles, role: Role) {
+    match role {
+        .Derived => roles.is_derived = true
+        .DerivedByChoice => roles.is_derived_by_choice = true
+        .Used | .Mentioned => roles.is_used = true
+        .Declared => roles.is_declared = true
+    }
+}
+
+pub fn Roles.merge(mut roles: Roles, other: Roles) {
+    roles.is_derived = roles.is_derived || other.is_derived
+    roles.is_derived_by_choice = roles.is_derived_by_choice || other.is_derived_by_choice
+    roles.is_used = roles.is_used || other.is_used
+    roles.is_declared = roles.is_declared || other.is_declared
+}
+
+pub fn Roles.has_source(roles: Roles) -> bool { roles.is_derived || roles.is_derived_by_choice }
+
+pub struct SummarySignature {
+    pub name: str
+    pub arity: u32
+    pub is_negative: bool
+    pub roles: Roles
+    /// Where the file first derives it.
+    pub line: u64 = 0
+    pub column: u64 = 0
+}
+
+pub struct Summary {
+    pub signatures: Vec<SummarySignature>
+    pub has_output_filter: bool = false
+    /// File names of `#include "..".`
+    pub includes: Vec<str>
+    /// Completes "The file ..": why nobody can tell what the program lacks.
+    pub obstacle: Option<str> = .None
+}
+
+pub fn summarize(source: [u8]) -> Summary {
+    let summary = Summary { signatures: [], includes: [] }
+    let signatures = Signatures.new()
+    let locator = clok.diagnostic.Locator.new(source)
+    let mentions = Mentions { atoms: [] }
+    let parser = clok.syntax.Parser.open(source)
+    while parser.next_statement(source) {
+        if parser.diagnostics.len() > 0 { break }
+        mentions.read(source, mut parser.tree)
+        for atom in mentions.atoms { summary.add_atom(source, mut signatures, mut locator, atom) }
+        summary.has_output_filter = summary.has_output_filter || mentions.has_output_filter
+        if mentions.include is .Some(name) {
+            let text = clok.syntax.text_of(source, name)
+            summary.includes.push(std.text.from_utf8_lossy(text[1..text.len() - 1]))
+        }
+        if summary.obstacle is .None && mentions.obstacle is .Some(obstacle) { summary.obstacle = .Some(obstacle.clone()) }
+        parser.tree.clear_nodes()
+        if parser.next >= RELEASE_TOKENS_MIN { parser.release(parser.previous().comment_end.to_u64()) }
+    }
+    if parser.diagnostics.len() > 0 { summary.obstacle = .Some("does not parse") }
+    summary
+}
+
+priv fn Summary.add_atom(
+    mut s: Summary, source: [u8], mut signatures: Signatures, mut locator: clok.diagnostic.Locator, atom: Atom,
+) {
+    let id = signatures.id_of(source, atom)
+    if id == s.signatures.len() {
+        let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, atom.name))
+        s.signatures.push(SummarySignature { name, arity: atom.arity, is_negative: atom.is_negative, roles: Roles {} })
+    }
+    let had_source = s.signatures[id].roles.has_source()
+    s.signatures[id].roles.add(atom.role)
+    if had_source || !s.signatures[id].roles.has_source() { return }
+    let start = atom.name.start.to_u64()
+    locator.move_to(source, start)
+    s.signatures[id].line = locator.line
+    s.signatures[id].column = locator.column(source, start)
+}

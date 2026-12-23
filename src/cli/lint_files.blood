@@ -16,39 +16,71 @@ priv struct LintTotals {
     failed: u64 = 0
 }
 
-@derive(Copy)
+/// What all threads look at while they lint.
 priv struct LintSettings {
     levels: clok.lint.Levels
     palette: clok.diagnostic.Palette
+    programs: Vec<clok.lint.Program>
+}
+
+/// A file to lint, with the indices of the programs it belongs to.
+priv struct LintTask {
+    path: str
+    programs: Vec<u32>
 }
 
 pub fn lint(options: LintOptions) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
-    let settings = LintSettings { levels: options.levels, palette: palette_for(options.color, 1) }
-    let totals = LintTotals {}
-    match options.input {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { OptionError, std.sys.IoError } {
+    let stdin = std.bytes.Bytes.new()
+    let files: Vec<str> = match options.input {
         .Stdin(name) => {
-            let source = read_stdin()?
-            print_report(lint_source(name, source.view_of(), settings), mut totals)?
+            stdin = read_stdin()?
+            [name.clone()]
         }
-        .Paths(paths) => lint_paths(paths, settings, mut totals)?
+        .Paths(paths) => collect_files(paths)?
     }
+    let is_stdin = options.input is .Stdin(_)
+    let loaded = load_programs(options.programs, options.levels, files, if is_stdin { .Some(stdin.view_of()) } else { .None })?
+    let settings = LintSettings {
+        levels: options.levels, palette: palette_for(options.color, 1), programs: move loaded.programs
+    }
+    let tasks: Vec<LintTask> = Vec.with_capacity(files.len())
+    for index in 0..files.len() {
+        tasks.push(LintTask { path: files[index].clone(), programs: loaded.own[index].clone() })
+    }
+    let totals = LintTotals {}
+    if is_stdin {
+        print_report(lint_source(tasks[0], stdin.view_of(), settings), mut totals)?
+    } else {
+        lint_tasks(tasks, settings, mut totals)?
+    }
+    assert totals.checked == files.len()
+    std.sys.Stdio.write_out(obstacles_text(settings.programs, options.programs.config_path))?
     std.sys.Stdio.write_out(lint_summary_of(totals))?
     if totals.errors + totals.failed > 0 { EXIT_FOUND } else { EXIT_OK }
 }
 
-priv fn lint_paths(paths: Vec<str>, settings: LintSettings, mut totals: LintTotals)
+priv fn lint_tasks(tasks: Vec<LintTask>, settings: LintSettings, mut totals: LintTotals)
     needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    let files = collect_files(paths)?
     let start: u64 = 0
-    while start < files.len() {
-        let end = std.num.min(start + BATCH_FILES_MAX, files.len())
-        let reports = std.tasks.par_map_dynamic(files.view_of()[start..end], 1, |path| lint_file(path, settings))
+    while start < tasks.len() {
+        let end = std.num.min(start + BATCH_FILES_MAX, tasks.len())
+        let reports = std.tasks.par_map_dynamic(tasks.view_of()[start..end], 1, |task| lint_file(task, settings))
         assert reports.len() == end - start
         for report in reports { print_report(report, mut totals)? }
         start = end
     }
-    assert totals.checked == files.len()
+}
+
+/// Silence about a program must not look like praise.
+priv fn obstacles_text(programs: Vec<clok.lint.Program>, config_path: str) -> str {
+    let text: str = ""
+    for index in 0..programs.len() {
+        if programs[index].obstacle is .Some(obstacle) {
+            text.push("Program ${index + 1} of $config_path was not checked for undefined and unused predicates: $obstacle.\n")
+        }
+    }
+    text
 }
 
 priv fn print_report(report: LintReport, mut totals: LintTotals) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -66,25 +98,25 @@ priv fn print_report(report: LintReport, mut totals: LintTotals) needs { std.sys
     }
 }
 
-priv fn lint_file(path: str, settings: LintSettings) -> LintReport needs { std.sys.Fs } {
-    let input = std.sys.Fs.read(path) catch {
-        std.sys.IoError { kind, .. } => return .Failed("clok: $path: $kind")
+priv fn lint_file(task: LintTask, settings: LintSettings) -> LintReport needs { std.sys.Fs } {
+    let input = std.sys.Fs.read(task.path) catch {
+        std.sys.IoError { kind, .. } => return .Failed("clok: ${task.path}: $kind")
     }
-    if clok.format.is_normal(input) { return lint_source(path, input, settings) }
+    if clok.format.is_normal(input) { return lint_source(task, input, settings) }
     let normalized = clok.format.copy_of(input)
     clok.format.normalize(mut normalized)
-    lint_source(path, normalized.view_of(), settings)
+    lint_source(task, normalized.view_of(), settings)
 }
 
-priv fn lint_source(path: str, source: [u8], settings: LintSettings) -> LintReport {
-    let diagnostics = clok.lint.lint(source, settings.levels)
+priv fn lint_source(task: LintTask, source: [u8], settings: LintSettings) -> LintReport {
+    let diagnostics = clok.lint.lint(source, settings.levels, settings.programs, task.programs)
     let text = std.bytes.Bytes.new()
     let error_count: u64 = 0
     if diagnostics.len() > 0 {
         let locator = clok.diagnostic.Locator.new(source)
         for diagnostic in diagnostics {
             if diagnostic.severity is .Error { error_count += 1 }
-            clok.diagnostic.render(mut text, settings.palette, path, source, mut locator, diagnostic)
+            clok.diagnostic.render(mut text, settings.palette, task.path, source, mut locator, diagnostic)
         }
     }
     LintReport.Checked { text, error_count, warning_count: diagnostics.len() - error_count }

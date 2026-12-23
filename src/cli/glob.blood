@@ -1,0 +1,69 @@
+/// Path patterns: `*` stands for anything within a name, `**` for any number of directories.
+namespace clok.cli
+
+pub fn is_pattern(path: str) -> bool { path.contains("*") }
+
+/// The directory before the first `*`: everything that can match is below it.
+pub fn pattern_base(pattern: str) -> str {
+    let base: Vec<str> = []
+    for part in pattern.split("/") {
+        if is_pattern(part) { break }
+        base.push(part.clone())
+    }
+    if base.len() == 0 { return "." }
+    if base.len() == 1 && base[0].is_empty() { return "/" }
+    std.text.join(base, "/")
+}
+
+/// Remembers only the last `**`: whatever an earlier one could take over, the last one can as well.
+pub fn matches_pattern(pattern: str, path: str) -> bool {
+    let wanted = pattern.split("/")
+    let parts = path.split("/")
+    let next_wanted: u64 = 0
+    let next_part: u64 = 0
+    // Where to try again: behind the last `**`, with one more directory given to it.
+    let retry_wanted: Option<u64> = .None
+    let retry_part: u64 = 0
+    while next_part < parts.len() {
+        if next_wanted < wanted.len() && wanted[next_wanted] == "**" {
+            next_wanted += 1
+            retry_wanted = .Some(next_wanted)
+            retry_part = next_part
+        } else if next_wanted < wanted.len() && matches_name(wanted[next_wanted], parts[next_part]) {
+            next_wanted += 1
+            next_part += 1
+        } else {
+            let .Some(behind) = retry_wanted else { return false }
+            retry_part += 1
+            next_wanted = behind
+            next_part = retry_part
+        }
+    }
+    while next_wanted < wanted.len() && wanted[next_wanted] == "**" { next_wanted += 1 }
+    next_wanted == wanted.len()
+}
+
+/// The same idea for `*` and bytes.
+priv fn matches_name(pattern: str, name: str) -> bool {
+    let at: u64 = 0
+    let next: u64 = 0
+    let retry_at: Option<u64> = .None
+    let retry_next: u64 = 0
+    while next < name.len() {
+        if at < pattern.len() && pattern.byte(at) == '*' {
+            at += 1
+            retry_at = .Some(at)
+            retry_next = next
+        } else if at < pattern.len() && pattern.byte(at) == name.byte(next) {
+            at += 1
+            next += 1
+        } else {
+            let .Some(behind) = retry_at else { return false }
+            retry_next += 1
+            at = behind
+            next = retry_next
+        }
+    }
+    while at < pattern.len() && pattern.byte(at) == '*' { at += 1 }
+    at == pattern.len()
+}

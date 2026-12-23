@@ -1,0 +1,84 @@
+/// `lint/undefinedPredicate` and `lint/unusedPredicate`, one file at a time against its programs.
+namespace clok.lint
+
+/// What is known about one predicate of the file. Found out when it first comes up.
+@derive(Copy)
+priv struct Verdict {
+    is_undefined: bool
+    is_unused: bool
+    /// Each predicate is reported once for a file.
+    was_undefined_reported: bool = false
+    was_unused_reported: bool = false
+}
+
+pub struct Predicates {
+    priv mentions: Mentions
+    priv signatures: Signatures
+    priv verdicts: Vec<Verdict>
+}
+
+pub fn Predicates.new() -> Predicates {
+    Predicates { mentions: Mentions { atoms: [] }, signatures: Signatures.new(), verdicts: [] }
+}
+
+/// `programs` are all there are, `own` the indices of those the file belongs to.
+pub fn Linter.predicates(
+    mut l: Linter, source: [u8], mut tree: clok.syntax.Tree, programs: [Program], own: [u32],
+) {
+    l.predicates.mentions.read(source, mut tree)
+    for index in 0..l.predicates.mentions.atoms.len() {
+        let atom = l.predicates.mentions.atoms[index]
+        let id = l.predicates.signatures.id_of(source, atom)
+        if id == l.predicates.verdicts.len() {
+            let text = l.predicates.signatures.all[id].text(source)
+            l.predicates.verdicts.push(verdict_of(text, programs, own))
+        }
+        match atom.role {
+            .Used => l.check_undefined(source, atom, id, programs, own)
+            .Derived => l.check_unused(source, atom, id)
+            _ => ()
+        }
+    }
+}
+
+/// Undefined in one program is a mistake there. Unused is only what every program does without.
+priv fn verdict_of(text: str, programs: [Program], own: [u32]) -> Verdict {
+    let verdict = Verdict { is_undefined: false, is_unused: true }
+    for index in own {
+        let is_judged = programs[index.to_u64()].obstacle is .None
+        if is_judged && programs[index.to_u64()].is_undefined(text) { verdict.is_undefined = true }
+        if !is_judged || !programs[index.to_u64()].is_unused(text) { verdict.is_unused = false }
+    }
+    verdict
+}
+
+priv fn Linter.check_undefined(
+    mut l: Linter, source: [u8], atom: Atom, id: u64, programs: [Program], own: [u32],
+) {
+    if !l.predicates.verdicts[id].is_undefined || l.predicates.verdicts[id].was_undefined_reported { return }
+    if !l.levels.is_on(.UndefinedPredicate) || l.suppressions.silences(.UndefinedPredicate) { return }
+    l.predicates.verdicts[id].was_undefined_reported = true
+    let text = l.predicates.signatures.all[id].text(source)
+    let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, atom.name))
+    let hint: str = "If it comes from outside the program, declare it: `#defined $text.`"
+    for index in own {
+        if !programs[index.to_u64()].is_undefined(text) { continue }
+        if programs[index.to_u64()].closest(name, atom.arity, atom.is_negative) is .Some(closest) {
+            hint = programs[index.to_u64()].describe(closest)
+        }
+        break
+    }
+    l.report(.UndefinedPredicate, Finding { message: "Nothing in the program defines `$text`.", span: atom.name, hint })
+}
+
+priv fn Linter.check_unused(mut l: Linter, source: [u8], atom: Atom, id: u64) {
+    if !l.predicates.verdicts[id].is_unused || l.predicates.verdicts[id].was_unused_reported { return }
+    if !l.levels.is_on(.UnusedPredicate) || l.suppressions.silences(.UnusedPredicate) { return }
+    l.predicates.verdicts[id].was_unused_reported = true
+    let text = l.predicates.signatures.all[id].text(source)
+    l.report(.UnusedPredicate, Finding {
+        message: "Nothing in the program uses or shows `$text`."
+        span: atom.name
+        hint: "Remove it, or list it with `#show $text.`"
+    })
+}

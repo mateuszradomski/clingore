@@ -147,6 +147,134 @@ test "lint takes its levels from the configuration" {
     }
 }
 
+priv fn write_program(files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p/sub/deep")?
+    for (path, text) in files { std.sys.Fs.write(path, std.bytes.of_str(text))? }
+}
+
+test "a program is judged as a whole, but only the given files are reported" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
+        write_program([
+            ("/p/clok.json", "{\"linter\":{\"programs\":[[\"main.lp\",\"sub/**/*.lp\"]]}}")
+            ("/p/main.lp", "a :- b(1), c(1, 2), other.\n#show a/0.\n")
+            ("/p/sub/b.lp", "b(1). c(1).\n")
+            ("/p/sub/deep/unused.lp", "idle.\n")
+            ("/p/alone.lp", "x :- nowhere.\n")
+        ])?
+        let all = run_captured(["lint", "--config-path", "/p/clok.json", "/p"])?
+        assert all.code == EXIT_FOUND
+        assert all.out.contains("/p/main.lp:1:12 lint/undefinedPredicate")
+        assert all.out.contains("p/sub/b.lp:1:7.")
+        assert all.out.contains("/p/main.lp:1:21 lint/undefinedPredicate")
+        assert all.out.contains("#defined other/0.")
+        assert all.out.contains("/p/sub/deep/unused.lp:1:1 lint/unusedPredicate")
+        assert !all.out.contains("nowhere/0")
+        assert all.out.ends_with("Checked 4 files: 2 errors, 2 warnings.\n")
+
+        let one = run_captured(["lint", "--config-path", "/p/clok.json", "/p/sub/b.lp"])?
+        assert one.code == EXIT_OK
+        assert one.out.contains("uses or shows `c/1`")
+        assert one.out.ends_with("Checked 1 file: 0 errors, 1 warning.\n")
+    }
+}
+
+test "stdin stands in for its file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
+        write_program([
+            ("/p/clok.json", "{\"linter\":{\"programs\":[[\"*.lp\"]]}}"), ("/p/a.lp", "a :- b.\n"), ("/p/b.lp", "b.\n")
+        ])?
+        let arguments: Vec<str> = ["lint", "--config-path", "/p/clok.json", "--stdin-file-path", "/p/b.lp"]
+        std.sys.Stdio.Capture.feed_text("c :- a, d.")
+        let edited = run_captured(arguments)?
+        assert edited.out.contains("/p/b.lp:1:9 lint/undefinedPredicate")
+        assert edited.out.ends_with("Checked 1 file: 1 error, 0 warnings.\n")
+        std.sys.Stdio.Capture.feed_text("b.")
+        assert run_captured(arguments)?.code == EXIT_OK
+    }
+}
+
+test "a program that cannot be judged says so and blames nobody" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
+        for (other, reason) in [
+            ("#script (lua) x #end.", "has a `#script`"), ("b :- ,.", "does not parse"), ("&$$atom :- b.", "has a placeholder for a whole atom")
+            ("#include <incmode>.", "includes one of clingo's own files"), ("#include \"no.lp\".", "includes `no.lp`, which is not in its list")
+        ] {
+            write_program([
+                ("/p/clok.json", "{\"linter\":{\"programs\":[[\"a.lp\",\"b.lp\"]]}}")
+                ("/p/a.lp", "% clok-ignore lint/undefinedPredicate: elsewhere\na :- c.\n"), ("/p/b.lp", other.clone())
+            ])?
+            let outcome = run_captured(["lint", "--config-path", "/p/clok.json", "/p/a.lp"])?
+            assert outcome.code == EXIT_OK
+            assert outcome.out.contains("Program 1 of /p/clok.json was not checked for undefined and unused predicates: ")
+            assert outcome.out.contains("b.lp $reason.\n")
+            assert outcome.out.ends_with("Checked 1 file: no problems.\n")
+        }
+        write_program([("/p/b.lp", "#include \"sub/c.lp\"."), ("/p/sub/c.lp", "c.")])?
+        write_program([("/p/clok.json", "{\"linter\":{\"programs\":[[\"*.lp\",\"sub\"]]}}")])?
+        let included = run_captured(["lint", "--config-path", "/p/clok.json", "/p/a.lp"])?
+        assert !included.out.contains("was not checked")
+    }
+}
+
+test "a program that lists what is not there is a usage error" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
+        for entry in ["none.lp", "none/*.lp", "*.asp"] {
+            write_program([("/p/clok.json", "{\"linter\":{\"programs\":[[\"$entry\"]]}}"), ("/p/a.lp", "a.")])?
+            let outcome = run_captured(["lint", "--config-path", "/p/clok.json", "/p/a.lp"])?
+            assert outcome.code == EXIT_USAGE
+            assert outcome.err.contains(entry)
+        }
+    }
+}
+
+test "path patterns" {
+    assert matches_pattern("a/*.lp", "a/b.lp")
+    assert !matches_pattern("a/*.lp", "a/b/c.lp")
+    assert matches_pattern("a/**/m.lp", "a/m.lp")
+    assert matches_pattern("a/**/m.lp", "a/b/c/m.lp")
+    assert !matches_pattern("a/**/m.lp", "a/b/c/mm.lp")
+    assert matches_pattern("**/b/**/*x*y", "a/b/b/c/1x2y")
+    assert !matches_pattern("**/b/*", "a/b/c/d")
+    assert matches_pattern("a/**", "a/b/c")
+    assert !matches_pattern("a", "a/b")
+    assert !matches_pattern("a/b", "a")
+    assert pattern_base("/a/b/*/c") == "/a/b"
+    assert pattern_base("*.lp") == "."
+    assert pattern_base("/*.lp") == "/"
+}
+
+/// All ways to split, which is slow and obviously right.
+priv fn matches_slowly(pattern: [str], path: [str]) -> bool {
+    // `reachable[n]`: the pattern so far can match the first n parts.
+    let reachable: Vec<bool> = [true]
+    for _ in path { reachable.push(false) }
+    for wanted in pattern {
+        let next: Vec<bool> = []
+        for count in 0..=path.len() {
+            let is_match = if wanted == "**" {
+                reachable[count] || (count > 0 && next[count - 1])
+            } else {
+                count > 0 && reachable[count - 1] && (wanted == "*" || wanted == path[count - 1])
+            }
+            next.push(is_match)
+        }
+        reachable = move next
+    }
+    reachable[path.len()]
+}
+
+test "path patterns agree with trying everything" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    for _ in 0..300 {
+        let pattern: Vec<str> = []
+        let path: Vec<str> = []
+        let choices: [str; 4] = ["**", "*", "a", "b"]
+        for _ in 0..=random.below(5) { pattern.push(choices[random.below(4)].clone()) }
+        for _ in 0..=random.below(6) { path.push(choices[2 + random.below(2)].clone()) }
+        assert matches_pattern(std.text.join(pattern, "/"), std.text.join(path, "/")) == matches_slowly(pattern, path)
+    }
+}
+
 test "an edit script accounts for every line of both texts, in order" (seed: u64) {
     let random = std.rand.seeded(seed)
     for _ in 0..200 {

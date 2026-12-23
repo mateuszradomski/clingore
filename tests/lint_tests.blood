@@ -4,7 +4,7 @@ namespace clok.lint
 priv fn findings_at(source: str, levels: Levels) -> str {
     let locator = clok.diagnostic.Locator.new(source)
     let output: str = ""
-    for diagnostic in lint(source, levels) {
+    for diagnostic in lint(source, levels, [], []) {
         locator.move_to(source, diagnostic.span.start.to_u64())
         let column = locator.column(source, diagnostic.span.start.to_u64())
         let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))
@@ -34,9 +34,9 @@ test "variables of other statements do not count, however many tokens are releas
 
 test "`_` is suggested only where it means the same" {
     let hint_of = "a(X) :- b(X, Y)."
-    assert (lint(hint_of, LEVELS_DEFAULT)[0].hint ?? "").contains("write `_`")
+    assert (lint(hint_of, LEVELS_DEFAULT, [], [])[0].hint ?? "").contains("write `_`")
     for source in ["a(X) :- b(X), not c(Y).", "a(X, Y) :- b(X).", "a(X) :- b(X), X < Y.", "a(X) :- b(X), &t { Y : c }."] {
-        let diagnostics = lint(source, LEVELS_DEFAULT)
+        let diagnostics = lint(source, LEVELS_DEFAULT, [], [])
         assert diagnostics.len() == 1
         assert !(diagnostics[0].hint ?? "").contains("write `_`")
     }
@@ -61,7 +61,7 @@ test "a suppression that does nothing is reported" {
 
 test "a suppression is not blamed when nobody looked" {
     assert findings_of("% clok-ignore lint/unusedVariable: why\na :- ,.") == "2:6 parse"
-    let is_off = Levels { by_rule: [.Off] }
+    let is_off = Levels { by_rule: [.Off, .Off, .Off] }
     assert findings_at("% clok-ignore lint/unusedVariable: why\na.", is_off) == ""
 }
 
@@ -74,6 +74,89 @@ test "a suppression has to name something that exists" {
 test "errors and findings come in the order of the source" {
     assert findings_of("a(X) :- b(X, Y).\nc :- ,.\nd(X) :- e(X, Z).")
         == "1:14 lint/unusedVariable Y, 2:6 parse, 3:14 lint/unusedVariable Z"
+}
+
+/// `source` as the only file of its program.
+priv fn program_findings_of(source: str) -> str {
+    let program = Program.new()
+    program.add("f.lp", summarize(source))
+    let output: str = ""
+    for diagnostic in lint(source, Levels { by_rule: [.Off, .Error, .Warn] }, [program], [0]) {
+        let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))
+        if output.len() > 0 { output.push(", ") }
+        output.push("${diagnostic.span.start} ${diagnostic.category.replace("lint/", "")} $text")
+    }
+    output
+}
+
+test "what counts as defining a predicate" {
+    for source in [
+        "p.", "p :- #true.", "{ p }.", "{ p : #true }.", "1 { p; x } 1.", "p; x.", "p | x.", "p : #true.", "#external p."
+        "#defined p/0.", "#count { 1 : p : #true }.", "x(1;2). p.",
+    ] { assert program_findings_of("$source a :- p.") == "" }
+    for source in ["", "-p.", "p(1).", "not p.", "#project p/0."] {
+        assert program_findings_of("$source a :- p.").contains("undefinedPredicate p")
+    }
+}
+
+test "what counts as needing one" {
+    for source in [
+        "a :- p.", "a :- not p.", "a :- x : p.", "a :- p : x.", "a :- 1 { p }.", "a :- 1 #sum { 1 : p }.", "{ a : p }.", "a : p."
+        "not p :- a.", ":- p.", ":~ p. [1]", "#minimize { 1 : p }.", "#show p/0.", "#show 1 : p.", "#external a : p.", "#edge (1, 2) : p."
+        "a :- &t { 1 : p }.",
+    ] { assert program_findings_of("a. x. $source").contains("undefinedPredicate p") }
+    assert program_findings_of("#project p. #project p/0. #heuristic p. [1, true]") == ""
+}
+
+test "arity, sign and pools tell predicates apart" {
+    assert program_findings_of("p(1, 2; 3;). a :- p, p(1), p(1, 2), p(1, 2, 3).") == "36 undefinedPredicate p"
+    assert program_findings_of("p(f(1, 2), (3, 4)). a :- p(1, 2).") == ""
+    assert program_findings_of("-p(1). a :- -p(1), p(1).") == "19 undefinedPredicate p"
+    assert program_findings_of("p(1). #show p/0x1. #show p/2.") == "25 undefinedPredicate p"
+    assert program_findings_of("p(). a :- p.") == ""
+}
+
+test "a predicate is unused only when the output is filtered and nothing depends on it" {
+    assert program_findings_of("p.") == ""
+    assert program_findings_of("p. #show 1 : q. q.") == ""
+    assert program_findings_of("p. #show.") == "0 unusedPredicate p"
+    assert program_findings_of("p :- q. q. #show q/0.") == "0 unusedPredicate p"
+    for source in ["{ p }.", "p; q.", "p | q.", "p : q.", "#external p.", "p. -p.", "p. :- p.", "p. #show p/0.", "p. #project p/0."] {
+        assert !program_findings_of("q. #show q/0. $source").contains("unusedPredicate")
+    }
+}
+
+test "each predicate is reported once, at the first place that is not silenced" {
+    assert program_findings_of("a :- p. b :- p.") == "5 undefinedPredicate p"
+    let ignore = "% clok-ignore lint/undefinedPredicate: x\n"
+    assert program_findings_of("${ignore}a :- p.") == ""
+    assert program_findings_of("${ignore}a :- p.\nb :- p.") == "54 undefinedPredicate p"
+    assert program_findings_of("${ignore}a. b :- p.").contains("suppression")
+}
+
+test "the hint names the closest predicate that is defined" {
+    let source = "p(1). p(1, 2, 3, 4). -p(1, 2, 3).\na :- p(1, 2, 3), q."
+    let program = Program.new()
+    program.add("f.lp", summarize(source))
+    let diagnostics = lint(source, LEVELS_DEFAULT, [program], [0])
+    assert diagnostics.len() == 2
+    assert (diagnostics[0].hint ?? "") == "`-p/3` is defined at f.lp:1:23."
+    assert (diagnostics[1].hint ?? "").contains("`#defined q/0.`")
+}
+
+test "a file in several programs: undefined in one is reported, unused has to hold in all" {
+    let source = "a :- p. idle. #show a/0."
+    let with_uses = Program.new()
+    with_uses.add("f.lp", summarize(source))
+    with_uses.add("g.lp", summarize("p. b :- idle. #show b/0."))
+    let without = Program.new()
+    without.add("f.lp", summarize(source))
+    let programs: Vec<Program> = [move with_uses, move without]
+    assert lint(source, LEVELS_DEFAULT, programs, [0]).len() == 0
+    assert lint(source, LEVELS_DEFAULT, programs, [1]).len() == 2
+    let both = lint(source, LEVELS_DEFAULT, programs, [0, 1])
+    assert both.len() == 1
+    assert both[0].category == "lint/undefinedPredicate"
 }
 
 test "every rule can be found by its name" {

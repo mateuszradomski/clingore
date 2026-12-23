@@ -61,13 +61,33 @@ The nearest `clok.json`, from the working directory upwards. Flags win over it. 
   },
   "linter": {
     "rules": {
-      "unusedVariable": "warn"
-    }
+      "unusedVariable": "warn",
+      "undefinedPredicate": "error",
+      "unusedPredicate": "warn"
+    },
+    "programs": []
   }
 }
 ```
 
 A rule can be `off`, `warn` or `error`.
+
+### Programs
+
+A predicate can be defined in another file, so clok only looks for missing ones where it knows which files
+clingo gets together. Each entry of `programs` lists the files of one program:
+
+```json
+{ "linter": { "programs": [["rules/main.lp", "templates/**/model.lp"], ["tools"]] } }
+```
+
+Entries are files, directories or patterns, relative to `clok.json`: `*` stands for anything within a name, `**` for any
+number of directories. Linting one file of a program reads the others too, but reports only what you asked for.
+What a program gets from elsewhere, say from facts that a script generates, is declared with
+clingo's own `#defined address/3.`
+
+A program is not judged when some of it cannot be known: a file does not parse, has a `#script`, or
+includes a file that is not listed. The output says so.
 
 ## Lint rules
 
@@ -79,6 +99,25 @@ reachable(X, Y) :- edge(X, Z), reachable(Zz, Y).
 
 `Z` and `Zz` occur only once in their statement, so they connect nothing: they are misspelled, or could
 be `_`. Names that start with an underscore, such as `_Weight`, are left alone.
+
+### `lint/undefinedPredicate`
+
+```prolog
+permission(alice, "act", vault).
+stuck(X) :- actor(X), not permission(X, "act", _, _).
+```
+
+Nothing defines `permission/4`, so `not permission(..)` always holds. The hint points to `permission/3`. clingo mentions this
+too, but as a note that is easy to miss. Name, number of arguments and `-` count, their values do not. Needs `programs`.
+
+### `lint/unusedPredicate`
+
+A predicate that rules derive but nothing uses or shows. Needs `programs`, and one with `#show p/n.` or `#show.`,
+because otherwise everything is shown. Choices, disjunctions, externals, and predicates that also exist with a `-` are
+left alone: removing them could change the answer sets.
+
+A file can be in several programs. Undefined in one is reported; unused has to hold in all of them. When a program lists
+files that never run together, as templates do, a definition in one hides that it is missing for another.
 
 ## Leave code alone
 
