@@ -293,6 +293,7 @@ blood build                                          # writes ./clok
 blood test --release
 blood check
 blood lint src tests
+blood lint --dead --entry clok.main src              # what nothing uses
 ```
 
 Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test build.
@@ -306,6 +307,9 @@ blood test --release tests/property_tests.blood tests/lint_property_tests.blood 
 
 `tests/suppression_model_tests.blood` has `verify` try every sequence of up to 6 `clok-ignore`
 comments and statements instead.
+
+GitHub runs all of this for every push to main. Once a week, or when started by hand, `deep-test.yml` looks for data
+races, memory errors and leaks, and tries more random programs.
 
 | Directory | Holds |
 | --- | --- |

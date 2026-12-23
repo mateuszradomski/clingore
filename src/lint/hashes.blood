@@ -19,9 +19,6 @@ priv fn empty_slots(count: u64) -> Vec<u32> {
     slots
 }
 
-@inline(always)
-pub fn HashTable.len(t: HashTable) -> u64 { t.hashes.len() }
-
 /// Forgets everything. Takes time for what there was, not for the size of the table.
 pub fn HashTable.clear(mut t: HashTable) {
     // From the last on, so that every search still finds its way.

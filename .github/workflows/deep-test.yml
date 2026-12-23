@@ -1,0 +1,41 @@
+# Checks that take too long for every push.
+name: Deep test
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Data races
+            arguments: --tsan
+          - name: Memory errors and leaks
+            arguments: --asan
+          - name: Memory guard
+            arguments: --guard=underflow
+          # Other seeds each time, or it would try the same programs every week.
+          - name: More random programs
+            arguments: tests/property_tests.blood tests/lint_property_tests.blood --seeds ${{ github.run_number }}000:500
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Test
+        env:
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/.github/lsan-suppressions.txt
+        run: blood test --release ${{ matrix.arguments }}

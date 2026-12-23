@@ -1,0 +1,4 @@
+# Blood 0.0.19 never frees its thread pool. These are the functions that allocate it, and not simply `std.rt.pool_`,
+# because what clok leaks on a thread of the pool should still be found.
+leak:std.rt.pool_init_slot_with
+leak:std.rt.pool_start_init_body
