@@ -145,6 +145,19 @@ test "the hint names the closest predicate that is defined" {
     assert (diagnostics[1].hint ?? "").contains("`#defined q/0.`")
 }
 
+test "the hint does not come from a program that is not checked" {
+    let source = "a :- p."
+    let unchecked = Program.new()
+    unchecked.add("f.lp", summarize(source))
+    unchecked.add("g.lp", summarize("p(1)."))
+    unchecked.obstacle = .Some("it is a test")
+    let checked = Program.new()
+    checked.add("f.lp", summarize(source))
+    let diagnostics = lint(source, LEVELS_DEFAULT, [move unchecked, move checked], [0, 1])
+    assert diagnostics.len() == 1
+    assert (diagnostics[0].hint ?? "").contains("`#defined p/0.`")
+}
+
 test "a file in several programs: undefined in one is reported, unused has to hold in all" {
     let source = "a :- p. idle. #show a/0."
     let with_uses = Program.new()

@@ -62,7 +62,8 @@ priv fn Linter.check_undefined(
     let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, atom.name))
     let hint: str = "If it comes from outside the program, declare it: `#defined $text.`"
     for index in own {
-        if !programs[index.to_u64()].is_undefined(text) { continue }
+        let is_judged = programs[index.to_u64()].obstacle is .None
+        if !is_judged || !programs[index.to_u64()].is_undefined(text) { continue }
         if programs[index.to_u64()].closest(name, atom.arity, atom.is_negative) is .Some(closest) {
             hint = programs[index.to_u64()].describe(closest)
         }
