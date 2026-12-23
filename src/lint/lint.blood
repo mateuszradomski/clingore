@@ -104,8 +104,8 @@ priv fn Linter.new(rules: [Rule]) -> Linter {
             }
         }
     }
-    // Literals and weights are asked about their variables.
-    needs.values = needs.values || structure.needs.literals || structure.needs.weights
+    // Literals, elements and weights are asked about their variables.
+    needs.values = needs.values || structure.needs.literals || structure.needs.elements || structure.needs.weights
     Linter {
         suppressions: Suppressions.new(rules.len()), diagnostics: [], needs
         variable_rules: move variable_rules, structure_rules: move structure_rules, gives_way_to: move gives_way_to

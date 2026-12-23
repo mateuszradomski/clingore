@@ -73,6 +73,7 @@ The nearest `clok.json`, from the working directory upwards. Flags win over it. 
       "endlessRecursion": "error",
       "duplicateStatement": "warn",
       "unboundedAggregate": "error",
+      "globalTuple": "warn",
       "mergedWeight": "warn",
       "impossibleCalculation": "error",
       "emptyInterval": "warn"
@@ -117,6 +118,7 @@ includes a file that is not listed. The output says so.
 | [`endlessRecursion`](#lintendlessrecursion) | `p(X + 1) :- p(X).` |
 | [`duplicateStatement`](#lintduplicatestatement) | The same rule twice in a file |
 | [`unboundedAggregate`](#lintunboundedaggregate) | `:- { p(X) }.` |
+| [`globalTuple`](#lintglobaltuple) | `:- p(X), #count { X : p(X) } > 1.` |
 | [`mergedWeight`](#lintmergedweight) | `#minimize { W : cost(T, W) }.` |
 | [`impossibleCalculation`](#lintimpossiblecalculation) | `"a" + 1`, `X / 0` |
 | [`emptyInterval`](#lintemptyinterval) | `5..1` |
@@ -208,6 +210,20 @@ not looked at.
 ```
 
 Without a bound such as `2 { .. }` this always holds, here leaving no answer set at all.
+
+### `lint/globalTuple`
+
+```prolog
+:- block(Y), #count { Y : on(X, Y) } > 1.
+```
+
+`Y` is the block outside of the aggregate, not every block, so there is one tuple at most and this never holds. Either the
+variable needs another name inside, or the tuple should have `X`.
+
+clingo has a note about every variable in a tuple that is also used outside, but most of those are fine: `Y, X : on(X, Y)`
+counts the same as `X : on(X, Y)`. clok reports only a tuple with nothing else in it, and only when the condition has all its
+variables, as they are, in atoms that are not negated. `#sum { W : chosen }` is W or 0 on purpose, `#count { X : p(X + 1) }`
+asks about a neighbour, and several elements may be meant as one tuple each.
 
 ### `lint/mergedWeight`
 

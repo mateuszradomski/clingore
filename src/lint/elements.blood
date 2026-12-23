@@ -1,0 +1,51 @@
+/// The elements of aggregates with a function: `X : p(X)` in `#count { X : p(X) }`.
+namespace clok.lint
+
+/// False for one without a tuple, such as `: p`, and in `#minimize`.
+pub fn is_tuple_of_aggregate(tree: clok.syntax.Tree, element: clok.syntax.Node) -> bool {
+    assert element.kind is .AggregateElement
+    if element.first_child == clok.syntax.NONE || !(tree.node(element.first_child).kind is .TermList) { return false }
+    let set = tree.node(element.parent)
+    assert set.kind is .BracedSet
+    tree.node(set.parent).kind is .Aggregate
+}
+
+/// Every variable of a tuple may search the same long condition. Nobody writes tuples this long by hand.
+priv const TUPLE_VARIABLES_MAX: u64 = 16
+
+/// The first variable of the tuple, as a token, when the condition seems to go through values for all of
+/// them, but the statement has already settled each one. `None` as well when the tuple stands for several.
+pub fn settled_variable_of(tree: clok.syntax.Tree, variables: Variables, element: clok.syntax.Node) -> Option<u32> {
+    let tuple = tree.node(element.first_child)
+    assert tuple.kind is .TermList
+    let first = variables.first_at(tuple.token_start)
+    let end = variables.first_at(tuple.token_end)
+    if first == end || end - first > TUPLE_VARIABLES_MAX || !has_one_meaning(tree, tuple) { return .None }
+    let condition = TokenRange { start: tuple.token_end, end: element.token_end }
+    for index in first..end {
+        let slot = variables.occurrences[index].slot
+        if slot == clok.syntax.NONE || variables.slots[slot.to_u64()].scope != SCOPE_STATEMENT { return .None }
+        if !is_sought_in(tree, variables, slot, condition) { return .None }
+    }
+    .Some(variables.occurrences[first].token)
+}
+
+/// Whether an atom of the condition has the variable as it is. `X + 1` asks about the neighbour of a known X.
+priv fn is_sought_in(tree: clok.syntax.Tree, variables: Variables, slot: u32, condition: TokenRange) -> bool {
+    for index in variables.first_at(condition.start)..variables.first_at(condition.end) {
+        let occurrence = variables.occurrences[index]
+        if occurrence.slot != slot || !occurrence.wrapping.is_exact() { continue }
+        if is_in_positive_atom(tree, occurrence.token) { return true }
+    }
+    false
+}
+
+/// The first variable with a name that belongs to the element alone, as a token.
+pub fn own_variable_of(variables: Variables, element: clok.syntax.Node) -> Option<u32> {
+    for index in variables.first_at(element.token_start)..variables.first_at(element.token_end) {
+        let occurrence = variables.occurrences[index]
+        if occurrence.slot == clok.syntax.NONE || occurrence.name == clok.syntax.NONE { continue }
+        if variables.slots[occurrence.slot.to_u64()].scope != SCOPE_STATEMENT { return .Some(occurrence.token) }
+    }
+    .None
+}

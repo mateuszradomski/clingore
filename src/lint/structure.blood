@@ -8,6 +8,7 @@ pub struct StructureNeeds {
     pub literals: bool = false
     pub terms: bool = false
     pub aggregates: bool = false
+    pub elements: bool = false
     pub weights: bool = false
     pub statements: bool = false
 }
@@ -17,6 +18,7 @@ pub fn StructureNeeds.add(mut needs: StructureNeeds, subject: Subject) {
         .Literal { .. } => needs.literals = true
         .Term { .. } => needs.terms = true
         .Aggregate { .. } => needs.aggregates = true
+        .Element { .. } => needs.elements = true
         .Weight { .. } => needs.weights = true
         .Statement { .. } => needs.statements = true
         _ => assert false
@@ -30,6 +32,7 @@ pub struct Structure {
     /// These are indices of nodes.
     priv terms: Vec<u32>
     priv aggregates: Vec<u32>
+    priv elements: Vec<u32>
     priv weights: Vec<WeightedTuple>
     /// About the statements before as well.
     priv history: History
@@ -39,8 +42,8 @@ pub struct Structure {
 
 pub fn Structure.new() -> Structure {
     Structure {
-        needs: StructureNeeds {}, literals: Literals.new(), terms: [], aggregates: [], weights: [], history: History.new()
-        earlier_line: .None, is_statement: false
+        needs: StructureNeeds {}, literals: Literals.new(), terms: [], aggregates: [], elements: [], weights: []
+        history: History.new(), earlier_line: .None, is_statement: false
     }
 }
 
@@ -64,6 +67,7 @@ priv fn is_fact(tree: clok.syntax.Tree) -> bool {
 priv fn Structure.read(mut s: Structure, source: [u8], tree: clok.syntax.Tree, has_terms: bool) {
     s.terms.clear()
     s.aggregates.clear()
+    s.elements.clear()
     s.weights.clear()
     s.is_statement = false
     s.literals.start(tree)
@@ -79,6 +83,8 @@ priv fn Structure.read(mut s: Structure, source: [u8], tree: clok.syntax.Tree, h
                 if tree.node(tree.nodes[at].parent).kind is .Body { s.aggregates.push(index) }
             }
             .AggregateElement | .WeakConstraint => {
+                let has_element = needs.elements && kind is .AggregateElement && is_tuple_of_aggregate(tree, tree.nodes[at])
+                if has_element { s.elements.push(index) }
                 if !needs.weights { continue }
                 if weighted_tuple_at(tree, index) is .Some(tuple) { s.weights.push(tuple) }
             }
@@ -116,6 +122,14 @@ priv fn Linter.judge_structure_rule(mut l: Linter, job: Job, tree: clok.syntax.T
                 if !when(Weight { source: job.source, tree, variables: l.values.variables, tuple }) { continue }
                 let problem = say(Weight { source: job.source, tree, variables: l.values.variables, tuple }).clone()
                 l.report_at(job, tree, rule, tuple.terms, problem)
+            }
+        }
+        .Element { when, say } => {
+            for index in 0..l.structure.elements.len() {
+                let node = tree.node(l.structure.elements[index])
+                if !when(Element { source: job.source, tree, variables: l.values.variables, node }) { continue }
+                let problem = say(Element { source: job.source, tree, variables: l.values.variables, node }).clone()
+                l.report_at(job, tree, rule, range_of(tree.node(node.first_child)), problem)
             }
         }
         .Term { when, say } => {

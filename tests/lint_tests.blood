@@ -253,6 +253,18 @@ test "a sum of any length is looked at once, not once for each of its terms" {
     assert found.len() == 0
 }
 
+test "a long tuple does not search a long condition once for each of its variables" {
+    let tuple: str = "X"
+    let condition: str = ""
+    for _ in 0..100_000 {
+        tuple.push(", X")
+        condition.push("not q(X), ")
+    }
+    condition.push("q(X)")
+    let found = lint(":- p(X), #count { $tuple : $condition } > 1.", only([("globalTuple", .Warn)]), [], [])
+    assert found.len() == 0
+}
+
 test "a program knows every signature it was given, and where it came from first" (seed: u64) {
     // Few names and arities, so that files share them, and enough for the tables to grow.
     let random = std.rand.seeded(seed)

@@ -94,6 +94,47 @@ test "an aggregate of a body has to be compared with something" {
     assert negated[0].message.starts_with("This never holds")
 }
 
+test "a tuple of variables that the statement has settled is one at most" {
+    assert_found("globalTuple", "1:X", [
+        ":- p(X), #count { X : p(X) } > 1.", ":- p(X), #count { X : not r, p(X) } > 1.", "a(X, N) :- p(X), N = #count { X : p(X) }."
+        ":- p(X), X = #max { X : p(X) }.", ":- p(X), not 1 #sum { X : p(X) }.", ":- p(X), #count { X : p(f(X, 1)) } > 1."
+        ":- p(X), #count { X : -p(X) } > 1.", "#show X : p(X), 2 #sum+ { X : p(X) }."
+        ":~ p(X), #count { X : p(X) } > 1. [1]", "1 #count { X : q(X) : p(X) } 1 :- p(X).",
+        // Nothing else gives X a value, and it still is the one outside.
+        "a(X) :- 1 < #count { X : p(X) }.", ":- X = #min { X : p(X) }.",
+    ])
+    assert_found("globalTuple", "1:X, Y", [":- p(X, Y), #count { X, Y : p(X, Y) } > 1.", ":- p(X), q(Y), #count { X, Y : p(X), q(Y) } > 1."])
+    assert_found("globalTuple", "1:1, f(X + 1)", [":- p(X), #count { 1, f(X + 1) : p(X) } > 1."])
+    assert_found("globalTuple", "1:X, 2:Y", [":- p(X), #count { X : p(X) } > 1.\n:- p(Y), #count { Y : p(Y) } > 1."])
+}
+
+test "a tuple is left alone when something in it varies or it was meant to be one" {
+    assert_found("globalTuple", "", [
+        ":- #count { X : p(X) } > 1.", ":- p(X), #count { Y : p(Y) } > 1.", ":- p(X), #count { X, Y : p(X, Y) } > 1.", ":- p(X), #count { X, _ : p(X) } > 1."
+        // The condition only asks about X, which has to come from outside.
+        ":- p(X), #count { X : q } > 1.", ":- p(X), #count { X : not q(X) } > 1.", ":- p(X), #count { X : X > 3 } > 1.", ":- p(X), #count { X } > 1."
+        ":- p(X, Y), S = #sum { X, Y : q(X) }, S > 1.", ":- p(X), #sum { 2 ** (X - Z) : Z = 1..X, not q(Z) } > 1.", ":- p(X), #count { X : q(X * X) } > 1."
+        ":- p(X, Y), N = #count { X, Y : p(X + 1, Y) }, N > 1.", ":- p(X), #count { X : p(@f(X)) } > 1.", ":- p(X), #count { X : p(-X) } > 1."
+        ":- p(X), #count { X : -p(-X) } > 1.", ":- p(X), #count { X : -p(X + 1) } > 1."
+        // One of each.
+        ":- p(X, Y), #count { X : q(X); Y : q(Y) } > 1.", ":- p(X), #count { 1, X : q(X); 2, X : r(X) } > 1."
+        // Each of these can be several tuples.
+        ":- p(X), #count { 1..X : p(X) } > 1.", ":- p(X), #count { (X; 1) : p(X) } > 1.", ":- p(X), #count { @f(X) : p(X) } > 1."
+        ":- p(X), #count { 1 : p(X) } > 1.", ":- p(X), { p(X) } > 1.", "#minimize { X : p(X) }.", ":~ p(X). [X]", "#count { X : q(X) : p(X) } :- p(X)."
+        ":- p(X), #count { X : p(X) }.", ":- p(X), #count { : p(X) } > 1.", ":- &t { X : p(X) } > 1, p(X).", "1 #count { X : q(X) } :- p(X).",
+    ])
+}
+
+test "the hint names what varies instead" {
+    let levels = only([("globalTuple", .Warn)])
+    let found = lint(":- p(X), #count { X : q(_, Y, X, Z) } > 1.", levels, [], [])
+    assert found.len() == 1
+    assert found[0].message.contains("`X` is the same variable")
+    assert (found[0].hint ?? "").contains("Or put `Y` in the tuple")
+    let without = lint(":- p(X), #count { X : q(_, X) } > 1.", levels, [], [])
+    assert !(without[0].hint ?? "").contains("in the tuple")
+}
+
 test "weights that vary need something that tells them apart" {
     assert_found("mergedWeight", "1:W", [
         ":- #sum { W : p(T, W) } > 5.", ":- #sum+ { W : p(_, W) } > 5.", "#minimize { W : p(T, W) }.", ":~ p(T, W). [W]", "#maximize { 1, x; W : p(T, W) }."

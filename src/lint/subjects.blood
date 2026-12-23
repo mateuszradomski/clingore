@@ -131,6 +131,39 @@ priv fn Aggregate.starts_with_set(a: Aggregate) -> bool { a.tree.node(a.node.fir
 
 pub fn Aggregate.is_negated(a: Aggregate) -> bool { negations_of(a.tree, a.node) == 1 }
 
+/// `X : p(X)` in `#count { X : p(X) }`, in a head or a body.
+@derive(Copy)
+pub struct Element {
+    priv source: [u8]
+    priv tree: view clok.syntax.Tree
+    priv variables: view Variables
+    priv node: clok.syntax.Node
+}
+
+priv fn Element.text_of(e: Element, token: u32) -> str {
+    std.text.from_utf8_lossy(clok.syntax.text_of(e.source, e.tree.token(token).span))
+}
+
+/// The aggregate has no other elements, and is compared with something.
+pub fn Element.is_alone(e: Element) -> bool {
+    let set = e.tree.node(e.node.parent)
+    let is_only_one = set.token_end - set.token_start == e.node.token_end - e.node.token_start + 2
+    is_only_one && Aggregate { tree: e.tree, node: e.tree.node(set.parent) }.has_bounds()
+}
+
+/// A variable of the tuple, when its condition looks for values of all of them, but the statement has
+/// already settled each one. There is one tuple at most then.
+pub fn Element.settled_variable(e: Element) -> Option<str> {
+    let .Some(token) = settled_variable_of(e.tree, e.variables, e.node) else { return .None }
+    .Some(e.text_of(token))
+}
+
+/// A variable that means something only in this element.
+pub fn Element.own_variable(e: Element) -> Option<str> {
+    let .Some(token) = own_variable_of(e.variables, e.node) else { return .None }
+    .Some(e.text_of(token))
+}
+
 /// What clingo adds up: `W, T` in `#sum { W, T : cost(T, W) }`, `#minimize` or `:~ cost(T, W). [W, T]`.
 @derive(Copy)
 pub struct Weight {

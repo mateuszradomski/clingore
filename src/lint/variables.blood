@@ -21,7 +21,12 @@ pub struct Wrapping {
     pub is_erased: bool = false
     /// Calculated with.
     pub is_operand: bool = false
+    /// `-p(X)`, where the `-` belongs to the atom and is no calculation.
+    pub is_in_negative_atom: bool = false
 }
+
+/// The value of the variable is there as it is, unlike in `X + 1` or `-X`.
+pub fn Wrapping.is_exact(w: Wrapping) -> bool { w.is_plain || (w.is_in_negative_atom && !w.is_operand) }
 
 @derive(Copy)
 pub struct Occurrence {
@@ -295,7 +300,8 @@ priv fn Variables.wrapping_within(
             if !(tree.token(parent.token_start).kind is .Minus) { return OPERAND }
             // `-f(1)` is a term like any other, `-"a"` is not.
             let is_operand = outer.is_operand || node.kind is .ConstantTerm
-            Wrapping { is_plain: false, sign: negated(outer.sign), is_operand, ..outer }
+            let is_in_negative_atom = tree.node(parent.parent).kind is .PredicateLiteral
+            Wrapping { is_plain: false, sign: negated(outer.sign), is_operand, is_in_negative_atom, ..outer }
         }
         .BinaryTerm => v.wrapping_in_operation(source, tree, node, parent, outer)
         .IntervalTerm => Wrapping { sign: .Some(.Plus), ..OPERAND }

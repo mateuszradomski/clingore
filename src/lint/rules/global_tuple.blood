@@ -1,0 +1,23 @@
+/// `:- p(X), #count { X : p(X) } > 1.`: the X inside is the one outside, so there is only one to count.
+namespace clok.lint
+
+pub fn global_tuple() -> Rule {
+    Rule {
+        name: "globalTuple"
+        level: .Warn
+        for_each: .Element {
+            when: { element => element.is_alone() && element.settled_variable() is .Some(_) }
+            say: { element =>
+                let name = element.settled_variable() ?? ""
+                Problem {
+                    message: "This is one tuple at most: `$name` is the same variable as outside of the aggregate."
+                    hint: if element.own_variable() is .Some(own) {
+                        "To go through all values, give `$name` another name in here. Or put `$own` in the tuple, which does vary."
+                    } else {
+                        "To go through all values, give `$name` another name in here."
+                    }
+                }
+            }
+        }
+    }
+}

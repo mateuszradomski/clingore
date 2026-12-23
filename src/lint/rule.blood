@@ -37,6 +37,8 @@ pub enum Subject {
     Term { when: fn(Term) -> bool, say: fn(Term) -> Problem }
     /// An aggregate in a body.
     Aggregate { when: fn(Aggregate) -> bool, say: fn(Aggregate) -> Problem }
+    /// A tuple in an aggregate with a function, and its condition: `X : p(X)` in `#count { X : p(X) }`.
+    Element { when: fn(Element) -> bool, say: fn(Element) -> Problem }
     /// A tuple whose weight clingo adds to others.
     Weight { when: fn(Weight) -> bool, say: fn(Weight) -> Problem }
     /// Any statement but facts, `#include`, `#script` and the like.
