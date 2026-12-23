@@ -100,6 +100,42 @@ test "text is measured in columns" {
     assert two_lines.width_first == 3 && two_lines.width_last == 2
 }
 
+test "measuring up to a width agrees with measuring everything" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    let pieces: [str; 7] = ["a", "bc", "ż", "日本", "e\u{301}", "\n", " "]
+    for _ in 0..2_000 {
+        let text: str = ""
+        for _ in 0..random.below(20) { text.push(pieces[random.below(pieces.len())]) }
+        let width_max = random.below(30).to_u32()
+        let all = measure(text)
+        let first = measure_first(text, width_max)
+        if all.width_first > width_max {
+            // One character may take two columns.
+            assert first.width_first > width_max
+            assert first.width_first <= width_max + 2
+        } else {
+            assert first.width_first == all.width_first
+            assert first.has_newline == all.has_newline
+        }
+    }
+}
+
+test "a group with long text fits exactly when its first line does" {
+    for (text, is_flat) in [("abcdef", true), ("abcdefg", false), ("日本日", true), ("日本日本", false), ("abcdef\nghijklmnop", true)] {
+        let source = "|$text"
+        let d = Document.new()
+        d.open_group()
+        d.text(0, 1)
+        d.line(.Space)
+        d.text(1, source.len().to_u32())
+        d.close_group()
+        let p = Printer.new(Style { line_width: 8 }, 64)
+        p.print(source, d)
+        p.finish(source)
+        assert std.text.from_utf8_lossy(p.output.view_of()) == if is_flat { "| $text\n" } else { "|\n$text\n" }
+    }
+}
+
 test "output keeps its text while it grows" (seed: u64) {
     let random = std.rand.seeded(seed)
     let output = Output.with_capacity(random.below(100))

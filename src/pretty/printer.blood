@@ -240,12 +240,14 @@ priv fn Printer.fits(p: Printer, source: [u8], document: Document, opener: u64) 
                 if column > p.style.line_width { return false }
             }
             .Text { start, end } => {
-                let measured = measure(source[start.to_u64()..end.to_u64()])
-                column += measured.width_first + if has_space && !is_line_empty { 1 } else { 0 }
+                column += if has_space && !is_line_empty { 1 } else { 0 }
                 is_line_empty = false
                 has_space = false
                 if column > p.style.line_width { return false }
-                if measured.has_newline { return true }
+                let first = measure_first(source[start.to_u64()..end.to_u64()], p.style.line_width - column)
+                column += first.width_first
+                if column > p.style.line_width { return false }
+                if first.has_newline { return true }
             }
             _ => ()
         }

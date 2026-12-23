@@ -9,6 +9,25 @@ pub struct Measured {
     pub has_newline: bool
 }
 
+/// Only up to the first newline, and no further than it takes to exceed `width_max`.
+pub fn measure_first(text: [u8], width_max: u32) -> Measured {
+    let width: u32 = 0
+    let at: u64 = 0
+    while at < text.len() && width <= width_max {
+        let byte = text[at]
+        if byte == '\n' { return Measured { width_first: width, width_last: width, has_newline: true } }
+        if byte < 0x80 {
+            width += 1
+            at += 1
+        } else {
+            let decoded = decode(text, at)
+            width += code_point_width(decoded.0)
+            at += decoded.1
+        }
+    }
+    Measured { width_first: width, width_last: width, has_newline: false }
+}
+
 pub fn measure(text: [u8]) -> Measured {
     let width: u32 = 0
     let width_first: u32 = 0
