@@ -42,7 +42,7 @@ priv fn read_and_format(path: str, settings: FileSettings) -> FileReport
     }
     if std.bytes.eq(input, formatted.view_of()) { return .Unchanged }
     if settings.should_write {
-        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move formatted))?
+        replace_file(path, formatted.view_of())?
         return .Written
     }
     let diff = std.bytes.Bytes.new()

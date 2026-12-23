@@ -39,6 +39,33 @@ test "checking reports, writing fixes, and a second run is quiet" {
     }
 }
 
+/// What a file with this mode is like after it is replaced: its text, its mode, and how many files there are.
+priv fn replaced(root: str, mode: u32) -> (str, u32, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "$root/a.lp"
+    let file = std.sys.AtomicFile.create(path, mode)?
+    std.sys.AtomicFile.commit_with(move file, .None)?
+    replace_file(path, b"a :- b.\n")?
+    (std.sys.Fs.read_text(path)?, std.sys.Fs.stat(path)?.mode.to_u32() & 0o777, std.sys.Fs.list(root)?.len())
+}
+
+/// Permissions beyond the umask and links take a shell to set up, so `test.yml` tries those.
+test "replacing a file keeps its permissions and leaves nothing else behind" {
+    provide { std.sys.Host } {
+        for mode in [0o600u32, 0o700] {
+            let directory = std.test.TempDir.with_prefix("clok")?
+            let outcome: Option<(str, u32, u64)> = try replaced(std.test.TempDir.path(directory), mode)
+            std.test.TempDir.close(move directory)?
+            let .Some((text, mode_after, file_count)) = outcome else {
+                assert false
+                return
+            }
+            assert text == "a :- b.\n"
+            assert mode_after == mode
+            assert file_count == 1
+        }
+    }
+}
+
 test "a file with errors is reported and left alone, the others are formatted" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         std.sys.Fs.write("/bad.lp", b"a :- X.\n")?

@@ -1,0 +1,33 @@
+/// Puts new contents in a file that exists.
+namespace clok.cli
+
+priv const PERMISSION_BITS: u16 = 0o777
+
+/// Whoever reads the file sees all of the old text or all of the new one, also after clok is killed. Does not
+/// wait for the disk, which would take longer than everything else: after a power failure the old text may be
+/// back, and it means the same.
+pub fn replace_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // A link stays one, and its target gets the text.
+    let is_link = std.sys.Fs.stat(path)?.kind is .Symlink
+    let target = if is_link { std.sys.Fs.resolve(path)? } else { path.clone() }
+    let mode = std.sys.Fs.stat(target)?.mode & PERMISSION_BITS
+
+    let staged = std.sys.AtomicFile.create(target, mode.to_u32())?
+    let has_mode = try {
+        std.sys.AtomicFile.write_all(staged, bytes)?
+        std.sys.Fs.stat_os(std.sys.AtomicFile.temp_path(staged))?.mode & PERMISSION_BITS == mode
+    } catch {
+        error => {
+            std.sys.AtomicFile.abort(move staged)
+            fail error
+        }
+    }
+    if has_mode {
+        std.sys.AtomicFile.commit_with(move staged, .None)?
+        return
+    }
+    // The umask forbids new files some permission that this one has. `Fs.write` can restore it, but also
+    // waits for the disk.
+    std.sys.AtomicFile.abort(move staged)
+    std.sys.Fs.write(target, std.bytes.Bytes.into_vec(clok.format.copy_of(bytes)))?
+}
