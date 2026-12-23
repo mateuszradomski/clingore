@@ -4,17 +4,21 @@ namespace clok.wasm
 /// Both write as much of the answer as `out` has room for, and return how long all of it is. The same
 /// question gets the same answer, so when `out` was too small, ask again with one that is not.
 @export("clok_format")
-pub fn format_into(source: [u8], request: [u8], mut out: [u8]) -> u32 {
-    write_answer(format_json(source, std.text.from_utf8_lossy(request)), mut out)
+pub fn format_into(
+    source: [u8], path: [u8], line_width: u32, indent_width: u32, indent_style: [u8], mut out: [u8],
+) -> u32 {
+    let answer = answer_format(source, std.text.from_utf8_lossy(path), line_width, indent_width, std.text.from_utf8_lossy(indent_style))
+    write_answer(answer, mut out)
 }
 
 @export("clok_lint")
-pub fn lint_into(source: [u8], request: [u8], mut out: [u8]) -> u32 {
-    write_answer(lint_json(source, std.text.from_utf8_lossy(request)), mut out)
+pub fn lint_into(source: [u8], path: [u8], levels: [u8], is_whole_program: u32, mut out: [u8]) -> u32 {
+    let answer = answer_lint(source, std.text.from_utf8_lossy(path), std.text.from_utf8_lossy(levels), is_whole_program != 0)
+    write_answer(answer, mut out)
 }
 
-priv fn write_answer(answer: str, mut out: [u8]) -> u32 {
+priv fn write_answer(answer: std.bytes.Bytes, mut out: [u8]) -> u32 {
     assert answer.len() <= std.u32.MAX.to_u64()
-    std.slice.copy_bytes(mut out, answer)
+    std.slice.copy_bytes(mut out, answer.view_of())
     answer.len().to_u32()
 }

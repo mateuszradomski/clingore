@@ -126,9 +126,7 @@ pub fn parse_options(arguments: Vec<str>) -> Request
             let config = load_config(path)?
             let linter = move config.linter ?? ConfigLinter {}
             let programs = ProgramPatterns { lists: linter.programs.clone() ?? [], config_path: path.clone() }
-            let levels = clok.config.resolve_levels(linter.rules.clone() ?? Map.new()) catch {
-                clok.config.ConfigError.Wrong(text) => fail OptionError.Usage("clok: $text")
-            }
+            let levels = resolve_levels(linter.rules.clone() ?? Map.new())?
             let input = resolve_input(stdin_file_path, move paths)?
             Request.Lint(LintOptions { input, levels, programs, color: parse_color(color)? })
         }
@@ -148,6 +146,17 @@ priv fn resolve_input(stdin_name: Option<str>, move paths: Vec<str>) -> Input fa
         fail OptionError.Usage("clok: stdin and other paths cannot be read together.")
     }
     .Stdin(stdin_name.clone() ?? "<stdin>")
+}
+
+priv fn resolve_levels(by_name: Map<str, Option<str>>) -> clok.lint.Levels fails { OptionError } {
+    let levels = clok.lint.Levels.default()
+    for name in by_name.keys_view() {
+        let .Some(.Some(value)) = by_name.lookup(name) else { continue }
+        clok.config.set_level(mut levels, name, value) catch {
+            clok.config.ConfigError.Wrong(text) => fail OptionError.Usage("clok: $text")
+        }
+    }
+    levels
 }
 
 priv fn parse_color(value: Option<str>) -> Option<bool> fails { OptionError } {

@@ -1,155 +1,117 @@
-/// What the WebAssembly build answers, as JSON. Knows nothing of memory or JavaScript, so the tests
-/// run it like any other code. `npm/index.js` is the other side.
+/// What the WebAssembly build answers. Knows nothing of memory or JavaScript, so the tests run it like
+/// any other code. `npm/index.js` is the other side.
+///
+/// An answer is a sequence of texts, each with its length in front, in 4 bytes. Empty means that there is
+/// none. First comes what went wrong, then the result: what `format` is asked for, or why `lint` could
+/// not judge the source as a program. Behind them are the diagnostics, with `push_diagnostics` for each.
+/// JSON would need less explaining, but what reads and writes it would be a sixth of the build, which
+/// everybody has to download.
 namespace clok.wasm
 
-priv const PATH_DEFAULT: str = "<source>"
-
-@derive(std.Json) @std.Json(deny_unknown_fields)
-priv struct FormatRequest {
-    /// Names the source in messages.
-    path: Option<str> = .None
-    formatter: Option<clok.config.FormatterConfig> = .None
-}
-
-@derive(std.Json) @std.Json(deny_unknown_fields)
-priv struct LintRequest {
-    path: Option<str> = .None
-    rules: Option<Map<str, Option<str>>> = .None
-    /// The source is all that clingo gets, so what it lacks is missing.
-    @std.Json(rename: "isWholeProgram")
-    is_whole_program: Option<bool> = .None
-}
-
-@derive(std.Json)
-priv struct FormatAnswer {
-    formatted: Option<str> = .None
-    /// Why there is no `formatted`.
-    error: Option<str> = .None
-    diagnostics: Vec<Finding> = []
-}
-
-@derive(std.Json)
-priv struct LintAnswer {
-    /// Why nothing was linted.
-    error: Option<str> = .None
-    diagnostics: Vec<Finding> = []
-    /// Why the rules about whole programs had to stay silent.
-    @std.Json(rename: "programObstacle")
-    program_obstacle: Option<str> = .None
-}
-
-/// A diagnostic for JavaScript, which has no use for offsets into UTF-8.
-@derive(std.Json)
-priv struct Finding {
-    severity: str
-    category: str
-    message: str
-    hint: Option<str>
-    line: u64
-    column: u64
-    /// The way `clok lint` prints it, with the source around it.
-    text: str
-}
-
-priv struct LintSettings {
-    path: str
-    levels: clok.lint.Levels
-    is_whole_program: bool
-}
-
-pub fn format_json(source: [u8], request: str) -> str {
-    let path: str = PATH_DEFAULT
-    let answer = try {
-        let options = std.json.decode<FormatRequest>(request)?
-        path = options.path.clone() ?? PATH_DEFAULT
-        let style = clok.config.resolve_style(clok.config.FormatterConfig {}, options.formatter.clone() ?? clok.config.FormatterConfig {})?
-        let formatted = clok.format.format(normal_copy_of(source).view_of(), style)?
-        FormatAnswer { formatted: .Some(std.text.from_utf8_lossy(formatted.view_of())) }
+/// `path` names the source in messages. Settings that are `NONE` or empty get their default.
+pub fn answer_format(source: [u8], path: str, line_width: u32, indent_width: u32, indent_style: str) -> std.bytes.Bytes {
+    let config = clok.config.FormatterConfig {
+        line_width: given(line_width), indent_width: given(indent_width)
+        indent_style: if indent_style.is_empty() { .None } else { .Some(indent_style.clone()) }
+    }
+    let normal = normal_copy_of(source)
+    try {
+        let style = clok.config.resolve_style(clok.config.FormatterConfig {}, config)?
+        let formatted = clok.format.format(normal.view_of(), style)?
+        answer_of("", formatted.view_of())
     } catch {
-        std.json.Bad { at, field, .. } => FormatAnswer { error: .Some(describe_bad(at, field)) }
-        clok.config.ConfigError.Wrong(text) => FormatAnswer { error: .Some("clok: $text") }
-        clok.format.FormatError.Syntax(diagnostics) => FormatAnswer {
-            error: .Some("clok: $path does not parse.")
-            diagnostics: findings_of(path, normal_copy_of(source).view_of(), diagnostics)
+        clok.config.ConfigError.Wrong(text) => answer_of("clok: $text", "")
+        clok.format.FormatError.Syntax(diagnostics) => {
+            let answer = answer_of("clok: $path does not parse.", "")
+            push_diagnostics(mut answer, path, normal.view_of(), diagnostics)
+            answer
         }
-        clok.format.FormatError.Unfaithful(_) => FormatAnswer {
-            error: .Some("clok: $path: internal error: formatting would change the program. Please report this.")
+        clok.format.FormatError.Unfaithful(_) => {
+            answer_of("clok: $path: internal error: formatting would change the program. Please report this.", "")
         }
     }
-    std.json.encode(answer)
 }
 
-pub fn lint_json(source: [u8], request: str) -> str {
-    let answer = try {
-        lint_with(normal_copy_of(source).view_of(), read_lint_request(request)?)
-    } catch {
-        std.json.Bad { at, field, .. } => LintAnswer { error: .Some(describe_bad(at, field)) }
-        clok.config.ConfigError.Wrong(text) => LintAnswer { error: .Some("clok: $text") }
-    }
-    std.json.encode(answer)
-}
-
-priv fn read_lint_request(request: str) -> LintSettings fails { std.json.Bad, clok.config.ConfigError } {
-    let options = std.json.decode<LintRequest>(request)?
-    clok.config.check_rule_names(std.json.Cursor.new(request))?
-    LintSettings {
-        path: options.path.clone() ?? PATH_DEFAULT
-        levels: clok.config.resolve_levels(options.rules.clone() ?? Map.new())?
-        is_whole_program: options.is_whole_program ?? false
-    }
-}
-
-priv fn lint_with(source: [u8], settings: LintSettings) -> LintAnswer {
+/// `levels` has a line of `name=level` for each rule that is not to have its default. A source that
+/// `is_whole_program` is all that clingo gets, so what it lacks is missing.
+pub fn answer_lint(source: [u8], path: str, levels: str, is_whole_program: bool) -> std.bytes.Bytes {
+    let normal = normal_copy_of(source)
+    let known = read_levels(levels) catch { clok.config.ConfigError.Wrong(text) => return answer_of("clok: $text", "") }
     let programs: Vec<clok.lint.Program> = []
     let own: Vec<u32> = []
-    if settings.is_whole_program && settings.levels.need_programs() {
-        programs.push(program_of(source, settings))
+    if is_whole_program && known.need_programs() {
+        programs.push(program_of(normal.view_of(), path, known.need_kinds()))
         own.push(0)
     }
-    let diagnostics = clok.lint.lint(source, settings.levels, programs, own)
-    LintAnswer {
-        diagnostics: findings_of(settings.path, source, diagnostics)
-        program_obstacle: if programs.len() > 0 { programs[0].obstacle.clone() } else { .None }
+    let diagnostics = clok.lint.lint(normal.view_of(), known, programs, own)
+    let obstacle: str = if programs.len() > 0 { programs[0].obstacle.clone() ?? "" } else { "" }
+    let answer = answer_of("", obstacle)
+    push_diagnostics(mut answer, path, normal.view_of(), diagnostics)
+    answer
+}
+
+priv fn given(number: u32) -> Option<u64> { if number == clok.syntax.NONE { .None } else { .Some(number.to_u64()) } }
+
+priv fn read_levels(text: str) -> clok.lint.Levels fails { clok.config.ConfigError } {
+    let levels = clok.lint.Levels.default()
+    let start: u64 = 0
+    while start < text.len() {
+        let end = std.bytes.find_byte(text, start, text.len(), '\n')
+        let equals = std.bytes.find_byte(text, start, end, '=')
+        clok.config.set_level(mut levels, text[start..equals], text[std.num.min(equals + 1, end)..end])?
+        start = end + 1
     }
+    levels
 }
 
 /// The program whose only file is `source`.
-priv fn program_of(source: [u8], settings: LintSettings) -> clok.lint.Program {
-    let summary = clok.lint.summarize(source, settings.levels.need_kinds())
+priv fn program_of(source: [u8], path: str, needs_kinds: bool) -> clok.lint.Program {
+    let summary = clok.lint.summarize(source, needs_kinds)
     let program = clok.lint.Program.new()
-    program.add(settings.path, summary)
+    program.add(path, summary)
     if program.obstacle is .None && summary.includes.len() > 0 {
-        program.obstacle = .Some("${settings.path} includes `${summary.includes[0]}`, which is not part of it")
+        program.obstacle = .Some("$path includes `${summary.includes[0]}`, which is not part of it")
     }
     program.finish()
     program
 }
 
-priv fn findings_of(path: str, source: [u8], diagnostics: Vec<clok.diagnostic.Diagnostic>) -> Vec<Finding> {
-    let findings: Vec<Finding> = Vec.with_capacity(diagnostics.len())
+priv fn answer_of(error: str, result: [u8]) -> std.bytes.Bytes {
+    let answer = std.bytes.Bytes.with_capacity(error.len() + result.len() + 8)
+    push_text(mut answer, error)
+    push_text(mut answer, result)
+    answer
+}
+
+/// Seven texts for each. The last is what `clok lint` prints: all of the others, with the source around
+/// it. There are no offsets, because they would count UTF-8, which JavaScript has no use for.
+priv fn push_diagnostics(
+    mut answer: std.bytes.Bytes, path: str, source: [u8], diagnostics: Vec<clok.diagnostic.Diagnostic>,
+) {
     let locator = clok.diagnostic.Locator.new(source)
+    let text = std.bytes.Bytes.new()
     for diagnostic in diagnostics {
-        let text = std.bytes.Bytes.new()
+        text.clear()
         clok.diagnostic.render(mut text, clok.diagnostic.Palette { is_enabled: false }, path, source, mut locator, diagnostic)
         let start = std.num.min(diagnostic.span.start.to_u64(), source.len())
-        findings.push(Finding {
-            severity: if diagnostic.severity is .Error { "error" } else { "warning" }
-            category: diagnostic.category.clone(), message: diagnostic.message.clone(), hint: diagnostic.hint.clone()
-            line: locator.line, column: locator.column(source, start)
-            text: std.text.from_utf8_lossy(text.view_of()).trim_end()
-        })
+        push_text(mut answer, if diagnostic.severity is .Error { "error" } else { "warning" })
+        push_text(mut answer, diagnostic.category)
+        push_text(mut answer, diagnostic.message)
+        push_text(mut answer, diagnostic.hint ?? "")
+        push_text(mut answer, "${locator.line}")
+        push_text(mut answer, "${locator.column(source, start)}")
+        push_text(mut answer, text.view_of())
     }
-    assert findings.len() == diagnostics.len()
-    findings
+}
+
+@inline(never)
+priv fn push_text(mut answer: std.bytes.Bytes, text: [u8]) {
+    answer.push_u32_le(text.len().to_u32())
+    answer.push_bytes(text)
 }
 
 priv fn normal_copy_of(source: [u8]) -> std.bytes.Bytes {
     let copy = clok.format.copy_of(source)
     clok.format.normalize(mut copy)
     copy
-}
-
-priv fn describe_bad(at: u64, field: Option<str>) -> str {
-    let place = if field is .Some(name) { "near `$name`" } else { "at byte $at" }
-    "clok: the options have an unknown key or a wrong value $place."
 }

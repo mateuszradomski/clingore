@@ -5,6 +5,7 @@ import { ClokError, format, lint } from './index.js'
 test('formats, whatever the characters', () => {
   assert.equal(format('a:-b,c.'), 'a :- b, c.\n')
   assert.equal(format(''), '')
+  assert.equal(format('a:-b.', { path: '', lineWidth: undefined }), 'a :- b.\n')
   assert.equal(format('a("żółć 🎉"):-b.'), 'a("żółć 🎉") :- b.\n')
   assert.equal(format('a:-b,c.', { lineWidth: 5, indentStyle: 'tab' }), 'a :-\n\tb,\n\tc.\n')
 })
@@ -22,6 +23,10 @@ test('refuses to format what does not parse', () => {
 
 test('lints parts and whole programs', () => {
   const source = 'a(X) :- b(X, Y).'
+  const [diagnostic] = lint(source, { path: 'x.lp' }).diagnostics
+  assert.equal(diagnostic.message, 'The variable `Y` occurs only once in this statement.')
+  assert.deepEqual([diagnostic.severity, diagnostic.line, diagnostic.column], ['warning', 1, 14])
+  assert.ok(diagnostic.text.startsWith('x.lp:1:14 lint/unusedVariable\n') && diagnostic.text.endsWith(diagnostic.hint))
   const categories = (options) => lint(source, options).diagnostics.map((diagnostic) => diagnostic.category)
   assert.deepEqual(categories(), ['lint/unusedVariable'])
   assert.deepEqual(categories({ rules: { unusedVariable: 'off' } }), [])
@@ -30,8 +35,12 @@ test('lints parts and whole programs', () => {
 })
 
 test('refuses wrong input and goes on', () => {
-  assert.throws(() => format('a.', { lineWidht: 5 }), ClokError)
-  assert.throws(() => lint('a.', { rules: { unusedVarible: 'off' } }), ClokError)
+  for (const options of [{ lineWidht: 5 }, { lineWidth: 0 }, { lineWidth: '5' }, { indentWidth: 1.5 }, { indentStyle: 'both' }]) {
+    assert.throws(() => format('a.', options), ClokError)
+  }
+  for (const options of [{ whole: true }, { isWholeProgram: 1 }, { rules: { unusedVarible: 'off' } }, { rules: { unusedVariable: 'loud' } }]) {
+    assert.throws(() => lint('a.', options), ClokError)
+  }
   assert.throws(() => format(undefined), TypeError)
   assert.throws(() => format('a("\ud800").'), TypeError)
   assert.equal(format('a:-b.'), 'a :- b.\n')
