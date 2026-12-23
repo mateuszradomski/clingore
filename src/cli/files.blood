@@ -2,31 +2,60 @@
 namespace clok.cli
 
 priv const EXTENSION: str = ".lp"
+priv const DIRECTORIES_PER_TASK: u64 = 16
 
 /// A file named by the user counts whatever it is called; a directory contributes its `.lp`
 /// files, skipping hidden directories, `node_modules` and symbolic links.
-pub fn collect_files(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn collect_files(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let files: Vec<str> = []
     let directories: Vec<str> = []
     for path in paths {
         let stat = std.sys.Fs.stat(path)?
         if stat.kind is .Dir { directories.push(path.clone()) } else { files.push(path.clone()) }
     }
+    // One level of the tree at a time, because what a directory holds is only known once it is read. Reading
+    // one takes few microseconds, so a thread takes several.
     while directories.len() > 0 {
-        let last = directories.len() - 1
-        let directory = directories[last].clone()
-        directories.truncate(last)
-        for entry in std.sys.Fs.list(directory)? {
-            let path = if directory == "." { entry.name.clone() } else { std.path.join(directory, entry.name) }
-            match entry.kind {
-                .Dir => { if !is_skipped(entry.name) { directories.push(path) } }
-                .File => { if entry.name.ends_with(EXTENSION) { files.push(path) } }
-                .Symlink | .Other => ()
-            }
+        let listings = std.tasks.par_map_dynamic(directories.view_of(), DIRECTORIES_PER_TASK, |directory| list_directory(directory))
+        directories.clear()
+        for listing in listings {
+            if listing.failure is .Some(error) { fail std.sys.io(error, listing.path) }
+            for path in listing.directories { directories.push(path.clone()) }
+            for path in listing.files { files.push(path.clone()) }
         }
     }
     files.sort()
     without_repeats(files)
+}
+
+/// What one directory has for us. Made on any thread, so a failure waits here for its turn.
+priv struct Listing {
+    path: str
+    directories: Vec<str>
+    files: Vec<str>
+    failure: Option<std.sys.IoKind>
+}
+
+priv fn list_directory(directory: str) -> Listing needs { std.sys.Fs } {
+    let listing = Listing { path: directory.clone(), directories: [], files: [], failure: .None }
+    let entries = std.sys.Fs.list(directory) catch {
+        std.sys.IoError { kind, .. } => {
+            listing.failure = .Some(kind)
+            return listing
+        }
+    }
+    for entry in entries {
+        match entry.kind {
+            .Dir => { if !is_skipped(entry.name) { listing.directories.push(path_in(directory, entry.name)) } }
+            .File => { if entry.name.ends_with(EXTENSION) { listing.files.push(path_in(directory, entry.name)) } }
+            .Symlink | .Other => ()
+        }
+    }
+    listing
+}
+
+priv fn path_in(directory: str, name: str) -> str {
+    if directory == "." { name.clone() } else { std.path.join(directory, name) }
 }
 
 priv fn is_skipped(name: str) -> bool {

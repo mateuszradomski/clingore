@@ -271,7 +271,7 @@ the source included:
 With only `unsafeVariable` and `unusedVariable` it is 135 and 44 MB/s: what no rule asks for is not worked out.
 A directory of 713 programs, 5.4 MB, takes 21 ms on all 12 threads.
 
-Files are formatted in parallel, one thread per hardware thread; `BLOOD_THREADS=1` turns that
+Directories are searched and files formatted in parallel, one thread per hardware thread; `BLOOD_THREADS=1` turns that
 off. Reports still come in the order of the paths. `--write` replaces each file as a whole, so it is
 never half written, and keeps its permissions. It does not wait for the disk, which would take longer than formatting:
 after a power failure a file may be the old one again.

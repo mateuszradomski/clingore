@@ -337,6 +337,42 @@ test "a program that lists what is not there is a usage error" {
     }
 }
 
+test "a search finds every file there is, sorted, and skips what it should" (seed: u64) {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let random = std.rand.seeded(seed)
+        let names: [str; 8] = ["a", "b", "c.lp", "d", "e", "f", ".hidden", "node_modules"]
+        // The directories so far, and whether a search gets there.
+        let directories: Vec<(str, bool)> = [("/r", true)]
+        let expected: Vec<str> = []
+        std.sys.Fs.make_dir_all("/r")?
+        for index in 0..300 {
+            let (parent, is_reached) = directories[random.below(directories.len())].clone()
+            if random.below(2) == 0 {
+                let name = names[random.below(names.len())].clone()
+                let path = "$parent/$name"
+                if std.sys.Fs.exists(path)? { continue }
+                std.sys.Fs.make_dir_all(path)?
+                directories.push((path, is_reached && name != ".hidden" && name != "node_modules"))
+            } else {
+                let path = "$parent/$index${if random.below(3) == 0 { ".txt" } else { ".lp" }}"
+                std.sys.Fs.write(path, b"a.")?
+                if is_reached && path.ends_with(".lp") { expected.push(path) }
+            }
+        }
+        expected.sort()
+        assert collect_files(["/r"])? == expected
+        // Named twice, or below one another, they still count once.
+        assert collect_files(["/r", "/r"])? == expected
+        assert collect_files(["/r", directories[directories.len() - 1].0.clone()])?.len() >= expected.len()
+    }
+}
+
+test "a directory that cannot be read is reported" {
+    provide { std.sys.MemFs } {
+        assert list_directory("/none").failure is .Some(.NotFound)
+    }
+}
+
 test "path patterns" {
     assert matches_pattern("a/*.lp", "a/b.lp")
     assert !matches_pattern("a/*.lp", "a/b/c.lp")
