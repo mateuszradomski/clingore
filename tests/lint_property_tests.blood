@@ -49,6 +49,27 @@ test "what is found in a statement does not depend on its neighbours" (seed: u64
     clok.testing.assert_holds("depends on neighbours", seed, 300, depends_on_neighbours)
 }
 
+priv fn finds_wrong_atom(mut t: std.Tape) -> str {
+    let source = program(mut t)
+    let tree = clok.syntax.parse(source).tree
+    for token in 0..tree.tokens.len().to_u32() {
+        // Atoms do not nest, so there is at most one.
+        let expected: Option<u32> = .None
+        for node in tree.nodes {
+            if !(node.kind is .PredicateLiteral) || token < node.token_start || token >= node.token_end { continue }
+            if expected is .Some(_) { return "nested atoms: $source" }
+            expected = .Some(node.token_start)
+        }
+        let found = clok.syntax.atom_around(tree, token).map { move node => node.token_start }
+        if found != expected { return "token $token: $source" }
+    }
+    ""
+}
+
+test "the atom around a token is the one that spans it" (seed: u64) {
+    clok.testing.assert_holds("finds wrong atom", seed, 300, finds_wrong_atom)
+}
+
 /// Pieces that mean something to the tokenizer, put together without any grammar.
 priv const PIECES: [str; 47] = [
     "a", " ", ".", "(", ")", "{", "}", "[", "]", ",", ";", ":", ":-", ":~", "X", "_", "'", "\"", "\\", "\n", "%", "%*", "*%", "#", "#show ", "#!",

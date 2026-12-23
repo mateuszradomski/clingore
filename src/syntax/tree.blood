@@ -56,6 +56,8 @@ pub struct Tree {
     pub extents: Vec<Extent>
     /// One for each of `extents`, or empty until `link` is called.
     pub nodes: Vec<Node>
+    /// The atoms among `nodes`. They never nest, so they are in the order of their tokens.
+    pub atoms: Vec<u32>
     /// Whether any node `gives_context`.
     pub has_context: bool = false
 }
@@ -67,6 +69,7 @@ pub fn Tree.link(mut tree: Tree) {
     assert tree.nodes.len() == 0
     tree.nodes.reserve(tree.extents.len())
     for extent in tree.extents {
+        if extent.kind is .PredicateLiteral { tree.atoms.push(tree.nodes.len().to_u32()) }
         tree.nodes.push(Node { kind: extent.kind, token_start: extent.token_start, token_end: extent.token_end })
     }
     let index = tree.nodes.len()
@@ -92,7 +95,10 @@ pub fn Tree.link(mut tree: Tree) {
 pub fn Tree.clear_nodes(mut tree: Tree) {
     tree.has_context = false
     tree.extents.clear()
-    if tree.nodes.len() > 0 { tree.nodes.clear() }
+    if tree.nodes.len() > 0 {
+        tree.nodes.clear()
+        tree.atoms.clear()
+    }
 }
 
 @inline(always)
@@ -136,19 +142,17 @@ pub fn Tree.child_count(tree: Tree, index: u32) -> u64 {
     count
 }
 
-/// The node made of this token alone. There has to be one.
-pub fn leaf_at(tree: Tree, token: u32) -> u64 {
-    // Nodes finish in the order of their last tokens, and a leaf before all others that end there.
+/// The atom that the token is in. The tree has to be linked.
+pub fn atom_around(tree: Tree, token: u32) -> Option<Node> {
     let low: u64 = 0
-    let high = tree.extents.len()
+    let high = tree.atoms.len()
     while low < high {
         let middle = (low + high) / 2
-        if tree.extents[middle].token_end <= token { low = middle + 1 } else { high = middle }
+        if tree.node(tree.atoms[middle]).token_end <= token { low = middle + 1 } else { high = middle }
     }
-    let leaf = tree.extents[low]
-    assert leaf.token_start == token
-    assert leaf.token_end == token + 1
-    low
+    if low == tree.atoms.len() { return .None }
+    let atom = tree.node(tree.atoms[low])
+    if atom.token_start <= token { .Some(atom) } else { .None }
 }
 
 pub fn text_of(source: [u8], span: Span) -> [u8] from { source } {

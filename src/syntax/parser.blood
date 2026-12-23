@@ -35,7 +35,7 @@ pub struct Parser {
 /// keeps the tree small enough to stay in the CPU's nearest cache.
 pub fn Parser.open(source: [u8]) -> Parser {
     assert source.len() < NONE.to_u64()
-    let tree = Tree { tokens: [], comments: [], extents: [], nodes: [] }
+    let tree = Tree { tokens: [], comments: [], extents: [], nodes: [], atoms: [] }
     let parser = Parser { tree: move tree, diagnostics: [], frames: [] }
     parser.scan_ahead(source)
     parser

@@ -244,3 +244,11 @@ priv fn lone_names(name: str, gives_way_to: str) -> Rule {
         }
     }
 }
+
+test "a sum of any length is looked at once, not once for each of its terms" {
+    // With the square of this many steps the test would run for minutes.
+    let sum: str = "_"
+    for _ in 0..300_000 { sum.push(" + _") }
+    let found = lint("#minimize { W : q(W), not p($sum) }.", only([("mergedWeight", .Warn)]), [], [])
+    assert found.len() == 0
+}

@@ -26,12 +26,7 @@ pub fn VariableName.could_be_anonymous(n: VariableName) -> bool {
 }
 
 pub fn is_in_positive_atom(tree: clok.syntax.Tree, token: u32) -> bool {
-    let node = tree.nodes[clok.syntax.leaf_at(tree, token)]
-    assert node.kind is .VariableTerm | .AnonymousTerm
-    while !(node.kind is .PredicateLiteral) {
-        if node.parent == clok.syntax.NONE { return false }
-        node = tree.node(node.parent)
-    }
+    let .Some(node) = clok.syntax.atom_around(tree, token) else { return false }
     if tree.token(node.token_start).kind is .Not { return false }
     tree.node(node.parent).kind is .Body | .Condition
 }
