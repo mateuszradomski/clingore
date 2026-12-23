@@ -1,6 +1,9 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
-
-# clok
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" width="240" height="64" alt="clok">
+  </picture>
+</h1>
 
 A formatter for [clingo](https://potassco.org/clingo/) programs (`.lp`), written in
 [Blood](https://blood-lang.org/) with no dependencies. A linter will be built on the same parser.
