@@ -8,6 +8,8 @@ pub struct Roles {
     pub is_derived_by_choice: bool = false
     pub is_used: bool = false
     pub is_declared: bool = false
+    /// The rule that first derives another predicate with this name needs this one.
+    pub is_source_of_namesake: bool = false
 }
 
 pub fn Roles.add(mut roles: Roles, role: Role) {
@@ -24,6 +26,17 @@ pub fn Roles.merge(mut roles: Roles, other: Roles) {
     roles.is_derived_by_choice = roles.is_derived_by_choice || other.is_derived_by_choice
     roles.is_used = roles.is_used || other.is_used
     roles.is_declared = roles.is_declared || other.is_declared
+    roles.is_source_of_namesake = roles.is_source_of_namesake || other.is_source_of_namesake
+}
+
+/// Only for the roles that rules are about.
+pub fn Roles.has(roles: Roles, role: Role) -> bool {
+    match role {
+        .Used => roles.is_used
+        .Derived => roles.is_derived
+        .Declared => roles.is_declared
+        _ => false
+    }
 }
 
 pub fn Roles.has_source(roles: Roles) -> bool { roles.is_derived || roles.is_derived_by_choice }
@@ -41,6 +54,8 @@ pub struct SummarySignature {
     /// Where the file first derives it.
     pub line: u64 = 0
     pub column: u64 = 0
+    /// The same as an offset, or `NONE`.
+    priv start: u32 = clok.syntax.NONE
 }
 
 pub struct Summary {
@@ -53,36 +68,72 @@ pub struct Summary {
     pub obstacle: Option<str> = .None
 }
 
+pub const OBSTACLE_SYNTAX: str = "does not parse"
+
 /// Nothing yet.
 pub fn Summary.new() -> Summary { Summary { signatures: [], kinds: KindTable.new(), includes: [] } }
 
+/// Puts a summary together, one statement after another.
+pub struct Summarizer {
+    pub summary: Summary
+    priv needs_kinds: bool
+    priv flows: FlowReader
+    priv signatures: Signatures
+    priv locator: clok.diagnostic.Locator
+    // These are about the current statement, and only here to keep their memory.
+    priv mentions: Mentions
+    priv ids: Vec<u32>
+}
+
 /// `needs_kinds` says whether anyone asks what arguments can be.
+pub fn Summarizer.new(source: [u8], needs_kinds: bool) -> Summarizer {
+    Summarizer {
+        summary: Summary.new(), needs_kinds, flows: FlowReader.new(source), signatures: Signatures.new()
+        locator: clok.diagnostic.Locator.new(source), mentions: Mentions { atoms: [] }, ids: []
+    }
+}
+
+/// Takes the one statement in the tree, which begins with the token `first_token`.
+pub fn Summarizer.read(mut s: Summarizer, source: [u8], mut tree: clok.syntax.Tree, first_token: u64) {
+    s.mentions.read(source, mut tree)
+    s.ids.clear()
+    for atom in s.mentions.atoms { s.ids.push(s.summary.add_atom(source, mut s.signatures, mut s.locator, atom)) }
+    if s.mentions.atoms.len() > 1 {
+        let start = tree.token(first_token.to_u32()).span.start
+        s.summary.note_sources_of_namesakes(source, mut s.signatures, s.mentions.atoms, s.ids, start)
+    }
+    if s.needs_kinds { s.flows.read(source, mut tree, s.mentions.atoms, s.ids, mut s.signatures) }
+    s.summary.has_output_filter = s.summary.has_output_filter || s.mentions.has_output_filter
+    if s.mentions.include is .Some(name) {
+        let text = clok.syntax.text_of(source, name)
+        s.summary.includes.push(std.text.from_utf8_lossy(text[1..text.len() - 1]))
+    }
+    if s.summary.obstacle is .None && s.mentions.obstacle is .Some(obstacle) { s.summary.obstacle = .Some(obstacle.clone()) }
+}
+
 pub fn summarize(source: [u8], needs_kinds: bool) -> Summary {
-    let summary = Summary.new()
-    let flows = FlowReader.new(source)
-    let ids: Vec<u32> = []
-    let signatures = Signatures.new()
-    let locator = clok.diagnostic.Locator.new(source)
-    let mentions = Mentions { atoms: [] }
+    let summarizer = Summarizer.new(source, needs_kinds)
     let parser = clok.syntax.Parser.open(source)
-    while parser.next_statement(source) {
+    while true {
+        let first_token = parser.next
+        if !parser.next_statement(source) { break }
         if parser.diagnostics.len() > 0 { break }
-        mentions.read(source, mut parser.tree)
-        ids.clear()
-        for atom in mentions.atoms { ids.push(summary.add_atom(source, mut signatures, mut locator, atom)) }
-        if needs_kinds { flows.read(source, mut parser.tree, mentions.atoms, ids, mut signatures) }
-        summary.has_output_filter = summary.has_output_filter || mentions.has_output_filter
-        if mentions.include is .Some(name) {
-            let text = clok.syntax.text_of(source, name)
-            summary.includes.push(std.text.from_utf8_lossy(text[1..text.len() - 1]))
-        }
-        if summary.obstacle is .None && mentions.obstacle is .Some(obstacle) { summary.obstacle = .Some(obstacle.clone()) }
+        summarizer.read(source, mut parser.tree, first_token)
         parser.tree.clear_nodes()
         if parser.next >= RELEASE_TOKENS_MIN { parser.release(parser.previous().comment_end.to_u64()) }
     }
-    if parser.diagnostics.len() > 0 { summary.obstacle = .Some("does not parse") }
-    summary.kinds = move flows.table
+    let summary = move summarizer.summary
+    if parser.diagnostics.len() > 0 { summary.obstacle = .Some(OBSTACLE_SYNTAX) }
+    summary.kinds = move summarizer.flows.table
     summary
+}
+
+/// The file as a program of its own. What it includes may define anything.
+pub fn Summary.as_program(s: Summary) -> Program {
+    let program = Program.new()
+    program.add("", s)
+    if program.obstacle is .None && s.includes.len() > 0 { program.obstacle = .Some("includes another file") }
+    program
 }
 
 /// The number of its signature.
@@ -103,7 +154,30 @@ priv fn Summary.add_atom(
     if had_source || !s.signatures[id].roles.has_source() { return id.to_u32() }
     let start = atom.name.start.to_u64()
     locator.move_to(source, start)
+    s.signatures[id].start = atom.name.start
     s.signatures[id].line = locator.line
     s.signatures[id].column = locator.column(source, start)
     id.to_u32()
+}
+
+/// Looks at the atoms of the statement that begins at `statement_start`. What is first derived there or
+/// later is first derived by this statement, because no other one has been read.
+priv fn Summary.note_sources_of_namesakes(
+    mut s: Summary, source: [u8], mut signatures: Signatures, atoms: Vec<Atom>, ids: Vec<u32>, statement_start: u32,
+) {
+    assert atoms.len() == ids.len()
+    for index in 0..atoms.len() {
+        if !(atoms[index].role is .Used) { continue }
+        let id = ids[index].to_u64()
+        let other = signatures.latest_namesake(source, id)
+        while other != clok.syntax.NONE {
+            let namesake = signatures.all[other.to_u64()]
+            let start = s.signatures[other.to_u64()].start
+            let is_new = start != clok.syntax.NONE && start >= statement_start
+            if is_new && namesake.arity != atoms[index].arity && namesake.is_negative == atoms[index].is_negative {
+                s.signatures[id].roles.is_source_of_namesake = true
+            }
+            other = namesake.next
+        }
+    }
 }

@@ -47,13 +47,20 @@ test "formatting does not change what lint finds" (seed: u64) {
     clok.testing.assert_holds("depends on layout", seed, 300, depends_on_layout)
 }
 
+/// Without the rule that compares statements.
+priv fn findings_in_statements(source: str) -> Vec<str> {
+    let levels = Levels.default()
+    assert levels.set("mismatchedArity", .Off)
+    texts_of(source, lint(source, levels, [], []))
+}
+
 priv fn depends_on_neighbours(mut t: std.Tape) -> str {
     let first = clok.testing.statement(mut t)
     let second = clok.testing.statement(mut t)
     if first == second { return "" }
-    let apart = findings_without_places(first)
-    for finding in findings_without_places(second) { apart.push(finding.clone()) }
-    let together = findings_without_places("$first\n$second")
+    let apart = findings_in_statements(first)
+    for finding in findings_in_statements(second) { apart.push(finding.clone()) }
+    let together = findings_in_statements("$first\n$second")
     if std.text.join(apart, "\n") == std.text.join(together, "\n") { "" } else {
         "--- source\n$first\n$second\n--- apart\n${std.text.join(apart, "\n")}\n--- together\n${std.text.join(together, "\n")}"
     }
@@ -82,6 +89,34 @@ priv fn finds_wrong_atom(mut t: std.Tape) -> str {
 
 test "the atom around a token is the one that spans it" (seed: u64) {
     clok.testing.assert_holds("finds wrong atom", seed, 300, finds_wrong_atom)
+}
+
+/// A few names with a few arguments, so that they often differ in nothing but the number.
+priv fn small_program(mut t: std.Tape) -> str {
+    let source: str = ""
+    for _ in 0..=t.pick(5) {
+        let head = small_atom(mut t)
+        source.push(if t.pick(3) == 0 { "$head.\n" } else { "$head :- ${small_atom(mut t)}, not ${small_atom(mut t)}.\n" })
+    }
+    source
+}
+
+priv const SMALL_ATOMS: [str; 9] = ["p", "p(1)", "p(1, 1)", "p(1, 1, 1)", "-p(1)", "-p(1, 1)", "q", "q(1)", "p(1; 1, 1)"]
+
+priv fn small_atom(mut t: std.Tape) -> str { SMALL_ATOMS[t.pick(SMALL_ATOMS.len())].clone() }
+
+priv fn finds_defined_arity(mut t: std.Tape) -> str {
+    let source = small_program(mut t)
+    let undefined = lint(source, only([("undefinedPredicate", .Error)]), [program_of(source)], [0])
+    for mismatch in lint(source, only([("mismatchedArity", .Error)]), [], []) {
+        let is_undefined = undefined.any { other => other.span == mismatch.span }
+        if !is_undefined { return "defined after all: ${mismatch.message}\n$source" }
+    }
+    ""
+}
+
+test "an arity is mismatched only where the predicate would be undefined in a program" (seed: u64) {
+    clok.testing.assert_holds("finds defined arity", seed, 1_000, finds_defined_arity)
 }
 
 /// Pieces that mean something to the tokenizer, put together without any grammar.

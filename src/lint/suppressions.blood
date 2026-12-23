@@ -116,11 +116,12 @@ pub fn Suppressions.leave_undecided(mut s: Suppressions, rule: u64) {
 }
 
 /// Reports the suppressions that silenced nothing, except for rules that did not get to judge the file.
-pub fn Suppressions.finish(s: Suppressions, rules: [Rule], has_programs: bool, mut diagnostics: Vec<clok.diagnostic.Diagnostic>) {
+pub fn Suppressions.finish(s: Suppressions, rules: [Rule], has_judged: Vec<bool>, mut diagnostics: Vec<clok.diagnostic.Diagnostic>) {
+    assert has_judged.len() == rules.len()
     for suppression in s.all {
         if suppression.is_used || suppression.is_undecided { continue }
         let rule = rules[suppression.rule]
-        if !rule.is_on() || (rule.is_about_programs() && !has_programs) { continue }
+        if !rule.is_on() || !has_judged[suppression.rule] { continue }
         diagnostics.push(does_nothing(rule, suppression.comment))
     }
 }

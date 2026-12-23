@@ -98,14 +98,7 @@ pub fn Program.index_of(p: Program, text: str, hash: u32) -> u32 {
 pub fn Program.find(p: Program, text: str, hash: u32, role: Role) -> Option<u32> {
     let index = p.index_of(text, hash)
     if index == clok.syntax.NONE { return .None }
-    let roles = p.signatures[index.to_u64()].roles
-    let is_known = match role {
-        .Used => roles.is_used
-        .Derived => roles.is_derived
-        .Declared => roles.is_declared
-        _ => false
-    }
-    if is_known { .Some(index) } else { .None }
+    if p.signatures[index.to_u64()].roles.has(role) { .Some(index) } else { .None }
 }
 
 /// Where it is first derived, as `path:line:column`. It has to be.
@@ -125,8 +118,11 @@ pub fn Program.has_defined_opposite(p: Program, index: u32) -> bool {
     p.signatures[opposite.to_u64()].roles.has_source()
 }
 
+@derive(Copy, Eq)
+pub enum SignChoice { Same, Any }
+
 /// The derived predicate of the same name that is closest to one that is not derived.
-pub fn Program.closest_defined(p: Program, index: u32) -> Option<u32> {
+pub fn Program.closest_defined(p: Program, index: u32, sign: SignChoice) -> Option<u32> {
     let signature = p.signature_at(index)
     let closest: Option<u32> = .None
     let distance_min = std.u64.MAX
@@ -140,7 +136,8 @@ pub fn Program.closest_defined(p: Program, index: u32) -> Option<u32> {
         let distance = std.num.max(arities.0, arities.1) - std.num.min(arities.0, arities.1)
         // The same arity with the other sign comes first, then the other arities.
         if candidate.is_negative != signature.is_negative && candidate.arity != signature.arity { distance += 1 }
-        if other != index && candidate.roles.has_source() && distance < distance_min {
+        let is_eligible = sign is .Any || candidate.is_negative == signature.is_negative
+        if is_eligible && other != index && candidate.roles.has_source() && distance < distance_min {
             closest = .Some(other)
             distance_min = distance
         }

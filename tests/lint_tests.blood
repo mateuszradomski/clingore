@@ -182,6 +182,66 @@ test "a file in several programs: undefined in one is reported, unused has to ho
     assert both[0].category == "lint/undefinedPredicate"
 }
 
+/// `source` as a file that belongs to no program.
+priv fn arity_findings_of(source: str) -> str { findings_at(source, only([("mismatchedArity", .Error)])) }
+
+test "a file on its own: a name it defines, but never with that many arguments" {
+    assert arity_findings_of("p(1, 2). a :- p(1). b :- p(1, 2, 3). c :- p(1, 2).") == "1:15 lint/mismatchedArity p, 1:26 lint/mismatchedArity p"
+    // What defines it may come later, and however it does.
+    for source in ["a :- p(1). p(1, 2).", "a :- not p(1). { p(1, 2) }.", "#show p/1. #external p(1, 2).", "a :- p(1). p(1, 2) :- b(1)."] {
+        assert arity_findings_of(source).contains("lint/mismatchedArity p")
+    }
+    // Both numbers are defined, the name is not, it is declared, or it is a predicate of its own.
+    for source in [
+        "p(1). p(1, 2). a :- p(1), p(1, 2).", "a :- p(1), p(1, 2).", "p(1, 2). a :- p(1). #defined p/1.", "-p(1, 2). a :- p(1)."
+        "-p(1). a :- p(1).",
+    ] { assert arity_findings_of(source) == "" }
+    // A `;` where a `,` belongs.
+    assert arity_findings_of("p(1, 2). a :- p(1; 2).") == "1:15 lint/mismatchedArity p"
+}
+
+test "a file on its own: a predicate may be made from another one with its name" {
+    assert arity_findings_of("p(X) :- p(X, _). a :- p(1, 2).") == ""
+    assert arity_findings_of("a :- p(1). p(X, 0) :- p(X). p(X, T + 1) :- p(X, T), b(T).") == ""
+    assert arity_findings_of("1 { p(X, Y) : p(X) } 1 :- b(Y).") == ""
+    // Recursion begins with a rule that does not need it, so this is a mistake.
+    assert arity_findings_of("p(X, Y) :- b(X, Y). p(X, Y) :- b(X, Z), p(Z).") == "1:41 lint/mismatchedArity p"
+}
+
+test "a file on its own: the message says what there is" {
+    let diagnostics = lint("p(1, 2, 3, 4).\n-p(1, 2).\np(1).\na :- p(1, 2).", only([("mismatchedArity", .Error)]), [], [])
+    assert diagnostics.len() == 1
+    assert diagnostics[0].message == "Nothing in this file defines `p/2`, only `p/1` on line 3."
+    assert (diagnostics[0].hint ?? "").contains("`#defined p/2.`")
+}
+
+test "a file on its own is not judged when a definition may be out of sight" {
+    for rest in ["#include \"b.lp\".", "#script (lua) #end.", "b :- ,."] {
+        let findings = arity_findings_of("p(1, 2). a :- p(1). $rest")
+        assert !findings.contains("mismatchedArity")
+        // Nor is a suppression blamed for it.
+        assert !arity_findings_of("% clok-ignore lint/mismatchedArity\nb. $rest").contains("suppression")
+    }
+}
+
+test "suppressions in a file on its own, whether it is read once or twice" {
+    let ignore = "% clok-ignore lint/mismatchedArity: x\n"
+    assert arity_findings_of("p(1, 2).\n${ignore}a :- p(1).") == ""
+    assert arity_findings_of("p(1, 2).\n${ignore}a :- p(1).\nb :- p(1).") == "4:6 lint/mismatchedArity p"
+    assert arity_findings_of("p(1, 2).\n${ignore}a :- p(1, 2).") == "2:1 suppression"
+    assert arity_findings_of("p(1, 2).\n${ignore}a.\nb :- p(1).") == "2:1 suppression, 4:6 lint/mismatchedArity p"
+}
+
+test "in a program, a wrong number of arguments is an undefined predicate and nothing else" {
+    let source = "p(1, 2). a :- p(1)."
+    let program = Program.new()
+    program.add("f.lp", summarize(source, false))
+    program.finish()
+    let diagnostics = lint(source, Levels.default(), [program], [0])
+    assert diagnostics.len() == 1
+    assert diagnostics[0].category == "lint/undefinedPredicate"
+}
+
 test "every rule can be found by its name" {
     let all = rules()
     for index in 0..all.len() { assert index_of_rule(all, all[index].name) == .Some(index) }

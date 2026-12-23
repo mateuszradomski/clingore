@@ -1,0 +1,20 @@
+/// `p(X)` in a file that only defines `p(X, Y)`. For files that belong to no program; in one,
+/// `undefinedPredicate` finds this and more.
+namespace clok.lint
+
+pub fn mismatched_arity() -> Rule {
+    Rule {
+        name: "mismatchedArity"
+        level: .Error
+        for_each: .UsedPredicate {
+            when: .InFileAlone({ predicate =>
+                !predicate.is_defined() && !predicate.is_declared() && !predicate.is_source_of_namesake()
+                    && predicate.closest_namesake() is .Some(_)
+            })
+            say: { predicate => Problem {
+                message: "Nothing in this file defines `${predicate.signature()}`, only ${predicate.namesake_and_line()}."
+                hint: "Fix the number of arguments. If another file defines it, say so: `#defined ${predicate.signature()}.`"
+            } }
+        }
+    }
+}

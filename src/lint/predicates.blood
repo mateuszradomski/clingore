@@ -60,8 +60,15 @@ priv fn Linter.judge_atom(mut l: Linter, job: Job, atom: Atom, id: u64, rule: u6
 priv fn problem_among(job: Job, text: str, role: Role, when: ProgramCondition) -> Option<Predicate> from { job } {
     let first: Option<Predicate> = .None
     let hash = hash_of(text)
+    if when is .InFileAlone(is_problem) {
+        if job.alone.len() == 0 { return .None }
+        assert job.own.len() == 0
+        let predicate = predicate_in(job.alone[0], text, hash, role)
+        if predicate is .Some(found) && is_problem(found) { return predicate }
+        return .None
+    }
     for own in job.own {
-        let predicate = predicate_in(job, own, text, hash, role)
+        let predicate = predicate_in(job.programs[own.to_u64()], text, hash, role)
         match when {
             .InAnyProgram(is_problem) => {
                 if predicate is .Some(found) && is_problem(found) { return predicate }
@@ -71,14 +78,34 @@ priv fn problem_among(job: Job, text: str, role: Role, when: ProgramCondition) -
                 if !is_problem(found) { return .None }
                 if first is .None { first = predicate }
             }
+            .InFileAlone(_) => assert false
         }
     }
     first
 }
 
+/// Whether any rule finds something in a file that belongs to no program, suppressed or not.
+pub fn has_problem_alone(rules: [Rule], file: Program) -> bool {
+    if file.obstacle is .Some(_) { return false }
+    for rule in rules {
+        if !rule.is_on() { continue }
+        let (role, when) = match rule.for_each {
+            .UsedPredicate { when, .. } => (Role.Used, when)
+            .DerivedPredicate { when, .. } => (Role.Derived, when)
+            .DeclaredPredicate { when, .. } => (Role.Declared, when)
+            _ => continue
+        }
+        let .InFileAlone(is_problem) = when else { continue }
+        for index in 0..file.signatures.len().to_u32() {
+            if file.signature_at(index).roles.has(role) && is_problem(Predicate { program: file, index }) { return true }
+        }
+    }
+    false
+}
+
 /// `None` when there is nothing to say about that program.
-priv fn predicate_in(job: Job, program: u32, text: str, hash: u32, role: Role) -> Option<Predicate> from { job } {
-    if job.programs[program.to_u64()].obstacle is .Some(_) { return .None }
-    let .Some(index) = job.programs[program.to_u64()].find(text, hash, role) else { return .None }
-    .Some(Predicate { program: job.programs[program.to_u64()], index })
+priv fn predicate_in(program: view Program, text: str, hash: u32, role: Role) -> Option<Predicate> from { program } {
+    if program.obstacle is .Some(_) { return .None }
+    let .Some(index) = program.find(text, hash, role) else { return .None }
+    .Some(Predicate { program, index })
 }

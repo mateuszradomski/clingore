@@ -263,9 +263,27 @@ pub fn Predicate.affects_answer_sets(p: Predicate) -> bool {
     p.roles().is_derived_by_choice || p.program.has_defined_opposite(p.index)
 }
 
+/// A rule makes the first other `p` of this one, as in `p(X) :- p(X, _).`, so that both are on purpose.
+pub fn Predicate.is_source_of_namesake(p: Predicate) -> bool { p.roles().is_source_of_namesake }
+
+/// Another one with the same name and sign, whose number of arguments differs least.
+pub fn Predicate.closest_namesake(p: Predicate) -> Option<Predicate> from { p } {
+    let .Some(index) = p.program.closest_defined(p.index, .Same) else { return .None }
+    .Some(Predicate { program: p.program, index })
+}
+
+/// "`p/2` on line 1". Only if there is a `closest_namesake()`.
+pub fn Predicate.namesake_and_line(p: Predicate) -> str {
+    let namesake = p.program.closest_defined(p.index, .Same)
+    assert namesake is .Some(_)
+    let .Some(index) = namesake else { return "" }
+    let signature = p.program.signature_at(index)
+    "`${signature.text}` on line ${signature.line}"
+}
+
 /// Another one with the same name, whose arguments and sign differ least.
 pub fn Predicate.closest_defined(p: Predicate) -> Option<Predicate> from { p } {
-    let .Some(index) = p.program.closest_defined(p.index) else { return .None }
+    let .Some(index) = p.program.closest_defined(p.index, .Any) else { return .None }
     .Some(Predicate { program: p.program, index })
 }
 

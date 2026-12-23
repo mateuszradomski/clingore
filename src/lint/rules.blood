@@ -4,7 +4,7 @@ namespace clok.lint
 pub fn rules() -> Vec<Rule> {
     [
         unsafe_variable(), unused_variable()
-        undefined_predicate(), unused_predicate(), unused_declaration()
+        undefined_predicate(), mismatched_arity(), unused_predicate(), unused_declaration()
         duplicate_literal(), contradictory_literal(), self_comparison()
         circular_rule(), endless_recursion(), duplicate_statement()
         unbounded_aggregate(), global_tuple(), merged_weight(), impossible_calculation(), empty_interval()

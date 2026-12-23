@@ -35,6 +35,13 @@ pub fn Signatures.id_of(mut s: Signatures, source: [u8], atom: Atom) -> u64 {
     count
 }
 
+/// The latest signature with the name of this one. `next` leads to the others.
+pub fn Signatures.latest_namesake(mut s: Signatures, source: [u8], id: u64) -> u32 {
+    let latest = s.latest[s.names.id_of(source, s.all[id].name).to_u64()]
+    assert latest != clok.syntax.NONE
+    latest
+}
+
 /// `-name/arity`, the way clingo writes it.
 pub fn Signature.text(signature: Signature, source: [u8]) -> str {
     let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, signature.name))

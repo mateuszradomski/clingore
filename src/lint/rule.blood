@@ -55,6 +55,8 @@ pub enum Subject {
 pub enum ProgramCondition {
     InAnyProgram(fn(Predicate) -> bool)
     InEveryProgram(fn(Predicate) -> bool)
+    /// Only for a file that belongs to no program, as if it were one.
+    InFileAlone(fn(Predicate) -> bool)
 }
 
 /// It is shown at the subject. `hint` says how to mend it.
@@ -70,6 +72,13 @@ pub fn Rule.is_on(rule: Rule) -> bool { !(rule.level is .Off) }
 
 pub fn Rule.is_about_programs(rule: Rule) -> bool {
     rule.for_each is .UsedPredicate { .. } | .DerivedPredicate { .. } | .DeclaredPredicate { .. } | .Operand { .. }
+}
+
+pub fn Rule.is_about_file_alone(rule: Rule) -> bool {
+    match rule.for_each {
+        .UsedPredicate { when, .. } | .DerivedPredicate { when, .. } | .DeclaredPredicate { when, .. } => when is .InFileAlone(_)
+        _ => false
+    }
 }
 
 pub fn Rule.is_about_variables(rule: Rule) -> bool { rule.for_each is .VariableName { .. } | .Variable { .. } }

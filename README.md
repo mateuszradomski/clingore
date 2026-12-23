@@ -64,6 +64,7 @@ The nearest `clok.json`, from the working directory upwards. Flags win over it. 
       "unsafeVariable": "error",
       "unusedVariable": "warn",
       "undefinedPredicate": "error",
+      "mismatchedArity": "error",
       "unusedPredicate": "warn",
       "unusedDeclaration": "warn",
       "duplicateLiteral": "warn",
@@ -89,7 +90,7 @@ A rule can be `off`, `warn` or `error`.
 
 ### Programs
 
-A predicate can be defined in another file, so clok only looks for missing ones where it knows which files
+A predicate can be defined in another file, so clok only looks for all missing ones where it knows which files
 clingo gets together. Each entry of `programs` lists the files of one program:
 
 ```json
@@ -111,6 +112,7 @@ includes a file that is not listed. The output says so.
 | [`unsafeVariable`](#lintunsafevariable) | Variables that clingo refuses as unsafe |
 | [`unusedVariable`](#lintunusedvariable) | Variables that occur only once |
 | [`undefinedPredicate`](#lintundefinedpredicate) | Predicates that nothing defines |
+| [`mismatchedArity`](#lintmismatchedarity) | `p(X)` in a file that only defines `p(X, Y)` |
 | [`unusedPredicate`](#lintunusedpredicate) | Predicates that nothing uses or shows |
 | [`unusedDeclaration`](#lintunuseddeclaration) | `#defined` for a predicate that nothing uses |
 | [`duplicateLiteral`](#lintduplicateliteral) | `a :- p(X), q, p(X).` |
@@ -160,6 +162,20 @@ stuck(X) :- actor(X), not permission(X, "act", _, _).
 
 Nothing defines `permission/4`, so `not permission(..)` always holds. The hint points to `permission/3`. clingo mentions this
 too, but as a note that is easy to miss. Name, number of arguments and `-` count, their values do not. Needs `programs`.
+
+### `lint/mismatchedArity`
+
+```prolog
+path(X, Y) :- link(X, Y).
+path(X, Y) :- link(X, Z), path(Z).
+```
+
+The file defines `path/2`, but nothing in it defines `path/1`. This is for files that are in none of the `programs`; in a
+program, `undefinedPredicate` finds it, and also looks at the other files. If `path/1` does come from another file, list both
+in `programs`, or write `#defined path/1.`
+
+Left alone is a predicate that another one with its name is made from, as in `tile(X) :- tile(X, _, _).`: that must be the
+rule that first derives `tile/1`. So are files with an `#include`, a `#script` or a syntax error.
 
 ### `lint/unusedPredicate`
 
@@ -319,9 +335,9 @@ the source included:
 | The same, already formatted | 116 MB/s |
 | Only rule-heavy encodings | 65 MB/s |
 
-`clok lint` does 86 MB/s on the first input and 20 MB/s on the last with all rules on, except those that need `programs`.
+`clok lint` does 69 MB/s on the first input and 18 MB/s on the last with all rules on, except those that need `programs`.
 With only `unsafeVariable` and `unusedVariable` it is 135 and 44 MB/s: what no rule asks for is not worked out.
-A directory of 713 programs, 5.4 MB, takes 21 ms on all 12 threads.
+A directory of 713 programs, 5.4 MB, takes 26 ms on all 12 threads.
 
 Directories are searched and files formatted in parallel, one thread per hardware thread; `BLOOD_THREADS=1` turns that
 off. Reports still come in the order of the paths. `--write` replaces each file as a whole, so it is
