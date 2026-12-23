@@ -41,10 +41,19 @@ priv fn render_frame(
         if is_target { palette.paint(mut out, tone, "  > ") } else { out.push_str("    ") }
         push_number(mut out, palette, locator.line + index - CONTEXT_LINES, gutter)
         let is_far = is_target && at > line.start + LINE_BYTES_MAX / 2
-        let window = if is_far { at - LINE_BYTES_MAX / 2 } else { line.start }
-        push_line(mut out, source[window..std.num.min(line.end, window + LINE_BYTES_MAX)])
-        if is_target { render_marker(mut out, palette, source, window, line.end, span, gutter, tone) }
+        let window = if is_far { character_start(source, at - LINE_BYTES_MAX / 2) } else { line.start }
+        let window_end = character_start(source, std.num.min(line.end, window + LINE_BYTES_MAX))
+        push_line(mut out, source[window..window_end])
+        if is_target { render_marker(mut out, palette, source, window, window_end, span, gutter, tone) }
     }
+}
+
+/// Of the character that has the byte at `at`, so that no line is cut in the middle of one. In UTF-8 they
+/// have up to 4 bytes, and all but the first are `10xxxxxx`.
+priv fn character_start(source: [u8], at: u64) -> u64 {
+    let start = at
+    while start < source.len() && start > 0 && at - start < 3 && source[start] & 0xC0 == 0x80 { start -= 1 }
+    start
 }
 
 priv fn push_line(mut out: std.bytes.Bytes, line: [u8]) {
@@ -55,11 +64,11 @@ priv fn push_line(mut out: std.bytes.Bytes, line: [u8]) {
 }
 
 priv fn render_marker(
-    mut out: std.bytes.Bytes, palette: Palette, source: [u8], window: u64, line_end: u64,
+    mut out: std.bytes.Bytes, palette: Palette, source: [u8], window: u64, window_end: u64,
     span: clok.syntax.Span, gutter: u64, tone: Colour,
 ) {
     let start = std.num.min(span.start.to_u64(), source.len())
-    let end = std.num.max(start, std.num.min(span.end.to_u64(), std.num.min(line_end, window + LINE_BYTES_MAX)))
+    let end = std.num.max(start, std.num.min(span.end.to_u64(), window_end))
     for _ in 0..gutter + 5 { out.push_byte(' ') }
     palette.paint(mut out, .Dim, "│ ")
     for _ in 0..clok.pretty.measure(source[window..start]).width_last { out.push_byte(' ') }

@@ -62,3 +62,22 @@ test "the end of the source can be pointed at" {
     render(mut out, Palette { is_enabled: false }, "f.lp", source, mut Locator.new(source), diagnostic)
     assert std.text.from_utf8_lossy(out.view_of()).contains("    1 │ a\n  > 2 │\n      │ ^\n")
 }
+
+/// Tries every place and every remainder of the width, with characters of 1 to 4 bytes.
+test "a long line is not cut in the middle of a character" {
+    for character in ["a", "ż", "│", "🎉"] {
+        for shift in 0..4 {
+            let source: str = ""
+            for _ in 0..shift { source.push("a") }
+            for _ in 0..200 { source.push(character) }
+            for index in 0..200 {
+                let start = (shift + index * character.len()).to_u32()
+                let span = clok.syntax.Span { start, end: start + character.len().to_u32() }
+                let out = std.bytes.Bytes.new()
+                let diagnostic = Diagnostic { category: "test", message: "Bad.", span }
+                render(mut out, Palette { is_enabled: false }, "f.lp", source, mut Locator.new(source), diagnostic)
+                assert std.bytes.is_valid_utf8(out.view_of())
+            }
+        }
+    }
+}
