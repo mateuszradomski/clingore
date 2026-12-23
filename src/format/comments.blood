@@ -40,7 +40,7 @@ priv fn has_newline_after(source: [u8], offset: u32) -> bool {
 }
 
 /// Whether the source leaves an empty line before the next token or its first comment.
-@inline(always)
+@inline
 pub fn Formatter.has_blank_before_next(f: Formatter, source: [u8], tree: clok.syntax.Tree) -> bool {
     assert f.next_token > 0
     let token = tree.token(f.next_token)

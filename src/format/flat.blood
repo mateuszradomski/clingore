@@ -3,7 +3,7 @@ namespace clok.format
 
 /// Writes `tokens` to `room` as one line and answers its width, or `.None` when that is more than
 /// `columns_max`. `place` is that of the first token in its statement.
-@inline(always)
+@inline
 pub fn write_flat(
     mut room: [u8], source: [u8], tokens: [clok.syntax.Token], spacing: Spacing, place: u64, columns_max: u64,
 ) -> Option<u64> {
@@ -46,7 +46,7 @@ priv fn write_marked(
 }
 
 /// Answers the column behind the token, or one beyond `columns_max` when it does not fit.
-@inline(always)
+@inline
 @overflow(wrap)
 priv fn write_token(
     mut room: [u8], source: [u8], token: clok.syntax.Token, column: u64, has_space: bool, columns_max: u64,

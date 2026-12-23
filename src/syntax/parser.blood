@@ -119,7 +119,7 @@ pub fn Parser.mark_before_last(p: Parser) -> Mark {
 }
 
 /// Moves on to the next token. The parser's mode decides how the one after it is read.
-@inline(always)
+@inline
 @overflow(wrap)
 pub fn Parser.bump(mut p: Parser, source: [u8]) {
     p.next += 1
@@ -241,14 +241,14 @@ priv fn Parser.scan_comments(mut p: Parser, source: [u8], from: u64) -> u64 {
     trivia.end
 }
 
-@inline(always)
+@inline
 pub fn Parser.eat(mut p: Parser, source: [u8], kind: TokenKind) -> bool {
     if p.kind != kind { return false }
     p.bump(source)
     true
 }
 
-@inline(always)
+@inline
 pub fn Parser.expect(mut p: Parser, source: [u8], kind: TokenKind) fails { SyntaxError } {
     if p.kind == kind {
         p.bump(source)
@@ -279,7 +279,7 @@ pub fn Parser.unexpected(p: Parser, source: [u8], wanted: str) -> SyntaxError {
 }
 
 /// Finishes a node over every token and node since `start`.
-@inline(always)
+@inline
 pub fn Parser.finish(mut p: Parser, kind: NodeKind, start: Mark) {
     let token_end = p.next.to_u32()
     assert start.token < token_end
@@ -288,7 +288,7 @@ pub fn Parser.finish(mut p: Parser, kind: NodeKind, start: Mark) {
 }
 
 /// A node made of the lookahead token alone.
-@inline(always)
+@inline
 pub fn Parser.leaf(mut p: Parser, source: [u8], kind: NodeKind) {
     let start = p.mark()
     p.bump(source)

@@ -91,7 +91,7 @@ pub fn Tree.link(mut tree: Tree) {
     }
 }
 
-@inline(always)
+@inline
 pub fn Tree.clear_nodes(mut tree: Tree) {
     tree.has_context = false
     tree.extents.clear()
@@ -101,13 +101,13 @@ pub fn Tree.clear_nodes(mut tree: Tree) {
     }
 }
 
-@inline(always)
+@inline
 pub fn Tree.node(tree: Tree, index: u32) -> Node {
     assert index != NONE
     tree.nodes[index.to_u64()]
 }
 
-@inline(always)
+@inline
 pub fn Tree.token(tree: Tree, index: u32) -> Token {
     tree.tokens[index.to_u64()]
 }

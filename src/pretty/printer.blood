@@ -82,20 +82,20 @@ pub fn Printer.print(mut p: Printer, source: [u8], document: Document) {
 }
 
 /// Ends the current line; `newlines` is 2 to leave an empty line.
-@inline(always)
+@inline
 pub fn Printer.end_line(mut p: Printer, source: [u8], newlines: u32) {
     p.break_line(source, newlines, Nesting {})
 }
 
 /// Nothing is written or requested on the current line, not even indentation.
-@inline(always)
+@inline
 pub fn Printer.is_at_line_start(p: Printer) -> bool {
     if p.output.len() == 0 { return true }
     p.newlines > 0 && p.indentation.levels == 0 && p.indentation.aligned == 0
 }
 
 /// How many requested line breaks come before text at the start of a line.
-@inline(always)
+@inline
 pub fn Printer.margin(p: Printer) -> u64 {
     assert p.newlines <= 2
     if p.output.len() == 0 { 0 } else { p.newlines.to_u64() }
@@ -103,7 +103,7 @@ pub fn Printer.margin(p: Printer) -> u64 {
 
 /// Accepts a line that was written behind the output directly, with the requested line breaks in
 /// front: `length` bytes altogether, and `column` columns wide.
-@inline(always)
+@inline
 pub fn Printer.keep_line(mut p: Printer, length: u64, column: u64) {
     p.output.commit(length)
     p.newlines = 0
@@ -141,7 +141,7 @@ priv fn Printer.print_line(mut p: Printer, source: [u8], kind: LineKind) {
     p.break_line(source, newlines, nesting)
 }
 
-@inline(always)
+@inline
 priv fn Printer.break_line(mut p: Printer, source: [u8], newlines: u32, indentation: Nesting) {
     if p.suffixes.len() > 0 { p.write_suffixes(source) }
     p.has_space = false
@@ -182,7 +182,7 @@ priv fn Printer.write_indentation(mut p: Printer) {
     p.column = columns + p.indentation.aligned
 }
 
-@inline(always)
+@inline
 priv fn Printer.write_word(mut p: Printer, source: [u8], start: u32, end: u32) {
     p.write_gap()
     p.output.push_bytes(source[start.to_u64()..end.to_u64()])

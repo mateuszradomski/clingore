@@ -34,7 +34,7 @@ priv fn parse_rule(mut p: Parser, source: [u8]) fails { SyntaxError } {
     p.finish(.Rule, start)
 }
 
-@inline(always)
+@inline
 priv fn expect_dot(mut p: Parser, source: [u8], wanted: str) fails { SyntaxError } {
     if p.kind is .Dot { p.bump(source) } else { fail p.missing_dot(source, wanted) }
 }

@@ -146,7 +146,7 @@ pub enum NodeKind {
 
 /// Nodes that give their tokens a meaning which the tokens alone do not show: the `-` in `a - x`
 /// and in `-x`, or the `{` of a set. The formatter only has to look at statements with one.
-@inline(always)
+@inline
 pub fn NodeKind.gives_context(kind: NodeKind) -> bool {
     match kind {
         .BracedSet | .BinaryTerm | .Disjunction | .Annotation | .TheoryAtom | .TheoryOperation => true

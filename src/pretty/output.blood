@@ -16,13 +16,13 @@ pub fn Output.with_capacity(capacity: u64) -> Output {
     Output { bytes: std.bytes.Bytes.with_capacity(capacity + VECTOR_BYTES) }
 }
 
-@inline(always)
+@inline
 pub fn Output.len(o: Output) -> u64 { o.length }
 
 pub fn Output.view_of(o: Output) -> [u8] from { o } { o.bytes.view_range(0, o.length) }
 
 /// The text and a vector of whatever is behind it, for reading whole vectors up to the end.
-@inline(always)
+@inline
 pub fn Output.view_with_margin(mut o: Output) -> [u8] from { o } {
     o.ensure_room(VECTOR_BYTES)
     o.bytes.view_range(0, o.length + VECTOR_BYTES)
@@ -33,7 +33,7 @@ pub fn Output.into_bytes(move o: Output) -> std.bytes.Bytes {
     move o.bytes
 }
 
-@inline(always)
+@inline
 priv fn Output.ensure_room(mut o: Output, count: u64) {
     if o.length + count > o.bytes.len() { o.grow(count) }
 }
@@ -46,13 +46,13 @@ priv fn Output.grow(mut o: Output, count: u64) {
 }
 
 /// The next `count` bytes behind the text, to be filled and then kept with `commit`.
-@inline(always)
+@inline
 pub fn Output.room(mut o: Output, count: u64) -> [u8] from { o } {
     o.ensure_room(count)
     o.bytes.slice_mut(o.length, o.length + count)
 }
 
-@inline(always)
+@inline
 pub fn Output.commit(mut o: Output, count: u64) {
     assert o.length + count <= o.bytes.len()
     o.length += count
@@ -64,7 +64,7 @@ pub fn Output.truncate(mut o: Output, length: u64) {
     o.length = length
 }
 
-@inline(always)
+@inline
 pub fn Output.push_byte(mut o: Output, byte: u8) {
     o.ensure_room(1)
     o.bytes.set(o.length, byte)
@@ -79,7 +79,7 @@ pub fn Output.push_bytes(mut o: Output, text: [u8]) {
 
 /// Copies `source[start..start + length]` to `room[at..]`. May write up to a vector beyond the
 /// end of the piece when `room` has the space for it.
-@inline(always)
+@inline
 @overflow(wrap)
 pub fn copy_bytes(mut room: [u8], at: u64, source: [u8], start: u64, length: u64) {
     let is_short = length <= VECTOR_BYTES && has_vector_at(source, start) && has_vector_at(room, at)
@@ -91,7 +91,7 @@ pub fn copy_bytes(mut room: [u8], at: u64, source: [u8], start: u64, length: u64
 }
 
 /// Put the way `load_slice` checks it, so that the compiler drops one of the two.
-@inline(always)
+@inline
 @overflow(wrap)
 pub fn has_vector_at(bytes: [u8], at: u64) -> bool {
     if at > bytes.len() { return false }

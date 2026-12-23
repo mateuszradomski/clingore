@@ -22,7 +22,7 @@ priv const ACCEPTS: u16 = 256
 priv const USUAL: u16 = AFTER_ANY + ACCEPTS * (AFTER_COMMA + AFTER_SEPARATOR + AFTER_DIRECTIVE + AFTER_ALWAYS)
 priv const SPACE_BEFORE: u16 = ACCEPTS * AFTER_ANY
 
-@inline(always)
+@inline
 pub fn blanks_of(kind: clok.syntax.TokenKind) -> Blanks {
     let bits: u16 = match kind {
         .Comma => USUAL + AFTER_COMMA
@@ -51,7 +51,7 @@ pub fn blanks_of(kind: clok.syntax.TokenKind) -> Blanks {
 
 /// Whether two tokens with these blanks have a space between them. The first token of a statement
 /// follows `Blanks {}`, which leaves nothing.
-@inline(always)
+@inline
 pub fn Blanks.meets(previous: Blanks, next: Blanks) -> bool {
     (previous.bits & (next.bits >> 8)) != 0
 }
@@ -76,11 +76,11 @@ pub fn Spacing.has_space(s: Spacing, tree: clok.syntax.Tree, index: u32) -> bool
 }
 
 /// Whether nothing but `Blanks` decides about spaces in this statement.
-@inline(always)
+@inline
 pub fn Spacing.is_plain(s: Spacing) -> bool { s.marks.len() == 0 }
 
 /// The same for a token's place in its statement, its blanks and those of the token before.
-@inline(always)
+@inline
 pub fn Spacing.has_space_between(s: Spacing, previous: Blanks, next: Blanks, place: u64) -> bool {
     if s.is_plain() { return previous.meets(next) }
     match s.marks[place] {
@@ -91,7 +91,7 @@ pub fn Spacing.has_space_between(s: Spacing, previous: Blanks, next: Blanks, pla
 }
 
 /// Prepares the marks for the statement in `tree`, whose first token is `start`.
-@inline(always)
+@inline
 pub fn Spacing.read(mut s: Spacing, source: [u8], mut tree: clok.syntax.Tree, start: u32) {
     s.start = start
     if s.marks.len() > 0 { s.marks.clear() }

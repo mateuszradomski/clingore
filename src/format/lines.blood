@@ -12,7 +12,7 @@ priv struct Indentation {
 }
 
 /// False, with nothing written, when some line does not fit or a comment has a say in the layout.
-@inline(always)
+@inline
 pub fn Formatter.statement_in_lines(
     mut f: Formatter, source: [u8], tree: clok.syntax.Tree, start: u64, end: u64,
 ) -> bool {
@@ -34,7 +34,7 @@ pub fn Formatter.statement_in_lines(
 
 /// Writes `tokens`, the first of which has the given place in the statement, as one line behind
 /// `newlines` line breaks. False, with nothing written, when they do not fit.
-@inline(always)
+@inline
 priv fn Formatter.write_line(
     mut f: Formatter, source: [u8], tokens: [clok.syntax.Token], place: u64, newlines: u64, indentation: Indentation,
 ) -> bool {
@@ -119,7 +119,7 @@ priv fn Formatter.level_indentation(f: Formatter) -> Indentation {
 }
 
 /// Whether the source leaves an empty line between two tokens that have no comments in between.
-@inline(always)
+@inline
 priv fn is_blank_between(source: [u8], token: clok.syntax.Token, next: clok.syntax.Token) -> bool {
     // Nearly always there is just the one line break.
     if next.span.start - token.span.end < 2 { return false }

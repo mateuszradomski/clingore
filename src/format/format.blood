@@ -181,7 +181,7 @@ priv fn Formatter.finish(mut f: Formatter, source: [u8], tree: clok.syntax.Tree,
 }
 
 /// Prints what the document holds so far and empties it.
-@inline(always)
+@inline
 pub fn Formatter.print(mut f: Formatter, source: [u8]) {
     if f.document.elements.len() > 0 {
         f.printer.print(source, f.document)
@@ -206,7 +206,7 @@ pub fn Formatter.statement_as_document(mut f: Formatter, source: [u8], tree: clo
 
 /// `#show a/1.` names a predicate, but with a comment in it clingo shows a quotient. Where a comment
 /// could move behind the dot the statement stays as it is, or it would come to mean something else.
-@inline(always)
+@inline
 priv fn is_quotient_by_comment(source: [u8], tree: clok.syntax.Tree, start: u64, end: u64) -> bool {
     if !(tree.tokens[start].kind is .KeywordShow) { return false }
     let last = tree.tokens[end - 1]

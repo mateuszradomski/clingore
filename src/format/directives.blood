@@ -15,7 +15,7 @@ pub struct Coverage {
 pub fn Coverage.includes_next(c: Coverage) -> bool { c.is_range_open || c.is_statement_ignored }
 
 /// Goes on from whether a range was open before `comments`.
-@inline(always)
+@inline
 pub fn coverage_after(source: [u8], comments: [clok.syntax.Comment], was_range_open: bool) -> Coverage {
     if comments.len() == 0 { return Coverage { is_range_open: was_range_open } }
     read_coverage(source, comments, was_range_open)

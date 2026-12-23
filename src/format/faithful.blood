@@ -144,7 +144,7 @@ priv fn Comparison.confirm_comments(
 }
 
 /// Where the next token or comment begins. Anything on the line of a `%` comment is part of it.
-@inline(always)
+@inline
 priv fn Comparison.start_of_next(mut c: Comparison, output: [u8]) -> u64 fails { FormatError } {
     if c.is_line_over {
         if output[c.at] != '\n' { fail FormatError.Unfaithful(c.source_at) }
@@ -158,7 +158,7 @@ pub fn Comparison.finish(c: Comparison, output: [u8]) fails { FormatError } {
     if skip_blanks(output, c.at) != output.len() { fail FormatError.Unfaithful(c.source_at) }
 }
 
-@inline(always)
+@inline
 @overflow(wrap)
 priv fn skip_blanks(output: [u8], from: u64) -> u64 {
     let at = from
@@ -172,7 +172,7 @@ priv fn skip_spaces(output: [u8], from: u64) -> u64 {
     at
 }
 
-@inline(always)
+@inline
 priv fn starts_comment(output: [u8], at: u64) -> bool {
     if at >= output.len() { return false }
     if output[at] == '%' { return true }
@@ -198,7 +198,7 @@ priv fn ends_here(output: [u8], token: clok.syntax.Token, at: u64) -> bool {
 }
 
 /// How many of the next `length_max` bytes are the same in both, before the first that is not.
-@inline(always)
+@inline
 @overflow(wrap)
 priv fn equal_length(source: [u8], source_start: u64, output: [u8], start: u64, length_max: u64) -> u64 {
     let length: u64 = 0
@@ -221,7 +221,7 @@ priv fn equal_length(source: [u8], source_start: u64, output: [u8], start: u64, 
 @inline
 priv fn byte_or_zero(bytes: [u8], at: u64) -> u8 { if at < bytes.len() { bytes[at] } else { 0 } }
 
-@inline(always)
+@inline
 @overflow(wrap)
 priv fn is_same_text(source: [u8], span: clok.syntax.Span, output: [u8], at: u64) -> bool {
     let start = span.start.to_u64()
