@@ -1,0 +1,20 @@
+/// What JavaScript calls. It owns all memory that is passed, so nothing here has to be released.
+namespace clok.wasm
+
+/// Both write as much of the answer as `out` has room for, and return how long all of it is. The same
+/// question gets the same answer, so when `out` was too small, ask again with one that is not.
+@export("clok_format")
+pub fn format_into(source: [u8], request: [u8], mut out: [u8]) -> u32 {
+    write_answer(format_json(source, std.text.from_utf8_lossy(request)), mut out)
+}
+
+@export("clok_lint")
+pub fn lint_into(source: [u8], request: [u8], mut out: [u8]) -> u32 {
+    write_answer(lint_json(source, std.text.from_utf8_lossy(request)), mut out)
+}
+
+priv fn write_answer(answer: str, mut out: [u8]) -> u32 {
+    assert answer.len() <= std.u32.MAX.to_u64()
+    std.slice.copy_bytes(mut out, answer)
+    answer.len().to_u32()
+}

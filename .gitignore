@@ -1,3 +1,4 @@
 .blood/
 /clok
 *.o
+/clok.wasm

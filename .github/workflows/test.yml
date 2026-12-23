@@ -27,7 +27,7 @@ jobs:
         run: blood lint src tests
 
       - name: Find dead code
-        run: blood lint --dead --entry clok.main src
+        run: blood lint --dead --entry clok.main --entry clok.wasm.format_into --entry clok.wasm.lint_into src
 
       # With GNU ld, Blood 0.0.19 cannot link a development test build.
       - name: Test

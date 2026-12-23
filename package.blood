@@ -1,8 +1,10 @@
-/// `clok`: formatter (and, later, linter) for clingo answer set programs.
+/// `clok`: formatter and linter for clingo answer set programs.
 Package {
     name: "clok"
     version: "0.1.0"
     src: "."
     entry: "clok.main"
+    // What `src/wasm/exports.blood` exports.
+    ffi: Ffi { symbols: ["clok_format", "clok_lint"] }
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

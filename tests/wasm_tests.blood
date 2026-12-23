@@ -1,0 +1,43 @@
+/// What the WebAssembly build answers, without WebAssembly. `npm/index.test.js` tries the rest.
+namespace clok.wasm
+
+test "formatting answers with the text, or with what is wrong" {
+    assert format_json("\u{FEFF}a:-b.\r\n", "{}") == r#"{"formatted":"a :- b.\n","error":null,"diagnostics":[]}"#
+    let narrow = r#"{"formatter":{"lineWidth":10,"indentWidth":4}}"#
+    assert format_json("head:-body,more.", narrow).contains(r#""head :-\n    body,\n    more.\n""#)
+    let refused = format_json("a :- X.", r#"{"path":"x.lp"}"#)
+    assert refused.contains(r#""formatted":null,"error":"clok: x.lp does not parse.""#)
+    assert refused.contains(r#""severity":"error","category":"parse""#)
+    assert refused.contains(r#""line":1,"column":6,"text":"x.lp:1:6 parse\n"#)
+}
+
+test "wrong options are refused, not left out" {
+    for request in ["", r#"{"lineWidth":10}"#, r#"{"formatter":{"lineWidth":0}}"#, r#"{"formatter":{"indentStyle":"both"}}"#] {
+        assert format_json("a.", request).starts_with(r#"{"formatted":null,"error":"clok: "#)
+    }
+    for request in ["", r#"{"programs":[]}"#, r#"{"rules":{"unusedVarible":"off"}}"#, r#"{"rules":{"unusedVariable":"loud"}}"#] {
+        assert lint_json("a.", request).starts_with(r#"{"error":"clok: "#)
+    }
+}
+
+test "only a whole program can lack something" {
+    let source = "a(X) :- b(X, Y)."
+    let part = lint_json(source, "{}")
+    assert part.contains("lint/unusedVariable")
+    assert !part.contains("lint/undefinedPredicate")
+    let whole = lint_json(source, r#"{"isWholeProgram":true,"rules":{"unusedVariable":"off"}}"#)
+    assert !whole.contains("lint/unusedVariable")
+    assert whole.contains(r#""severity":"error","category":"lint/undefinedPredicate""#)
+    assert whole.ends_with(r#""programObstacle":null}"#)
+}
+
+test "a program that cannot be judged says so" {
+    for (source, reason) in [
+        ("#script (lua) x #end. a :- b.", "has a `#script`"), ("#include \"b.lp\". a :- b.", "includes `b.lp`, which is not part of it")
+        ("a :- b. b :- ,.", "does not parse")
+    ] {
+        let answer = lint_json(source, r#"{"path":"x.lp","isWholeProgram":true}"#)
+        assert !answer.contains("lint/undefinedPredicate")
+        assert answer.ends_with("\"programObstacle\":\"x.lp $reason\"}")
+    }
+}

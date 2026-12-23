@@ -362,7 +362,14 @@ blood build                                          # writes ./clok
 blood test --release
 blood check
 blood lint src tests
-blood lint --dead --entry clok.main src              # what nothing uses
+blood lint --dead --entry clok.main --entry clok.wasm.format_into --entry clok.wasm.lint_into src    # what nothing uses
+```
+
+The WebAssembly build needs Clang 19 or later and `wasm-ld`, which comes with LLVM's `lld`. `BLOOD_CC` and `BLOOD_WASM_LD` say
+where they are when Blood does not find them:
+
+```sh
+blood build clok.wasm --target wasm32-unknown-unknown --emit cdylib -o clok.wasm
 ```
 
 Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test build.
@@ -388,8 +395,9 @@ races, memory errors and leaks, and tries more random programs.
 | `src/pretty` | Wadler-style documents and the printer. Knows nothing about clingo |
 | `src/format` | Lays statements out in lines or as a document, places comments, checks the result |
 | `src/lint` | The rules, their suppressions, and the loop that runs them over a file |
-| `src/config` | The settings of `clok.json` |
+| `src/config` | The settings that `clok.json` and the WebAssembly build have in common |
 | `src/cli` | Options, configuration, files, diffs |
+| `src/wasm` | What the WebAssembly build exports; answers in JSON |
 
 `Parser.next_statement` adds one statement to the tree, which keeps every token and comment with its
 position; `clok.syntax.parse` reads a whole program. Formatter and linter take one statement at a time
