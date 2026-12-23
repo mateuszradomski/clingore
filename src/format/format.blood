@@ -71,12 +71,13 @@ priv fn read_to_range_end(mut parser: clok.syntax.Parser, source: [u8]) -> Cover
 
 /// Whether `source` is ready for `format`.
 pub fn is_normal(source: [u8]) -> bool {
-    !starts_with_mark(source) && std.bytes.find_byte(source, 0, source.len(), '\r') == source.len()
+    mark_length(source) == 0 && std.bytes.find_byte(source, 0, source.len(), '\r') == source.len()
 }
 
-/// clingo rejects a byte order mark.
-priv fn starts_with_mark(source: [u8]) -> bool {
-    source.len() >= BYTE_ORDER_MARK.len() && std.bytes.eq(source[..BYTE_ORDER_MARK.len()], BYTE_ORDER_MARK)
+/// Of the byte order mark that `source` starts with, or 0. clingo rejects one.
+pub fn mark_length(source: [u8]) -> u64 {
+    let length = BYTE_ORDER_MARK.len()
+    if source.len() >= length && std.bytes.eq(source[..length], BYTE_ORDER_MARK) { length } else { 0 }
 }
 
 priv const BYTE_ORDER_MARK: str = "\u{FEFF}"
@@ -85,7 +86,7 @@ priv const BYTE_ORDER_MARK: str = "\u{FEFF}"
 pub fn normalize(mut source: std.bytes.Bytes) {
     let length = source.len()
     // From `start` on, everything is still to be moved to `end`.
-    let start: u64 = if starts_with_mark(source.view_of()) { BYTE_ORDER_MARK.len() } else { 0 }
+    let start = mark_length(source.view_of())
     let end: u64 = 0
     let at = std.bytes.find_byte(source.view_of(), start, length, '\r')
     if start == 0 && at == length { return }

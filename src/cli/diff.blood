@@ -12,9 +12,6 @@ priv struct Edit {
     after: u64
 }
 
-/// Work grows with the square of the number of differences. Past this many, the changed part
-/// is shown as replaced outright, which is what such a diff looks like anyway.
-priv const DIFFERENCES_MAX: u64 = 1024
 priv const CONTEXT_LINES: u64 = 3
 
 pub fn push_diff(
@@ -131,81 +128,54 @@ priv struct Area {
     new_count: u64
 }
 
-/// Row `d` of the trace holds, for each diagonal reachable with `d` differences, how many old
-/// lines the furthest path has consumed. Rows are packed: row `d` has `d + 1` entries.
+/// Formatting only moves blanks and line breaks, so lines belong together where as many other bytes
+/// came before them on both sides. That needs one pass and no search. For any other two texts the
+/// edits are still right, but there may be more of them than necessary.
 priv fn push_middle(
     mut edits: Vec<Edit>, before: [u8], old: Vec<clok.syntax.Span>, after: [u8], new: Vec<clok.syntax.Span>,
     area: Area,
 ) {
-    let trace: Vec<u64> = []
-    for differences in 0..=DIFFERENCES_MAX {
-        for slot in 0..=differences {
-            let x = furthest_start(trace, differences, slot)
-            // On diagonal k = 2 * slot - differences, y = x - k.
-            let y = x + differences - 2 * slot
-            while x < area.old_count && y < area.new_count
-                && same_line(before, old[area.old_start + x], after, new[area.new_start + y]) {
-                x += 1
-                y += 1
-            }
-            trace.push(x)
-            if x >= area.old_count && y >= area.new_count {
-                return push_path(mut edits, trace, differences, slot, area)
-            }
-        }
-    }
-    for index in 0..area.old_count {
-        edits.push(Edit { kind: .Remove, before: area.old_start + index, after: area.new_start })
-    }
-    for index in 0..area.new_count {
-        edits.push(Edit { kind: .Insert, before: area.old_start + area.old_count, after: area.new_start + index })
-    }
-}
-
-priv fn row_start(differences: u64) -> u64 { differences * (differences + 1) / 2 }
-
-/// True when the best way onto this diagonal inserts a new line rather than removing an old one.
-priv fn arrives_by_insert(trace: Vec<u64>, differences: u64, slot: u64) -> bool {
-    assert differences > 0
-    if slot == 0 { return true }
-    if slot == differences { return false }
-    let row = row_start(differences - 1)
-    trace[row + slot - 1] < trace[row + slot]
-}
-
-priv fn furthest_start(trace: Vec<u64>, differences: u64, slot: u64) -> u64 {
-    if differences == 0 { return 0 }
-    let row = row_start(differences - 1)
-    if arrives_by_insert(trace, differences, slot) { trace[row + slot] } else { trace[row + slot - 1] + 1 }
-}
-
-/// Walks the trace backwards from the end, then appends the edits in reading order.
-priv fn push_path(mut edits: Vec<Edit>, trace: Vec<u64>, differences: u64, slot: u64, area: Area) {
-    let reversed: Vec<Edit> = []
-    let x = area.old_count
-    let y = area.new_count
-    let d = differences
-    let s = slot
-    while true {
-        let start = furthest_start(trace, d, s)
-        while x > start {
-            x -= 1
-            y -= 1
-            reversed.push(Edit { kind: .Keep, before: area.old_start + x, after: area.new_start + y })
-        }
-        if d == 0 { break }
-        if arrives_by_insert(trace, d, s) {
-            y -= 1
-            reversed.push(Edit { kind: .Insert, before: area.old_start + x, after: area.new_start + y })
+    let x: u64 = 0
+    let y: u64 = 0
+    // Where the lines that changed begin, up to `x` and `y`.
+    let changed_x: u64 = 0
+    let changed_y: u64 = 0
+    let old_bytes: u64 = 0
+    // As if the byte order mark, which formatting removes, were on both sides.
+    let new_bytes = if area.old_start == 0 { clok.format.mark_length(before) } else { 0 }
+    while x < area.old_count || y < area.new_count {
+        let has_both = x < area.old_count && y < area.new_count
+        if has_both && old_bytes == new_bytes
+            && same_line(before, old[area.old_start + x], after, new[area.new_start + y]) {
+            push_changed(mut edits, area, changed_x, x, changed_y, y)
+            edits.push(Edit { kind: .Keep, before: area.old_start + x, after: area.new_start + y })
+            x += 1
+            y += 1
+            changed_x = x
+            changed_y = y
+        } else if x < area.old_count && (y == area.new_count || old_bytes <= new_bytes) {
+            old_bytes += filled_bytes(clok.syntax.text_of(before, old[area.old_start + x]))
+            x += 1
         } else {
-            x -= 1
-            s -= 1
-            reversed.push(Edit { kind: .Remove, before: area.old_start + x, after: area.new_start + y })
+            new_bytes += filled_bytes(clok.syntax.text_of(after, new[area.new_start + y]))
+            y += 1
         }
-        d -= 1
     }
-    assert x == 0
-    assert y == 0
-    reversed.reverse()
-    for edit in reversed { edits.push(edit) }
+    push_changed(mut edits, area, changed_x, x, changed_y, y)
+}
+
+/// Old lines come before new ones.
+priv fn push_changed(mut edits: Vec<Edit>, area: Area, x_start: u64, x_end: u64, y_start: u64, y_end: u64) {
+    for x in x_start..x_end {
+        edits.push(Edit { kind: .Remove, before: area.old_start + x, after: area.new_start + y_start })
+    }
+    for y in y_start..y_end {
+        edits.push(Edit { kind: .Insert, before: area.old_start + x_end, after: area.new_start + y })
+    }
+}
+
+priv fn filled_bytes(line: [u8]) -> u64 {
+    let count: u64 = 0
+    for byte in line { if byte != ' ' && byte != '\t' && byte != '\r' { count += 1 } }
+    count
 }

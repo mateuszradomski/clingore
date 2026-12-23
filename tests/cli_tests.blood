@@ -358,6 +358,41 @@ test "an edit script accounts for every line of both texts, in order" (seed: u64
     }
 }
 
+priv fn kept_lines(before: str, after: str) -> u64 {
+    let count: u64 = 0
+    for edit in diff_lines(before, split_lines(before), after, split_lines(after)) { if edit.kind is .Keep { count += 1 } }
+    count
+}
+
+test "a diff keeps every line that formatting left alone, however many others changed" {
+    // Windows line endings and a byte order mark are gone after formatting, and must not shift the rest.
+    for (mark, line_end) in [("", "\n"), ("", "\r\n"), ("\u{FEFF}", "\n"), ("\u{FEFF}", "\r\n")] {
+        let before = mark.clone()
+        let after: str = ""
+        for index in 0..3_000 {
+            match index % 3 {
+                0 => {
+                    before.push("a($index):-b.\n")
+                    after.push("a($index) :- b.\n")
+                }
+                1 => {
+                    before.push("c.$line_end")
+                    after.push("c.\n")
+                }
+                _ => {
+                    before.push("d.\n")
+                    after.push("d.\n")
+                }
+            }
+        }
+        assert kept_lines(before, after) == if line_end == "\n" { 2_000 } else { 1_000 }
+    }
+}
+
+test "a diff follows statements that are split and joined" {
+    assert kept_lines("x.\na\n:-\nb.\ny.\nc. d.\nz.\n\n\n\ne:-f.\n", "x.\na :- b.\ny.\nc.\nd.\nz.\n\ne :- f.\n") == 4
+}
+
 test "a diff shows changes with their context" {
     let out = std.bytes.Bytes.new()
     let palette = clok.diagnostic.Palette { is_enabled: false }
