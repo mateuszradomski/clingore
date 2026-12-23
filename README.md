@@ -278,7 +278,7 @@ after a power failure a file may be the old one again.
 
 What makes the difference:
 
-- One statement at a time. Tokens are scanned in runs of 64 and forgotten once they are compared,
+- One statement at a time. Tokens are scanned in runs of up to 64 and forgotten once they are compared,
   so memory does not grow with the tree of the whole file.
 - Spaces between tokens come from a table. Statements that fit on a line, and rules whose literals
   each fit on one, are written without building a document. A test checks that a document agrees.

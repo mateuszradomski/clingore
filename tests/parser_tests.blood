@@ -180,3 +180,20 @@ test "code that looks like an open comment is not searched for its end" {
     assert parsed.diagnostics.len() == 0
     assert parsed.tree.comments.len() == 0
 }
+
+test "few tokens are scanned ahead right after some had to be scanned again" {
+    let source: str = ""
+    for _ in 0..200 { source.push("b(1, 2). ") }
+    let parser = Parser.open(source)
+    for _ in 0..500 { parser.bump(source) }
+    assert parser.run_tokens == RUN_TOKENS_MAX
+    // What the parser does when it meets a placeholder or a theory atom.
+    parser.set_mode(.Normal)
+    assert parser.tree.tokens.len() == parser.next + 1
+    parser.bump(source)
+    assert parser.tree.tokens.len() == parser.next + RUN_TOKENS_MIN
+    while !(parser.kind is .EndOfFile) { parser.bump(source) }
+    assert parser.run_tokens == RUN_TOKENS_MAX
+    // Seven tokens each, and the end of the file.
+    assert parser.tree.tokens.len() == 200 * 7 + 1
+}

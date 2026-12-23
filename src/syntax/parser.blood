@@ -26,6 +26,8 @@ pub struct Parser {
     pub kind: TokenKind = .EndOfFile
     pub fault: LexFault = .None
     priv mode: LexMode = .Normal
+    /// How many tokens the next run may have. Grows as long as none of them have to be scanned again.
+    priv run_tokens: u64 = RUN_TOKENS_MIN
     /// For error messages: `line_count` is the line of `line_counted_to`.
     pub line_counted_to: u32 = 0
     pub line_count: u64 = 1
@@ -135,7 +137,10 @@ pub fn Parser.set_mode(mut p: Parser, mode: LexMode) {
 }
 
 /// Lets go of the tokens behind the lookahead token, to have them scanned again.
-priv fn Parser.forget_ahead(mut p: Parser) { p.tree.tokens.truncate(p.next + 1) }
+priv fn Parser.forget_ahead(mut p: Parser) {
+    p.tree.tokens.truncate(p.next + 1)
+    p.run_tokens = RUN_TOKENS_MIN
+}
 
 /// For the few tokens that only the parser can recognize.
 pub fn Parser.replace_lookahead(mut p: Parser, kind: TokenKind, span: Span) {
@@ -154,8 +159,10 @@ pub fn Parser.bump_to_code(mut p: Parser, code: Span) {
     p.fault = .None
 }
 
-/// Several statements' worth, and still few enough to scan again when the mode changes.
+/// Several statements' worth.
 priv const RUN_TOKENS_MAX: u64 = 64
+/// Where tokens had to be scanned again, that often happens again soon.
+priv const RUN_TOKENS_MIN: u64 = 4
 
 /// Scans the lookahead token, and as many of those behind it as come cheap.
 @inline(never)
@@ -164,21 +171,24 @@ priv fn Parser.scan_ahead(mut p: Parser, source: [u8]) {
     let at: u64 = if p.next == 0 { 0 } else { p.previous().span.end.to_u64() }
     p.fault = .None
     // Theory operators have rules of their own, and code that ends the theory changes the mode.
-    if !(p.mode is .Theory) { scan_run(mut p.tree.tokens, source, at, p.tree.comments.len().to_u32()) }
+    if !(p.mode is .Theory) {
+        scan_run(mut p.tree.tokens, source, at, p.tree.comments.len().to_u32(), p.run_tokens)
+        p.run_tokens = std.num.min(p.run_tokens * 2, RUN_TOKENS_MAX)
+    }
     if p.next == p.tree.tokens.len() { p.scan_any(source, at) }
     p.kind = p.tree.tokens[p.next].kind
 }
 
-/// Scans tokens of the kinds that make up nearly all of a program, up to a full run. Stops in
+/// Scans tokens of the kinds that make up nearly all of a program, up to `run_tokens`. Stops in
 /// front of anything else: comments, strings, keywords, errors.
 ///
 /// Which kind comes next is hard to predict, so kinds share a path wherever they can.
 @inline(always)
 @overflow(wrap)
-priv fn scan_run(mut tokens: Vec<Token>, source: [u8], from: u64, comment_end: u32) {
+priv fn scan_run(mut tokens: Vec<Token>, source: [u8], from: u64, comment_end: u32, run_tokens: u64) {
     tokens.reserve(RUN_TOKENS_MAX)
     let at = from
-    for _ in 0..RUN_TOKENS_MAX {
+    for _ in 0..run_tokens {
         let class = class_at(source, at)
         while class is .Space {
             at += 1
