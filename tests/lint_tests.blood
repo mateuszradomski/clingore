@@ -114,6 +114,7 @@ test "arity, sign and pools tell predicates apart" {
     assert program_findings_of("-p(1). a :- -p(1), p(1).") == "19 undefinedPredicate p"
     assert program_findings_of("p(1). #show p/0x1. #show p/2.") == "25 undefinedPredicate p"
     assert program_findings_of("p(). a :- p.") == ""
+    assert program_findings_of("-p. #show p/4294967295.") == "1 unusedPredicate p, 10 undefinedPredicate p"
 }
 
 test "a predicate is unused only when the output is filtered and nothing depends on it" {

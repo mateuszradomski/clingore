@@ -74,11 +74,12 @@ pub fn Program.is_unused(p: Program, text: str) -> bool {
 /// The derived predicate of the same name that is closest to one that is not derived.
 pub fn Program.closest(p: Program, name: str, arity: u32, is_negative: bool) -> Option<u32> {
     let closest: Option<u32> = .None
-    let distance_min: u32 = 0xFFFF_FFFF
+    let distance_min = std.u64.MAX
     let index = p.latest_by_name.lookup(name) ?? clok.syntax.NONE
     while index != clok.syntax.NONE {
         let candidate = p.signatures.view_of()[index.to_u64()]
-        let distance = std.num.max(candidate.arity, arity) - std.num.min(candidate.arity, arity)
+        let arities = (candidate.arity.to_u64(), arity.to_u64())
+        let distance = std.num.max(arities.0, arities.1) - std.num.min(arities.0, arities.1)
         // The same arity with the other sign comes first, then the other arities.
         if candidate.is_negative != is_negative && candidate.arity != arity { distance += 1 }
         if candidate.roles.has_source() && distance < distance_min {
