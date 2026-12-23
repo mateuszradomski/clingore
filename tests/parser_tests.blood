@@ -47,6 +47,36 @@ test "operators group by clingo's precedence" {
     assert outline("p(1..n-1).").contains("(1)(n-1(n)(1))")
 }
 
+/// Whether the first literal in the body of `:- <body>.` is of this kind.
+priv fn starts_with(body: str, kind: NodeKind) -> bool {
+    let parsed = parse(":- $body.")
+    assert parsed.diagnostics.len() == 0
+    for node in parsed.tree.nodes {
+        let starts_body = node.token_start == 1
+        if !starts_body { continue }
+        if node.kind is .TheoryAtom | .ComparisonLiteral | .PredicateLiteral | .Aggregate { return node.kind == kind }
+    }
+    false
+}
+
+test "a placeholder may start a comparison" {
+    let comparisons = [
+        "&key = 1", "&key|orNil = true", "&key|orNil != nil", "&key:raw|quote = X", "&key<3", "not &key = 1",
+        "&key + 1 > 2", "&key..3 = X", "&key & 1 = X", "&Key = 1", "&$.key = 1", "&permission.delay > 0",
+        "&permission.delay|orNil = nil", "&key % why\n = 1", "&key %* why *% = 1", "1 < &key < 3",
+    ]
+    for body in comparisons { assert starts_with(body, .ComparisonLiteral) }
+    assert starts_with("&key <= { a }", .Aggregate)
+    assert starts_with("&key #count { X : a(X) }", .Aggregate)
+    assert first_error("p(X) : &key = X :- q.") == ""
+    assert first_error("&key = 1 :- q.") == ""
+}
+
+test "what clingo reads as a theory atom stays one" {
+    let theory_atoms = ["&a", "&a(1)", "&a { b }", "&a{b} = 1", "&a(1) { b } <= 2", "not &a", "&a, b = 1", "&a; b", "&a.b", "&a. b = 1"]
+    for body in theory_atoms { assert starts_with(body, .TheoryAtom) }
+}
+
 test "every token belongs to exactly one place in the walk" {
     let source = "{ a(X;Y) : b, not c } = 1 :- X = #sum { 1,(2,) : d }, &t { - a : b } <= [3]."
     let parsed = parse(source)
@@ -86,6 +116,7 @@ test "errors point at the problem" {
     assert first_error("a :- b\nc.") == "5: This statement is not finished: expected `,`, `;` or `.` after it."
     assert first_error("a :- b,.") == "7: Expected a literal but found `.`."
     assert first_error("a :- X.") == "5: A term cannot stand alone here."
+    assert first_error("&not(a).") == "1: Expected the name of a theory atom but found `not`."
     assert first_error("p(a,).") == "4: Expected a term but found `)`."
     assert first_error("#shw a/1.") == "0: `#shw` is not a clingo directive."
     assert first_error("p(\"x).") == "2: This string is never closed."

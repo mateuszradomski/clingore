@@ -161,7 +161,8 @@ A comment that silences nothing is reported, so none stay behind.
 - **Syntax errors are reported, never guessed around.** A file that does not parse is not touched.
 
 Two differences from clingo's own grammar: terms nest at most 256 levels deep, and L2BEAT template
-placeholders (`&key`, `&$key:raw|quote|orNil`) are accepted wherever a term may start.
+placeholders (`&key`, `&$key:raw|quote|orNil`) are accepted wherever a term may start. Where a literal starts, `&key`
+and `&key { .. }` are theory atoms, as in clingo; `&key = 1` and `&key|orNil` are placeholders.
 
 ## Speed
 

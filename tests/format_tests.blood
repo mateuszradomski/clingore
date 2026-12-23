@@ -227,6 +227,7 @@ test "ignored code is left alone" {
 test "L2BEAT placeholders" {
     check_format("msig( @self,&$$threshold|orNil ).", "msig(@self, &$$threshold|orNil).\n")
     check_format("s(X):-X=&blocks*12.", "s(X) :- X = &blocks * 12.\n")
+    check_format(":-&ready|orNil=true,&to|orNil!=nil.", ":- &ready|orNil = true, &to|orNil != nil.\n")
     // `&blocks.` would make the template engine look for a key that ends in a dot.
     check_format("s(X):-X=&blocks .", "s(X) :- X = &blocks .\n")
 }

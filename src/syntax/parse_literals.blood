@@ -105,7 +105,7 @@ priv fn parse_literal_start(mut p: Parser, source: [u8], start: Mark) -> Literal
     let _ = p.eat(source, .Not) && p.eat(source, .Not)
 
     if p.kind.starts_set() { return .Aggregate }
-    if p.kind is .Ampersand && !starts_dollar_placeholder(p, source) { return .TheoryAtom }
+    if p.kind is .Ampersand && !starts_placeholder(p, source) { return .TheoryAtom }
     if p.kind is .KeywordTrue | .KeywordFalse {
         p.bump(source)
         p.finish(.BooleanLiteral, start)
@@ -131,9 +131,22 @@ priv fn parse_literal_start(mut p: Parser, source: [u8], start: Mark) -> Literal
     .Plain
 }
 
-priv fn starts_dollar_placeholder(p: Parser, source: [u8]) -> bool {
-    let next = p.span().end.to_u64()
-    next < source.len() && source[next] == '$'
+/// Tells the template hole `&key = 1` from the theory atom `&name { .. }`. What clingo itself
+/// accepts stays a theory atom, so `&name` alone and `&name { .. }` are never holes.
+priv fn starts_placeholder(p: Parser, source: [u8]) -> bool {
+    let start = p.span().start.to_u64()
+    let .Some(end) = placeholder_end(source, start) else { return false }
+    let name = scan_token(source, start + 1, .Normal)
+    if !(name.kind is .Identifier | .Not) { return true }
+
+    // In `:- &a.b.` the first dot may also end the statement, so there only what follows can tell.
+    let has_modifier = end > name.end && source[name.end] != '.'
+    if has_modifier { return true }
+
+    let comments: Vec<Comment> = []
+    let next = scan_token(source, scan_trivia(source, end, mut comments).end, .Normal).kind
+    if next is .LeftBrace { return false }
+    next.is_comparison() || is_binary_operator(next) || next.starts_set()
 }
 
 /// A term standing alone as a literal must be `name`, `name(..)` or their classical negation.

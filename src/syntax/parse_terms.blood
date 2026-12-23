@@ -36,6 +36,8 @@ priv fn binary_precedence(kind: TokenKind) -> u8 {
     }
 }
 
+pub fn is_binary_operator(kind: TokenKind) -> bool { binary_precedence(kind) > 0 }
+
 pub fn parse_term(mut p: Parser, source: [u8]) fails { SyntaxError } {
     assert p.frames.len() == 0
     let start = p.mark()
