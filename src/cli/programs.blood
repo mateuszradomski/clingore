@@ -27,8 +27,13 @@ pub fn load_programs(
     let directory = std.sys.Fs.resolve(".")?
     // The same file may have been given twice, by different names.
     let resolved = resolve_all(files, directory)
-    let wanted: Set<str> = Set.new()
-    for path in resolved { let _ = wanted.insert(path.clone()) }
+    let latest: Map<str, u32> = Map.new()
+    // For each file, another one before it with the same path, or `NONE`.
+    let same_before: Vec<u32> = Vec.with_capacity(files.len())
+    for index in 0..resolved.len() {
+        same_before.push(latest.lookup(resolved[index]) ?? clok.syntax.NONE)
+        latest.insert(resolved[index].clone(), index.to_u32())
+    }
     let base = std.path.parent(resolve_or_normalize(patterns.config_path, directory)) catch { std.NotFound { .. } => "/" }
 
     // Pass 1: which files make up which program, and which programs matter.
@@ -40,10 +45,12 @@ pub fn load_programs(
     for list_index in 0..patterns.lists.len() {
         let paths = expand_program(patterns.lists[list_index], base, patterns.config_path, mut expanded)?
         let is_active = false
-        for path in paths { is_active = is_active || wanted.contains(path) }
-        for index in 0..files.len() {
-            if is_active && (try paths.binary_search(resolved[index])).is_ok() {
-                loaded.own[index].push(list_index.to_u32())
+        for path in paths {
+            let file = latest.lookup(path) ?? clok.syntax.NONE
+            while file != clok.syntax.NONE {
+                is_active = true
+                loaded.own[file.to_u64()].push(list_index.to_u32())
+                file = same_before[file.to_u64()]
             }
         }
         members_of.push(if is_active { indices_of(paths, directory, mut members, mut member_indices) } else { [] })

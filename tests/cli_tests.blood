@@ -248,6 +248,17 @@ test "programs that share files are still judged one by one" {
     }
 }
 
+test "every file knows its programs, by whatever name it is given" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        write_program([("/p/a.lp", "a."), ("/p/b.lp", "b."), ("/p/sub/c.lp", "c."), ("/p/alone.lp", "d.")])?
+        let patterns = ProgramPatterns { lists: [["b.lp", "sub"], ["a.lp"], ["*.lp", "b.lp"], ["sub/c.lp"]], config_path: "/p/clok.json" }
+        let files: Vec<str> = ["/p/b.lp", "/p/sub/../b.lp", "/p/a.lp", "/p/./b.lp"]
+        let loaded = load_programs(patterns, clok.lint.Levels.default(), files, .None)?
+        assert loaded.own == [[0u32, 2], [0u32, 2], [1u32, 2], [0u32, 2]]
+        assert loaded.programs.len() == 4
+    }
+}
+
 test "stdin stands in for its file" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         write_program([
