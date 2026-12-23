@@ -7,10 +7,11 @@
     "types": "./index.d.ts",
     "default": "./index.js"
   },
-  "files": ["index.js", "index.d.ts", "clok.wasm"],
+  "files": ["index.js", "index.d.ts", "module.js"],
   "scripts": {
+    "build": "node build.js",
     "test": "node --test",
-    "prepack": "node --test"
+    "prepack": "npm run build && npm test"
   },
   "engines": {
     "node": ">=22.12"

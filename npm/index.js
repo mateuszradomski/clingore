@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { brotliDecompressSync } from 'node:zlib'
+import { wasmBrotliBase64 } from './module.js'
 
 /** Blood wants a power of two. Bytes would do with 1. */
 const ALIGNMENT = 16
@@ -62,7 +63,7 @@ function ask(name, source, ...settings) {
   if (typeof source !== 'string') throw new TypeError('clok: the source has to be a string.')
   // Encoding would replace half a surrogate pair, and so change the program.
   if (!source.isWellFormed()) throw new TypeError('clok: the source is not well-formed Unicode.')
-  wasmModule ??= new WebAssembly.Module(readFileSync(new URL('./clok.wasm', import.meta.url)))
+  wasmModule ??= new WebAssembly.Module(brotliDecompressSync(Buffer.from(wasmBrotliBase64, 'base64url')))
   exports ??= new WebAssembly.Instance(wasmModule, {}).exports
   let texts
   try {

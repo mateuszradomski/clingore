@@ -1,4 +1,4 @@
 .blood/
 /clok
 *.o
-/npm/clok.wasm
+/npm/module.js

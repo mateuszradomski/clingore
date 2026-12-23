@@ -62,6 +62,4 @@ jobs:
         env:
           BLOOD_CC: clang-19
           BLOOD_WASM_LD: /usr/bin/wasm-ld-19
-        run: |
-          blood build clok.wasm --target wasm32-unknown-unknown --emit cdylib -o npm/clok.wasm
-          cd npm && npm test
+        run: cd npm && npm run build && npm test

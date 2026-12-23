@@ -50,14 +50,14 @@ Directory searches skip hidden directories, `node_modules` and symbolic links.
 
 ### From JavaScript
 
-`npm/` is a package for Node with clok as WebAssembly. It takes strings and reads no files:
+`npm/` is a package for Node with clok as WebAssembly, a download of 93 KB. It takes strings and reads no files:
 
 ```js
 import { format, lint } from '@mradomski/clok'
 
 format('a:-b,c.') // 'a :- b, c.\n'
 
-// A part of a program, as in a template. Only finds what is wrong whatever the other parts are.
+// A part of a program, as in a template. What it lacks may be in the other parts, so that is not reported.
 lint(template).diagnostics
 
 // All that clingo gets, put together. Also finds predicates that nothing defines or uses.
@@ -391,9 +391,15 @@ The WebAssembly build needs Clang 19 or later and `wasm-ld`, which comes with LL
 where they are when Blood does not find them:
 
 ```sh
-blood build clok.wasm --target wasm32-unknown-unknown --emit cdylib -o npm/clok.wasm
-(cd npm && npm test)                                 # then `npm publish`
+cd npm
+npm run build                                        # writes module.js
+npm test
+npm publish                                          # does both again first
 ```
+
+`module.js` has the build in it as base64, so nothing is read from the disk. It is compressed with Brotli before that; the
+other way around the package would be twice as large. For its size also matters what `src/wasm` uses of `std`: to read
+settings from JSON took 17 KB of 125.
 
 Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test build.
 
