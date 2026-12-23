@@ -64,7 +64,18 @@ The nearest `clok.json`, from the working directory upwards. Flags win over it. 
       "unsafeVariable": "error",
       "unusedVariable": "warn",
       "undefinedPredicate": "error",
-      "unusedPredicate": "warn"
+      "unusedPredicate": "warn",
+      "unusedDeclaration": "warn",
+      "duplicateLiteral": "warn",
+      "contradictoryLiteral": "error",
+      "selfComparison": "warn",
+      "circularRule": "warn",
+      "endlessRecursion": "error",
+      "duplicateStatement": "warn",
+      "unboundedAggregate": "error",
+      "mergedWeight": "warn",
+      "impossibleCalculation": "error",
+      "emptyInterval": "warn"
     },
     "programs": []
   }
@@ -91,6 +102,24 @@ A program is not judged when some of it cannot be known: a file does not parse, 
 includes a file that is not listed. The output says so.
 
 ## Lint rules
+
+| Rule | Finds |
+| --- | --- |
+| [`unsafeVariable`](#lintunsafevariable) | Variables that clingo refuses as unsafe |
+| [`unusedVariable`](#lintunusedvariable) | Variables that occur only once |
+| [`undefinedPredicate`](#lintundefinedpredicate) | Predicates that nothing defines |
+| [`unusedPredicate`](#lintunusedpredicate) | Predicates that nothing uses or shows |
+| [`unusedDeclaration`](#lintunuseddeclaration) | `#defined` for a predicate that nothing uses |
+| [`duplicateLiteral`](#lintduplicateliteral) | `a :- p(X), q, p(X).` |
+| [`contradictoryLiteral`](#lintcontradictoryliteral) | `a :- p(X), not p(X).` |
+| [`selfComparison`](#lintselfcomparison) | `X < X` |
+| [`circularRule`](#lintcircularrule) | `p(X) :- q(X), p(X).` |
+| [`endlessRecursion`](#lintendlessrecursion) | `p(X + 1) :- p(X).` |
+| [`duplicateStatement`](#lintduplicatestatement) | The same rule twice in a file |
+| [`unboundedAggregate`](#lintunboundedaggregate) | `:- { p(X) }.` |
+| [`mergedWeight`](#lintmergedweight) | `#minimize { W : cost(T, W) }.` |
+| [`impossibleCalculation`](#lintimpossiblecalculation) | `"a" + 1`, `X / 0` |
+| [`emptyInterval`](#lintemptyinterval) | `5..1` |
 
 ### `lint/unsafeVariable`
 
@@ -132,8 +161,71 @@ A predicate that rules derive but nothing uses or shows. Needs `programs`, and o
 because otherwise everything is shown. Choices, disjunctions, externals, and predicates that also exist with a `-` are
 left alone: removing them could change the answer sets.
 
+### `lint/unusedDeclaration`
+
+`#defined p/1.` when nothing uses `p/1`: it is left over, or misspelled. Needs `programs`.
+
 A file can be in several programs. Undefined in one is reported; unused has to hold in all of them. When a program lists
 files that never run together, as templates do, a definition in one hides that it is missing for another.
+
+### `lint/duplicateLiteral`
+
+The same literal twice in one body or condition. Often one of them was to have another variable.
+
+### `lint/contradictoryLiteral`
+
+`p(X), not p(X)` never holds, so neither does the body or condition around it. This also goes for comparisons, but not for
+`p(1;2)`, `p(1..2)` and `p(@f())`, which stand for several atoms.
+
+### `lint/selfComparison`
+
+`X < X` or `X = X`: the answer is the same for every X.
+
+### `lint/circularRule`
+
+A rule that needs the very atom it derives never adds anything. Choices are left alone. To keep clingo from noting that
+nothing defines `p/1`, write `#defined p/1.` instead of `p(X) :- p(X).`
+
+### `lint/endlessRecursion`
+
+```prolog
+time(T + 1) :- time(T).
+```
+
+Every atom gives another one, so clingo never finishes. Reported only when nothing else in the rule mentions the variable
+that changes and all other arguments stay as they are. Recursion through several rules, or one like
+`distance(Y, D + 1) :- distance(X, D), edge(X, Y).`, which ends unless there is a cycle, is not found.
+
+### `lint/duplicateStatement`
+
+The same statement twice, whatever the blanks and comments. Each `#program` part counts on its own. Facts are data and
+not looked at.
+
+### `lint/unboundedAggregate`
+
+```prolog
+:- { assigned(X) }.
+```
+
+Without a bound such as `2 { .. }` this always holds, here leaving no answer set at all.
+
+### `lint/mergedWeight`
+
+```prolog
+#minimize { W : cost(T, W) }.
+```
+
+clingo adds up a set of tuples. Two T with the same W are one tuple, and count once; `W, T : cost(T, W)` counts both. Weights
+without a variable are left alone, because `#sum { 1 : p(X) } > 0` is a way to ask whether there is any.
+
+### `lint/impossibleCalculation`
+
+`"a" + 1`, `f(X) * 2`, `1.."b"` and `X / 0` have no value. clingo drops the rule or element around them and mentions it only
+in a note. Names are not reported, since `n + 1` may be about a `#const`.
+
+### `lint/emptyInterval`
+
+`5..1` has no numbers in it. Only for plain numbers.
 
 ## Leave code alone
 
@@ -175,7 +267,8 @@ the source included:
 | The same, already formatted | 116 MB/s |
 | Only rule-heavy encodings | 65 MB/s |
 
-`clok lint` does 133 MB/s on the first input and 46 MB/s on the last, with `unsafeVariable` and `unusedVariable` on.
+`clok lint` does 95 MB/s on the first input and 25 MB/s on the last with all rules on, except those that need `programs`.
+With only `unsafeVariable` and `unusedVariable` it is 135 and 44 MB/s: what no rule asks for is not worked out.
 A directory of 713 programs, 5.4 MB, takes 21 ms on all 12 threads.
 
 Files are formatted in parallel, one thread per hardware thread; `BLOOD_THREADS=1` turns that

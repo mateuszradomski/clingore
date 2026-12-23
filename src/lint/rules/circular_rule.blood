@@ -1,0 +1,16 @@
+/// A rule that needs what it derives never derives anything new.
+namespace clok.lint
+
+pub fn circular_rule() -> Rule {
+    Rule {
+        name: "circularRule"
+        level: .Warn
+        for_each: .Literal {
+            when: { literal => literal.is_what_the_rule_derives() }
+            say: { _ => Problem {
+                message: "The rule derives this itself, so it never adds anything."
+                hint: "Check the variables, or remove the rule. To say that a predicate may come from nowhere, use `#defined`."
+            } }
+        }
+    }
+}

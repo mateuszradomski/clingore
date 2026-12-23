@@ -1,0 +1,16 @@
+/// `p(X + 1) :- p(X).` gives clingo another atom for each one it finds.
+namespace clok.lint
+
+pub fn endless_recursion() -> Rule {
+    Rule {
+        name: "endlessRecursion"
+        level: .Error
+        for_each: .Literal {
+            when: { literal => literal.grows_without_end() }
+            say: { _ => Problem {
+                message: "From each of these the rule derives another one, so clingo never finishes."
+                hint: "Limit the variable that grows, as in `X < 10`."
+            } }
+        }
+    }
+}

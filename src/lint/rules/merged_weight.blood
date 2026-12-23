@@ -1,0 +1,16 @@
+/// clingo adds up a set of tuples, so in `#sum { W : cost(T, W) }` two T with the same W count once.
+namespace clok.lint
+
+pub fn merged_weight() -> Rule {
+    Rule {
+        name: "mergedWeight"
+        level: .Warn
+        for_each: .Weight {
+            when: { weight => weight.left_out() is .Some(_) }
+            say: { weight => Problem {
+                message: "Equal weights count only once here, even if `${weight.left_out() ?? ""}` differs."
+                hint: "Put what tells them apart behind the weight, as in `W, T : cost(T, W)`."
+            } }
+        }
+    }
+}

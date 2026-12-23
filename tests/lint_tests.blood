@@ -15,7 +15,10 @@ priv fn findings_at(source: str, levels: Levels) -> str {
     output
 }
 
-priv fn findings_of(source: str) -> str { findings_at(source, Levels.default()) }
+/// Of the rules about variables. These tests repeat statements, which has a rule of its own.
+priv fn findings_of(source: str) -> str {
+    findings_at(source, only([("unsafeVariable", .Error), ("unusedVariable", .Warn)]))
+}
 
 test "a variable that occurs once is reported, unless its name says it is on purpose" {
     assert findings_of("a(X) :- b(X, Y).") == "1:14 lint/unusedVariable Y"

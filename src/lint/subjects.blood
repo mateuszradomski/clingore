@@ -25,9 +25,9 @@ pub fn VariableName.could_be_anonymous(n: VariableName) -> bool {
     n.occurs_once() && is_in_positive_atom(n.tree, n.uses.first_token)
 }
 
-priv fn is_in_positive_atom(tree: clok.syntax.Tree, token: u32) -> bool {
+pub fn is_in_positive_atom(tree: clok.syntax.Tree, token: u32) -> bool {
     let node = tree.nodes[clok.syntax.leaf_at(tree, token)]
-    assert node.kind is .VariableTerm
+    assert node.kind is .VariableTerm | .AnonymousTerm
     while !(node.kind is .PredicateLiteral) {
         if node.parent == clok.syntax.NONE { return false }
         node = tree.node(node.parent)
@@ -58,6 +58,106 @@ pub fn Variable.scope(v: Variable) -> str { if v.slot.scope == SCOPE_STATEMENT {
 
 /// Whether nothing gives it a value, so that clingo refuses it. False when clok cannot tell.
 pub fn Variable.lacks_value(v: Variable) -> bool { !v.is_bound }
+
+/// A literal of a body or a condition.
+@derive(Copy)
+pub struct Literal {
+    priv source: [u8]
+    priv tree: view clok.syntax.Tree
+    priv variables: view Variables
+    priv place: LiteralPlace
+}
+
+priv fn Literal.node(l: Literal) -> clok.syntax.Node { l.tree.node(l.place.node) }
+
+/// It is in the same body or condition before.
+pub fn Literal.repeats_earlier(l: Literal) -> bool {
+    match l.place.negation_count {
+        0 => l.place.earlier.is_plain
+        1 => l.place.earlier.is_negated
+        _ => l.place.earlier.is_twice_negated
+    }
+}
+
+/// The same body or condition has `p` before this `not p`, or the other way around.
+pub fn Literal.contradicts_earlier(l: Literal) -> bool {
+    let earlier = l.place.earlier
+    let has_opposite = if l.place.negation_count == 1 { earlier.is_plain || earlier.is_twice_negated } else { earlier.is_negated }
+    has_opposite && l.node().kind is .PredicateLiteral | .ComparisonLiteral && has_one_meaning(l.tree, l.node())
+}
+
+/// `X < X`.
+pub fn Literal.compares_equal_sides(l: Literal) -> bool {
+    l.node().kind is .ComparisonLiteral && has_equal_sides(l.source, l.tree, l.node())
+}
+
+/// The rule derives the very atom that it needs here.
+pub fn Literal.is_what_the_rule_derives(l: Literal) -> bool {
+    l.place.earlier.is_derived && l.place.negation_count == 0 && has_one_meaning(l.tree, l.node())
+}
+
+/// `p(X)` in `p(X + 1) :- p(X).`, when nothing in the rule limits X.
+pub fn Literal.grows_without_end(l: Literal) -> bool {
+    l.place.negation_count == 0 && feeds_a_larger_head(l.source, l.tree, l.variables, l.node())
+}
+
+/// A part of an atom or a comparison: a constant, `f(X)`, a tuple or an interval.
+@derive(Copy)
+pub struct Term {
+    priv source: [u8]
+    priv tree: view clok.syntax.Tree
+    priv node: clok.syntax.Node
+}
+
+/// `"a"` in `"a" + 1`, `f(X)` in `1..f(X)`, or 0 in `X / 0`.
+pub fn Term.breaks_calculation(t: Term) -> bool { is_impossible_operand(t.source, t.tree, t.node) }
+
+pub fn Term.is_number_zero(t: Term) -> bool { is_zero(t.source, t.tree, t.node) }
+
+/// `5..1`.
+pub fn Term.is_empty_interval(t: Term) -> bool { is_backwards_interval(t.source, t.tree, t.node) }
+
+/// `{ .. }` or `#sum { .. }` in a body.
+@derive(Copy)
+pub struct Aggregate {
+    priv tree: view clok.syntax.Tree
+    priv node: clok.syntax.Node
+}
+
+/// `1 { .. }`, `{ .. } = N`: something that it is compared with.
+pub fn Aggregate.has_bounds(a: Aggregate) -> bool { a.node.token_end - a.set().token_end > 0 || !a.starts_with_set() }
+
+priv fn Aggregate.set(a: Aggregate) -> clok.syntax.Node {
+    let first = a.tree.node(a.node.first_child)
+    if first.kind is .BracedSet { first } else { a.tree.node(first.next_sibling) }
+}
+
+priv fn Aggregate.starts_with_set(a: Aggregate) -> bool { a.tree.node(a.node.first_child).kind is .BracedSet }
+
+pub fn Aggregate.is_negated(a: Aggregate) -> bool { negations_of(a.tree, a.node) == 1 }
+
+/// What clingo adds up: `W, T` in `#sum { W, T : cost(T, W) }`, `#minimize` or `:~ cost(T, W). [W, T]`.
+@derive(Copy)
+pub struct Weight {
+    priv source: [u8]
+    priv tree: view clok.syntax.Tree
+    priv variables: view Variables
+    priv tuple: WeightedTuple
+}
+
+/// A variable that can have several values for the same weight, when nothing but the weight is in the tuple.
+/// `None` for a weight that is the same for all, because `#sum { 1 : p(X) } > 0` asks whether there is any.
+pub fn Weight.left_out(w: Weight) -> Option<str> {
+    let .Some(token) = left_out_variable(w.tree, w.variables, w.tuple) else { return .None }
+    .Some(std.text.from_utf8_lossy(clok.syntax.text_of(w.source, w.tree.token(token).span)))
+}
+
+/// Anything but facts.
+@derive(Copy)
+pub struct Statement { priv earlier_line: Option<u64> }
+
+/// The line of an earlier statement that is the same, but for blanks and comments.
+pub fn Statement.earlier_line(s: Statement) -> Option<u64> { s.earlier_line }
 
 /// A predicate as one program knows it: name, number of arguments, and `-`.
 @derive(Copy)

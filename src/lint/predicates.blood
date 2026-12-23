@@ -25,7 +25,7 @@ pub fn Linter.judge_predicates(mut l: Linter, job: Job, mut tree: clok.syntax.Tr
     l.predicates.mentions.read(job.source, mut tree)
     for index in 0..l.predicates.mentions.atoms.len() {
         let atom = l.predicates.mentions.atoms[index]
-        if !(atom.role is .Used | .Derived) { continue }
+        if !(atom.role is .Used | .Derived | .Declared) { continue }
         let id = l.predicates.signatures.id_of(job.source, atom)
         if id * rule_count == l.predicates.progress.len() {
             for rule in job.rules { l.predicates.progress.push(if rule.is_on() { .Unasked } else { .Settled }) }
@@ -43,7 +43,8 @@ priv fn Linter.judge_atom(mut l: Linter, job: Job, atom: Atom, id: u64, rule: u6
     let (role, when, say) = match job.rules[rule].for_each {
         .UsedPredicate { when, say } => (Role.Used, when, say)
         .DerivedPredicate { when, say } => (Role.Derived, when, say)
-        .VariableName { .. } | .Variable { .. } => return .Settled
+        .DeclaredPredicate { when, say } => (Role.Declared, when, say)
+        _ => return .Settled
     }
     if atom.role != role { return progress }
     // Asking again would take longer than looking at the suppressions.

@@ -1,0 +1,142 @@
+/// Tests of the rules about how a statement is built. What they say about clingo was compared with clingo
+/// 5.8.3, on these examples and on random programs.
+namespace clok.lint
+
+/// What only this rule finds, as `line:text`.
+priv fn found_by(rule: str, source: str) -> str {
+    let output: str = ""
+    for diagnostic in lint(source, only([(rule.clone(), .Warn)]), [], []) {
+        assert diagnostic.category == "lint/$rule"
+        if output.len() > 0 { output.push(", ") }
+        let line = clok.syntax.line_number_of(source, diagnostic.span.start)
+        output.push("$line:${std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))}")
+    }
+    output
+}
+
+priv fn assert_found(rule: str, expected: str, sources: Vec<str>) {
+    for source in sources { assert "$source -> ${found_by(rule, source)}" == "$source -> $expected" }
+}
+
+test "a literal is a duplicate only within the same body or condition" {
+    assert_found("duplicateLiteral", "1:p(X)", ["a :- p(X), q, p(X).", "{ a : p(X), p(X) }.", ":- #count { X : p(X), p(X) } > 1."])
+    assert_found("duplicateLiteral", "1:p( X )", ["a :- p(X), p( X )."])
+    assert_found("duplicateLiteral", "1:not p", [":- not p, not p.", "a : not p, not p."])
+    assert_found("duplicateLiteral", "1:1 { p }", [":- 1 { p }, 1 { p }."])
+    assert_found("duplicateLiteral", "1:p, 1:p", [":- p, p, p."])
+    assert_found("duplicateLiteral", "", ["p(X) :- p(X).", ":- p(X), p(Y).", ":- p, not p, not not p.", ":- a : p; b : p.", "{ a : p; b : p } :- p.", ":- p, -p."])
+}
+
+test "an atom or comparison and its opposite contradict each other" {
+    assert_found("contradictoryLiteral", "1:not p(X)", [":- p(X), not p(X).", ":- q : p(X), not p(X)."])
+    assert_found("contradictoryLiteral", "1:p", [":- not p, p."])
+    assert_found("contradictoryLiteral", "1:not p", [":- not not p, not p."])
+    assert_found("contradictoryLiteral", "1:not X < Y", [":- p(X, Y), X < Y, not X < Y."])
+    assert_found("contradictoryLiteral", "1:not p(_)", [":- p(_), not p(_)."])
+    assert_found("contradictoryLiteral", "", [
+        ":- p(1;2), not p(1;2).", ":- p(1..2), not p(1..2).", ":- p, not not p.", ":- p(X), not p(Y).", ":- not p : p.", "p :- not p."
+        ":- p(@f()), not p(@f()).",
+    ])
+}
+
+test "a comparison of a term with itself" {
+    assert_found("selfComparison", "1:X != X", ["a :- p(X), X != X."])
+    assert_found("selfComparison", "1:1 < X = X", [":- p(X), 1 < X = X."])
+    assert_found("selfComparison", "", [":- p(X, Y), X != Y.", ":- 1..2 = 1..2.", ":- (1;2) = (1;2).", ":- p(X), X = X + 0."])
+}
+
+test "a rule that needs what it derives" {
+    assert_found("circularRule", "1:p(X)", ["p(X) :- q(X), p(X).", "p(X); q(X) :- p(X).", "p(X) | q :- p(X)."])
+    assert_found("circularRule", "1:-p", ["-p :- -p."])
+    assert_found("circularRule", "", [
+        "p :- not p.", "p :- not not p.", "not p :- p.", "{ p } :- p.", "p(1..2) :- p(1..2).", "p(X, Y) :- p(Y, X).", "p :- -p.", "p : q :- p."
+        "p(1;2) :- p(1;2).", "#external p : p.",
+    ])
+}
+
+test "a rule that never runs out of new atoms" {
+    assert_found("endlessRecursion", "1:p(X)", ["p(X + 1) :- p(X).", "p(1+X) :- p(X).", "p(X - 1) :- p(X), q.", "p(f(X)) :- p(X).", "p((X, 1)) :- p(X), not q(3)."])
+    assert_found("endlessRecursion", "1:p(X, N)", ["p(X + 1, N) :- p(X, N), q(N).", "p(c(Y, X), N) :- p(X, N), q(Y)."])
+    assert_found("endlessRecursion", "1:-p(X)", ["-p(X + 1) :- -p(X)."])
+    assert_found("endlessRecursion", "", [
+        "p(X + 1) :- p(X), X < 9.", "p(X + 1) :- p(X), q(X).", "p(X + 1) :- p(X), not q(X).", "p(X + 1, N) :- p(X, M), q(M, N).", "p(X + 0) :- p(X)."
+        "p(X * 2) :- p(X).", "p(1 - X) :- p(X).", "p(X + 1) :- -p(X).", "p(X + 1) :- not p(X).", "p(X + 1, 1) :- p(X).", "p(X + 1) :- p(X, 1)."
+        "p((X)) :- p(X).", "p(Y, X + 1) :- p(X, Y).", "p(@f(X)) :- p(X).", "p(X + 1) :- r(X).", "p(X + 1; 2) :- p(X).", "p(X + 1, X) :- p(X, X).",
+    ])
+}
+
+test "statements are the same whatever is between their tokens" {
+    assert_found("duplicateStatement", "2:a:-b,c.", ["a :- b, c.\na:-b,c."])
+    assert_found("duplicateStatement", "3:#show a/1.", ["#show a/1.\n#show b/1.\n#show a/1."])
+    assert_found("duplicateStatement", "3:{ a }.", ["{ a }.\n\n{ a }.", "{ %* x *% a % y\n}.\n{ a }."])
+    assert_found("duplicateStatement", "", [
+        "a. a.", "a :- b. a :- b, b.", "#program x. a :- b. #program y. a :- b.", "a :- b. #program y. a :- b.", "a :- b.\na :- b2.", "a :- bc. a :- b, c."
+    ])
+}
+
+test "the message names the line of the first one, also after many statements" {
+    let source: str = "a :- b.\n"
+    for index in 0..500 { source.push("c$index :- d$index.\n") }
+    source.push("c7 :- d7. a :- b. a :- b.")
+    let diagnostics = lint(source, only([("duplicateStatement", .Warn)]), [], [])
+    assert diagnostics.len() == 3
+    assert diagnostics[0].message.contains("line 9.")
+    assert diagnostics[1].message.contains("line 1.")
+    assert diagnostics[2].message.contains("line 1.")
+}
+
+test "an aggregate of a body has to be compared with something" {
+    assert_found("unboundedAggregate", "1:{ p }", [":- { p }.", "a :- b, { p }."])
+    assert_found("unboundedAggregate", "1:not { p }", [":- not { p }."])
+    assert_found("unboundedAggregate", "1:#count { X : p(X) }", [":- #count { X : p(X) }.", "#show a : #count { X : p(X) }."])
+    assert_found("unboundedAggregate", "", ["{ p }.", "{ p } :- q.", ":- 1 { p }.", ":- { p } 1.", ":- { p } = 1.", ":- N = #sum { 1 : p }, N > 1."])
+    let negated = lint(":- not { p }.", only([("unboundedAggregate", .Warn)]), [], [])
+    assert negated[0].message.starts_with("This never holds")
+}
+
+test "weights that vary need something that tells them apart" {
+    assert_found("mergedWeight", "1:W", [
+        ":- #sum { W : p(T, W) } > 5.", ":- #sum+ { W : p(_, W) } > 5.", "#minimize { W : p(T, W) }.", ":~ p(T, W). [W]", "#maximize { 1, x; W : p(T, W) }."
+        "a(S) :- S = #sum { W : p(T, W) }.", "1 #sum { W : a(T) : p(T, W) }.",
+    ])
+    assert_found("mergedWeight", "1:W@2", [":~ p(T, W). [W@2]"])
+    assert_found("mergedWeight", "", [
+        "#minimize { W, T : p(T, W) }.", "#minimize { W : p(W) }.", ":- q(T), #sum { W : p(T, W) } > 5.", ":- 1 #sum { 1 : p(T) }.", ":~ p(T). [1]"
+        "#minimize { W@T : p(T, W) }.", ":- #max { W : p(T, W) } > 5.", ":- #count { W : p(T, W) } > 5.", "#minimize { W : p(W), not q(_) }."
+        ":~ N = #count { X : p(X) }. [N]", ":- q(N), #sum { N : p(X) } > 1.",
+    ])
+}
+
+test "what clingo cannot calculate with" {
+    assert_found("impossibleCalculation", "1:\"a\"", ["p(\"a\" + 1).", "p(-\"a\").", "p((\"a\") * 2).", "p(1..\"a\").", "a :- p(X), X = 1 - \"a\"."])
+    assert_found("impossibleCalculation", "1:f(X)", ["a :- p(X), q(f(X) + 1).", "a :- p(X), q(|f(X)|).", "a :- p(X), q(~f(X)).", "a :- p(X), q(-f(X) + 1)."])
+    assert_found("impossibleCalculation", "1:(1, 2)", ["p((1, 2) + 1)."])
+    assert_found("impossibleCalculation", "1:#inf", ["p(#inf + 1)."])
+    assert_found("impossibleCalculation", "1:0", ["p(1 / 0).", "a :- p(X), q(X \\ 0)."])
+    assert_found("impossibleCalculation", "", [
+        "p(\"a\", 1 + 1).", "p(-f(1)).", "p(-(1, 2)).", "p(a + 1).", "p(@f(1) + 1).", "p(0 / 1).", "p(f(1 + 1)).", "p((\"a\"; 1) + 1).", "p(&x / 0)."
+        "#show &final/0.", "#show p/0.", "p(1 + 0).",
+    ])
+}
+
+test "an interval that ends before it starts" {
+    assert_found("emptyInterval", "1:5..1", ["p(5..1).", "a :- p(X), X = 5..1."])
+    assert_found("emptyInterval", "1:-1..-3", ["p(-1..-3)."])
+    assert_found("emptyInterval", "", ["p(1..1).", "p(1..5).", "p(-3..-1).", "p(n..1).", "p(0x9..1).", "p(5..n).", "p(99999999999999999999..1)."])
+}
+
+test "a declaration that nothing needs" {
+    let cases: Vec<(str, u64)> = [("#defined p/1.", 1), ("#defined p/1. a :- p(X, Y).", 1), ("#defined p/1. a :- p(X).", 0), ("#defined p/1. #show p/1.", 0)]
+    for (source, expected) in cases {
+        let program = Program.new()
+        program.add("f.lp", summarize(source))
+        assert lint(source, only([("unusedDeclaration", .Warn)]), [program], [0]).len() == expected
+    }
+}
+
+test "suppressions work for rules about statements" {
+    assert_found("circularRule", "", ["% clok-ignore lint/circularRule: why\np :- p."])
+    let unneeded = lint("% clok-ignore lint/circularRule: why\np :- q.", only([("circularRule", .Warn)]), [], [])
+    assert unneeded.len() == 1
+    assert unneeded[0].category == "suppression"
+}

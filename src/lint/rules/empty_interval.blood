@@ -1,0 +1,16 @@
+/// `5..1` has no numbers, so nothing holds for any of them.
+namespace clok.lint
+
+pub fn empty_interval() -> Rule {
+    Rule {
+        name: "emptyInterval"
+        level: .Warn
+        for_each: .Term {
+            when: { term => term.is_empty_interval() }
+            say: { _ => Problem {
+                message: "There are no numbers in this interval."
+                hint: "The smaller number goes first."
+            } }
+        }
+    }
+}

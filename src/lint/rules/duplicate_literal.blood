@@ -1,0 +1,16 @@
+/// A literal that its body or condition already has.
+namespace clok.lint
+
+pub fn duplicate_literal() -> Rule {
+    Rule {
+        name: "duplicateLiteral"
+        level: .Warn
+        for_each: .Literal {
+            when: { literal => literal.repeats_earlier() }
+            say: { _ => Problem {
+                message: "The same literal is already here."
+                hint: "Remove it. If it was to say something else, check its variables."
+            } }
+        }
+    }
+}

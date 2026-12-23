@@ -1,0 +1,127 @@
+/// The literals of a statement, and which of them say the same or the opposite in the same place.
+namespace clok.lint
+
+/// What else a body or condition has with the same atom or comparison, before some literal.
+@derive(Copy)
+pub struct Seen {
+    /// `p`.
+    pub is_plain: bool = false
+    /// `not p`.
+    pub is_negated: bool = false
+    /// `not not p`.
+    pub is_twice_negated: bool = false
+    /// It is in the head of the rule that the body belongs to.
+    pub is_derived: bool = false
+}
+
+@derive(Copy)
+pub struct LiteralPlace {
+    pub node: u32
+    pub negation_count: u32
+    pub earlier: Seen
+}
+
+/// Literals that differ at most in their `not`, in the same body or condition.
+@derive(Copy)
+priv struct LiteralGroup {
+    parent: u32
+    range: TokenRange
+    seen: Seen
+}
+
+pub struct Literals {
+    /// Those of bodies and conditions.
+    pub all: Vec<LiteralPlace>
+    /// Of the statement's rule, or `NONE`.
+    priv rule_body: u32
+    priv groups: Vec<LiteralGroup>
+    priv table: HashTable
+}
+
+pub fn Literals.new() -> Literals { Literals { all: [], rule_body: clok.syntax.NONE, groups: [], table: HashTable.new() } }
+
+/// The nodes of a statement are then to be added in their order. They have to be linked.
+pub fn Literals.start(mut l: Literals, tree: clok.syntax.Tree) {
+    l.all.clear()
+    l.groups.clear()
+    l.table.clear()
+    l.rule_body = body_of_rule(tree)
+}
+
+pub fn Literals.add(mut l: Literals, source: [u8], tree: clok.syntax.Tree, index: u32) {
+    let node = tree.node(index)
+    let parent = tree.node(node.parent).kind
+    if parent is .Body | .Condition {
+        let negation_count = negations_of(tree, node)
+        let group = l.group_of(source, tree, node, negation_count, node.parent)
+        l.all.push(LiteralPlace { node: index, negation_count, earlier: l.groups[group].seen })
+        l.groups[group].seen.add(negation_count)
+        return
+    }
+    // Heads come before bodies here as well.
+    if !(parent is .Rule | .Disjunction) || !(node.kind is .PredicateLiteral) { return }
+    if l.rule_body == clok.syntax.NONE || negations_of(tree, node) > 0 { return }
+    let group = l.group_of(source, tree, node, 0, l.rule_body)
+    l.groups[group].seen.is_derived = true
+}
+
+/// `NONE` for a fact, and for anything but a rule.
+priv fn body_of_rule(tree: clok.syntax.Tree) -> u32 {
+    let count = tree.nodes.len()
+    if count < 2 || !(tree.nodes[count - 1].kind is .Rule) { return clok.syntax.NONE }
+    if tree.nodes[count - 2].kind is .Body { (count - 2).to_u32() } else { clok.syntax.NONE }
+}
+
+pub fn negations_of(tree: clok.syntax.Tree, literal: clok.syntax.Node) -> u32 {
+    let count: u32 = 0
+    while tree.token(literal.token_start + count).kind is .Not { count += 1 }
+    assert count <= 2
+    count
+}
+
+priv fn Literals.group_of(
+    mut l: Literals, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node, negation_count: u32, parent: u32,
+) -> u64 {
+    let range = TokenRange { start: node.token_start + negation_count, end: node.token_end }
+    let groups = l.groups.view_of()
+    // Without the parent in the hash, the same condition in many elements would make long searches.
+    let hash = hash_of_tokens(source, tree, range.start, range.end) ^ spread(parent)
+    let id = l.table.id_of(hash, { known =>
+        let group = groups[known.to_u64()]
+        group.parent == parent && are_same_tokens(source, tree, group.range, range)
+    })
+    if id.to_u64() == l.groups.len() { l.groups.push(LiteralGroup { parent, range, seen: Seen {} }) }
+    id.to_u64()
+}
+
+/// Neighbours end up far apart.
+@overflow(wrap)
+priv fn spread(number: u32) -> u32 { number * 0x9E37_79B1 }
+
+priv fn Seen.add(mut seen: Seen, negation_count: u32) {
+    match negation_count {
+        0 => seen.is_plain = true
+        1 => seen.is_negated = true
+        _ => seen.is_twice_negated = true
+    }
+}
+
+/// `p(1;2)`, `p(1..2)` and `p(@f())` stand for several atoms, or for who knows which.
+pub fn has_one_meaning(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+    for index in node.token_start..node.token_end {
+        if tree.token(index).kind is .Semicolon | .DotDot | .At { return false }
+    }
+    true
+}
+
+/// `X < X`, also as a part of `1 < X < X`.
+pub fn has_equal_sides(source: [u8], tree: clok.syntax.Tree, comparison: clok.syntax.Node) -> bool {
+    assert comparison.kind is .ComparisonLiteral
+    let left = tree.node(comparison.first_child)
+    while left.next_sibling != clok.syntax.NONE {
+        let right = tree.node(left.next_sibling)
+        if are_same_tokens(source, tree, range_of(left), range_of(right)) && has_one_meaning(tree, left) { return true }
+        left = right
+    }
+    false
+}

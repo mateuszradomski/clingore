@@ -1,0 +1,16 @@
+/// `a :- { p(X) }.`: without anything to compare it with, an aggregate always holds.
+namespace clok.lint
+
+pub fn unbounded_aggregate() -> Rule {
+    Rule {
+        name: "unboundedAggregate"
+        level: .Error
+        for_each: .Aggregate {
+            when: { aggregate => !aggregate.has_bounds() }
+            say: { aggregate => Problem {
+                message: if aggregate.is_negated() { "This never holds: nothing says how many or how much." } else { "This always holds: nothing says how many or how much." }
+                hint: "Compare it with something, as in `1 { .. }` or `#sum { .. } > 5`."
+            } }
+        }
+    }
+}

@@ -1,0 +1,16 @@
+/// `X < X`: the answer does not depend on X.
+namespace clok.lint
+
+pub fn self_comparison() -> Rule {
+    Rule {
+        name: "selfComparison"
+        level: .Warn
+        for_each: .Literal {
+            when: { literal => literal.compares_equal_sides() }
+            say: { _ => Problem {
+                message: "This compares a term with itself."
+                hint: "Check the spelling of the variables."
+            } }
+        }
+    }
+}

@@ -1,0 +1,16 @@
+/// The same statement twice does the same as once.
+namespace clok.lint
+
+pub fn duplicate_statement() -> Rule {
+    Rule {
+        name: "duplicateStatement"
+        level: .Warn
+        for_each: .Statement {
+            when: { statement => statement.earlier_line() is .Some(_) }
+            say: { statement => Problem {
+                message: "The same statement is already on line ${statement.earlier_line() ?? 0}."
+                hint: "Remove it. If it was copied to be changed, something is still to change."
+            } }
+        }
+    }
+}

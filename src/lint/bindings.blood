@@ -13,7 +13,7 @@ priv const FACT_COUNT: u64 = 3
 pub enum Sign { Plus, Minus, Either }
 
 @derive(Copy)
-priv struct Term {
+priv struct Summand {
     slot: u32
     sign: Sign
     /// Whether the implication may say something about it, or only looks at it.
@@ -40,7 +40,7 @@ priv struct Watcher {
 /// Variables are slots, numbered from 0.
 pub struct Bindings {
     priv implications: Vec<Implication>
-    priv terms: Vec<Term>
+    priv terms: Vec<Summand>
     priv watchers: Vec<Watcher>
     /// For each fact about each slot: whether it holds, and the latest of its `watchers`.
     priv is_known: Vec<bool>
@@ -107,7 +107,7 @@ pub fn Bindings.needs(mut b: Bindings, slot: u32, fact: Fact) {
 pub fn Bindings.gives(mut b: Bindings, slot: u32) {
     let last = b.implications.len() - 1
     assert !b.implications[last].is_sum
-    b.terms.push(Term { slot, sign: .Either, can_gain: true })
+    b.terms.push(Summand { slot, sign: .Either, can_gain: true })
     b.implications[last].end = b.terms.len().to_u32()
 }
 
@@ -121,7 +121,7 @@ pub fn Bindings.add_term(mut b: Bindings, slot: u32, sign: Sign, can_gain: bool)
         return
     }
     b.latest_term[slot.to_u64()] = b.terms.len().to_u32()
-    b.terms.push(Term { slot, sign, can_gain })
+    b.terms.push(Summand { slot, sign, can_gain })
     b.implications[last].end = b.terms.len().to_u32()
 }
 
@@ -189,7 +189,7 @@ priv fn Bindings.fire(mut b: Bindings, index: u64) {
     }
 }
 
-priv fn Bindings.is_last_missing(b: Bindings, term: Term) -> bool {
+priv fn Bindings.is_last_missing(b: Bindings, term: Summand) -> bool {
     let .Some(fact) = needed_by(term.sign) else { return false }
     !b.is_known[index_of(term.slot, fact).to_u64()]
 }

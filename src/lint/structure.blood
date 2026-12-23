@@ -1,0 +1,146 @@
+/// Asks rules about how a statement is built: its literals, terms, aggregates and weights, and the statement
+/// as a whole.
+namespace clok.lint
+
+/// What the rules that are on look at. Nothing else is collected.
+@derive(Copy)
+pub struct StructureNeeds {
+    pub literals: bool = false
+    pub terms: bool = false
+    pub aggregates: bool = false
+    pub weights: bool = false
+    pub statements: bool = false
+}
+
+pub fn StructureNeeds.add(mut needs: StructureNeeds, subject: Subject) {
+    match subject {
+        .Literal { .. } => needs.literals = true
+        .Term { .. } => needs.terms = true
+        .Aggregate { .. } => needs.aggregates = true
+        .Weight { .. } => needs.weights = true
+        .Statement { .. } => needs.statements = true
+        _ => assert false
+    }
+}
+
+/// What the current statement has of each. Only here to keep the memory.
+pub struct Structure {
+    pub needs: StructureNeeds
+    priv literals: Literals
+    /// These are indices of nodes.
+    priv terms: Vec<u32>
+    priv aggregates: Vec<u32>
+    priv weights: Vec<WeightedTuple>
+    /// About the statements before as well.
+    priv history: History
+    priv earlier_line: Option<u64>
+    priv is_statement: bool
+}
+
+pub fn Structure.new() -> Structure {
+    Structure {
+        needs: StructureNeeds {}, literals: Literals.new(), terms: [], aggregates: [], weights: [], history: History.new()
+        earlier_line: .None, is_statement: false
+    }
+}
+
+pub fn Linter.judge_structure(mut l: Linter, job: Job, mut tree: clok.syntax.Tree, statement: TokenRange) {
+    // Most programs are mostly facts, and there is little to ask about those.
+    let is_plain_fact = is_fact(tree)
+    let has_terms = l.structure.needs.terms && has_calculation(tree)
+    if is_plain_fact && !has_terms { return }
+    tree.link()
+    l.structure.read(job.source, tree, has_terms)
+    if !is_plain_fact && l.structure.needs.statements { l.structure.compare_with_earlier(job.source, tree, statement) }
+    for index in 0..l.structure_rules.len() { l.judge_structure_rule(job, tree, l.structure_rules[index].to_u64()) }
+}
+
+priv fn is_fact(tree: clok.syntax.Tree) -> bool {
+    let count = tree.extents.len()
+    assert count > 0
+    count > 1 && tree.extents[count - 1].kind is .Rule && tree.extents[count - 2].kind is .PredicateLiteral
+}
+
+priv fn Structure.read(mut s: Structure, source: [u8], tree: clok.syntax.Tree, has_terms: bool) {
+    s.terms.clear()
+    s.aggregates.clear()
+    s.weights.clear()
+    s.is_statement = false
+    s.literals.start(tree)
+    let needs = s.needs
+    for at in 0..tree.nodes.len() {
+        let index = at.to_u32()
+        let kind = tree.nodes[at].kind
+        match kind {
+            .ConstantTerm | .FunctionTerm | .TupleTerm | .IntervalTerm => { if has_terms { s.terms.push(index) } }
+            .PredicateLiteral | .ComparisonLiteral | .BooleanLiteral | .ConditionalLiteral | .TheoryAtom | .Aggregate => {
+                if needs.literals { s.literals.add(source, tree, index) }
+                if !(kind is .Aggregate) || !needs.aggregates { continue }
+                if tree.node(tree.nodes[at].parent).kind is .Body { s.aggregates.push(index) }
+            }
+            .AggregateElement | .WeakConstraint => {
+                if !needs.weights { continue }
+                if weighted_tuple_at(tree, index) is .Some(tuple) { s.weights.push(tuple) }
+            }
+            _ => ()
+        }
+    }
+}
+
+/// Facts are data, and there may be millions: remembering them all is not worth it.
+priv fn Structure.compare_with_earlier(mut s: Structure, source: [u8], tree: clok.syntax.Tree, statement: TokenRange) {
+    match tree.nodes[tree.nodes.len() - 1].kind {
+        .ProgramStatement => s.history.clear()
+        // clingo itself complains about these, or they are not about the program.
+        .IncludeStatement | .ScriptStatement | .ConstStatement | .TheoryStatement => ()
+        _ => {
+            s.is_statement = true
+            s.earlier_line = s.history.line_of_earlier(source, tree, statement)
+        }
+    }
+}
+
+priv fn Linter.judge_structure_rule(mut l: Linter, job: Job, tree: clok.syntax.Tree, rule: u64) {
+    match job.rules[rule].for_each {
+        .Literal { when, say } => {
+            for index in 0..l.structure.literals.all.len() {
+                let place = l.structure.literals.all[index]
+                if !when(Literal { source: job.source, tree, variables: l.values.variables, place }) { continue }
+                let problem = say(Literal { source: job.source, tree, variables: l.values.variables, place }).clone()
+                l.report_at(job, tree, rule, range_of(tree.node(place.node)), problem)
+            }
+        }
+        .Weight { when, say } => {
+            for index in 0..l.structure.weights.len() {
+                let tuple = l.structure.weights[index]
+                if !when(Weight { source: job.source, tree, variables: l.values.variables, tuple }) { continue }
+                let problem = say(Weight { source: job.source, tree, variables: l.values.variables, tuple }).clone()
+                l.report_at(job, tree, rule, tuple.terms, problem)
+            }
+        }
+        .Term { when, say } => {
+            for index in 0..l.structure.terms.len() {
+                let node = tree.node(l.structure.terms[index])
+                let term = Term { source: job.source, tree, node }
+                if when(term) { l.report_at(job, tree, rule, range_of(node), say(term)) }
+            }
+        }
+        .Aggregate { when, say } => {
+            for index in 0..l.structure.aggregates.len() {
+                let node = tree.node(l.structure.aggregates[index])
+                let aggregate = Aggregate { tree, node }
+                if when(aggregate) { l.report_at(job, tree, rule, range_of(node), say(aggregate)) }
+            }
+        }
+        .Statement { when, say } => {
+            if !l.structure.is_statement { return }
+            let statement = Statement { earlier_line: l.structure.earlier_line }
+            if when(statement) { l.report_at(job, tree, rule, range_of(tree.nodes[tree.nodes.len() - 1]), say(statement)) }
+        }
+        _ => assert false
+    }
+}
+
+priv fn Linter.report_at(mut l: Linter, job: Job, tree: clok.syntax.Tree, rule: u64, range: TokenRange, problem: Problem) {
+    if !l.suppressions.silences(rule) { l.report(job.rules[rule], range.span(tree), problem) }
+}

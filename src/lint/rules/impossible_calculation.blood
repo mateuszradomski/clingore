@@ -1,0 +1,16 @@
+/// `"a" + 1` and `X / 0` have no value. clingo drops what they are part of, and only says so in a note.
+namespace clok.lint
+
+pub fn impossible_calculation() -> Rule {
+    Rule {
+        name: "impossibleCalculation"
+        level: .Error
+        for_each: .Term {
+            when: { term => term.breaks_calculation() }
+            say: { term => Problem {
+                message: if term.is_number_zero() { "Nothing can be divided by zero." } else { "clingo cannot calculate with this, it is not a number." }
+                hint: "clingo leaves out whatever this is part of, and mentions it only in a note."
+            } }
+        }
+    }
+}

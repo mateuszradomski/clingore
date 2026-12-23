@@ -1,0 +1,111 @@
+/// Gives equal things equal numbers, counted from 0. Knows only their hashes; whoever uses it keeps the
+/// things themselves and says whether two are really equal.
+namespace clok.lint
+
+pub struct HashTable {
+    priv hashes: Vec<u32>
+    /// Open addressing, with indices into `hashes`. At most half full, and its size is a power of 2.
+    priv slots: Vec<u32>
+}
+
+priv const SLOTS_MIN: u64 = 64
+
+pub fn HashTable.new() -> HashTable { HashTable { hashes: [], slots: empty_slots(SLOTS_MIN) } }
+
+priv fn empty_slots(count: u64) -> Vec<u32> {
+    assert count & (count - 1) == 0
+    let slots: Vec<u32> = Vec.with_capacity(count)
+    for _ in 0..count { slots.push(clok.syntax.NONE) }
+    slots
+}
+
+@inline(always)
+pub fn HashTable.len(t: HashTable) -> u64 { t.hashes.len() }
+
+/// Forgets everything. Takes time for what there was, not for the size of the table.
+pub fn HashTable.clear(mut t: HashTable) {
+    // From the last on, so that every search still finds its way.
+    let index = t.hashes.len()
+    while index > 0 {
+        index -= 1
+        let slot = t.hashes[index].to_u64() & (t.slots.len() - 1)
+        while t.slots[slot] != index.to_u32() { slot = (slot + 1) & (t.slots.len() - 1) }
+        t.slots[slot] = clok.syntax.NONE
+    }
+    t.hashes.clear()
+}
+
+/// A new number is always the count of those before it. `is_same` is asked about numbers whose hash is
+/// the same.
+@inline(always)
+pub fn HashTable.id_of(mut t: HashTable, hash: u32, is_same: u32 -> bool) -> u32 {
+    let mask = t.slots.len() - 1
+    let slot = hash.to_u64() & mask
+    while t.slots[slot] != clok.syntax.NONE {
+        let id = t.slots[slot]
+        if t.hashes[id.to_u64()] == hash && is_same(id) { return id }
+        slot = (slot + 1) & mask
+    }
+    let id = t.hashes.len().to_u32()
+    t.hashes.push(hash)
+    t.slots[slot] = id
+    if t.hashes.len() * 2 > t.slots.len() { t.grow() }
+    id
+}
+
+priv fn HashTable.grow(mut t: HashTable) {
+    t.slots = empty_slots(t.slots.len() * 4)
+    let mask = t.slots.len() - 1
+    for index in 0..t.hashes.len() {
+        let slot = t.hashes[index].to_u64() & mask
+        while t.slots[slot] != clok.syntax.NONE { slot = (slot + 1) & mask }
+        t.slots[slot] = index.to_u32()
+    }
+}
+
+/// FNV-1a. Its high bits get folded in because the table looks at the low ones.
+priv const HASH_START: u32 = 0x811C_9DC5
+priv const HASH_FACTOR: u32 = 0x0100_0193
+
+@overflow(wrap)
+pub fn hash_of(text: [u8]) -> u32 {
+    let hash = HASH_START
+    for byte in text { hash = (hash ^ byte.to_u32()) * HASH_FACTOR }
+    hash ^ (hash >> 15)
+}
+
+/// Of the tokens from `start` to `end`, whatever is between them.
+@overflow(wrap)
+pub fn hash_of_tokens(source: [u8], tree: clok.syntax.Tree, start: u32, end: u32) -> u32 {
+    let hash = HASH_START
+    for index in start..end {
+        for byte in clok.syntax.text_of(source, tree.token(index).span) { hash = (hash ^ byte.to_u32()) * HASH_FACTOR }
+        // `a b` is not `ab`. No token has a NUL.
+        hash = hash * HASH_FACTOR
+    }
+    hash ^ (hash >> 15)
+}
+
+/// Whether two ranges of tokens are the same, whatever is between them.
+pub fn are_same_tokens(source: [u8], tree: clok.syntax.Tree, first: TokenRange, second: TokenRange) -> bool {
+    if first.end - first.start != second.end - second.start { return false }
+    for index in 0..first.end - first.start {
+        let left = clok.syntax.text_of(source, tree.token(first.start + index).span)
+        let right = clok.syntax.text_of(source, tree.token(second.start + index).span)
+        if !std.bytes.eq(left, right) { return false }
+    }
+    true
+}
+
+@derive(Copy)
+pub struct TokenRange {
+    pub start: u32
+    pub end: u32
+}
+
+pub fn range_of(node: clok.syntax.Node) -> TokenRange { TokenRange { start: node.token_start, end: node.token_end } }
+
+pub fn TokenRange.span(range: TokenRange, tree: clok.syntax.Tree) -> clok.syntax.Span {
+    assert range.start < range.end
+    clok.syntax.Span { start: tree.token(range.start).span.start, end: tree.token(range.end - 1).span.end }
+}

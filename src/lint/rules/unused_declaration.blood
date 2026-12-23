@@ -1,0 +1,16 @@
+/// `#defined` for a predicate that nothing uses. It is left over or misspelled.
+namespace clok.lint
+
+pub fn unused_declaration() -> Rule {
+    Rule {
+        name: "unusedDeclaration"
+        level: .Warn
+        for_each: .DeclaredPredicate {
+            when: .InEveryProgram({ predicate => !predicate.is_used_or_shown() })
+            say: { predicate => Problem {
+                message: "Nothing in the program uses `${predicate.signature()}`, so there is no need to declare it."
+                hint: "Remove it, or check the name and the number of arguments."
+            } }
+        }
+    }
+}

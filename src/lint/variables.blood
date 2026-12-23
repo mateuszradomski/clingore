@@ -41,6 +41,7 @@ pub struct Slot {
     pub scope: u32
     /// Its first occurrence.
     pub token: u32
+    pub last_token: u32
     pub is_anonymous: bool
     /// Occurs after the `:` of its element.
     pub is_in_condition: bool = false
@@ -198,7 +199,10 @@ priv fn Variables.assign_slots(mut v: Variables) {
             let occurrence = v.occurrences[index]
             if occurrence.scope == SCOPE_IGNORED { continue }
             if (occurrence.scope != SCOPE_STATEMENT) != is_local_turn { continue }
-            v.occurrences[index].slot = v.slot_of(occurrence)
+            let slot = v.slot_of(occurrence)
+            v.occurrences[index].slot = slot
+            let last_token = v.slots[slot.to_u64()].last_token
+            v.slots[slot.to_u64()].last_token = std.num.max(last_token, occurrence.token)
         }
     }
 }
@@ -206,7 +210,7 @@ priv fn Variables.assign_slots(mut v: Variables) {
 priv fn Variables.slot_of(mut v: Variables, occurrence: Occurrence) -> u32 {
     let next = v.slots.len().to_u32()
     let is_anonymous = occurrence.name == clok.syntax.NONE
-    let slot = Slot { scope: occurrence.scope, token: occurrence.token, is_anonymous }
+    let slot = Slot { scope: occurrence.scope, token: occurrence.token, last_token: occurrence.token, is_anonymous }
     if is_anonymous {
         v.slots.push(slot)
         return next
@@ -255,7 +259,7 @@ priv fn Variables.wrap(mut v: Variables, source: [u8], tree: clok.syntax.Tree) {
     assert next == 0
 }
 
-priv fn is_never_number(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+pub fn is_never_number(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
     match node.kind {
         .FunctionTerm => !(tree.token(node.token_start).kind is .At)
         .TupleTerm => {
@@ -370,7 +374,7 @@ priv fn Variables.wrapping_in_product(
     Wrapping { is_plain: false, sign, is_operand: true, ..outer }
 }
 
-priv fn is_zero(source: [u8], tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
+pub fn is_zero(source: [u8], tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
     let is_leaf = term.token_end - term.token_start == 1
     is_leaf && std.bytes.eq(clok.syntax.text_of(source, tree.token(term.token_start).span), "0")
 }

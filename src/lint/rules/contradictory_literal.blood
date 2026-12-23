@@ -1,0 +1,16 @@
+/// `p, not p`: the two never hold together, so neither does what they are part of.
+namespace clok.lint
+
+pub fn contradictory_literal() -> Rule {
+    Rule {
+        name: "contradictoryLiteral"
+        level: .Error
+        for_each: .Literal {
+            when: { literal => literal.contradicts_earlier() }
+            say: { _ => Problem {
+                message: "This is the opposite of an earlier literal, so the two never hold together."
+                hint: "Remove one of them, or check their variables."
+            } }
+        }
+    }
+}

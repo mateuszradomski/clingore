@@ -18,6 +18,8 @@ pub struct Linter {
     priv needs: Needs
     /// The indices of the rules about variables that are on.
     priv variable_rules: Vec<u32>
+    /// The same for the rules about how a statement is built.
+    priv structure_rules: Vec<u32>
     /// For each rule, the index of the one it gives way to, or `NONE`.
     priv gives_way_to: Vec<u32>
     // These are about the current statement, and only here to keep their memory.
@@ -25,6 +27,7 @@ pub struct Linter {
     /// Which rule found something where, sorted.
     priv findings: Vec<u64>
     priv predicates: Predicates
+    priv structure: Structure
 }
 
 /// What the rules that are on look at. Nothing else is worked out.
@@ -71,6 +74,8 @@ priv fn lint_with(source: [u8], rules: [Rule], programs: [Program], own: [u32]) 
 priv fn Linter.new(rules: [Rule]) -> Linter {
     let needs = Needs {}
     let variable_rules: Vec<u32> = []
+    let structure_rules: Vec<u32> = []
+    let structure = Structure.new()
     let gives_way_to: Vec<u32> = []
     for index in 0..rules.len() {
         gives_way_to.push(clok.syntax.NONE)
@@ -78,8 +83,8 @@ priv fn Linter.new(rules: [Rule]) -> Linter {
             // It has to exist, and to have run by then.
             let other = index_of_rule(rules, name) ?? rules.len()
             assert other < index
-            assert !rules[index].is_about_programs()
-            assert !rules[other].is_about_programs()
+            assert rules[index].is_about_variables()
+            assert rules[other].is_about_variables()
             gives_way_to[index] = other.to_u32()
         }
         if !rules[index].is_on() { continue }
@@ -92,13 +97,20 @@ priv fn Linter.new(rules: [Rule]) -> Linter {
                 needs.values = true
                 variable_rules.push(index.to_u32())
             }
-            .UsedPredicate { .. } | .DerivedPredicate { .. } => needs.predicates = true
+            .UsedPredicate { .. } | .DerivedPredicate { .. } | .DeclaredPredicate { .. } => needs.predicates = true
+            _ => {
+                structure.needs.add(rules[index].for_each)
+                structure_rules.push(index.to_u32())
+            }
         }
     }
+    // Literals and weights are asked about their variables.
+    needs.values = needs.values || structure.needs.literals || structure.needs.weights
     Linter {
         suppressions: Suppressions.new(rules.len()), diagnostics: [], needs
-        variable_rules: move variable_rules, gives_way_to: move gives_way_to
+        variable_rules: move variable_rules, structure_rules: move structure_rules, gives_way_to: move gives_way_to
         values: Values.new(), findings: [], predicates: Predicates.new()
+        structure: move structure
     }
 }
 
@@ -130,6 +142,9 @@ priv fn Linter.statement(
         if has_any { l.judge_variables(job, mut tree) }
     }
     if l.needs.predicates && job.own.len() > 0 { l.judge_predicates(job, mut tree) }
+    if l.structure_rules.len() > 0 {
+        l.judge_structure(job, mut tree, TokenRange { start: start.to_u32(), end: end.to_u32() })
+    }
     l.findings.clear()
 }
 
@@ -165,7 +180,7 @@ priv fn Linter.judge_rule(mut l: Linter, job: Job, tree: clok.syntax.Tree, rule:
                 l.report(job.rules[rule], variable.span(), say(variable))
             }
         }
-        .UsedPredicate { .. } | .DerivedPredicate { .. } => assert false
+        _ => assert false
     }
 }
 

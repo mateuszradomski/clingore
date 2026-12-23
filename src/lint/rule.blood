@@ -29,6 +29,18 @@ pub enum Subject {
     UsedPredicate { when: ProgramCondition, say: fn(Predicate) -> Problem }
     /// A predicate that a fact or a plain rule derives, not a choice, `a | b` or `#external`.
     DerivedPredicate { when: ProgramCondition, say: fn(Predicate) -> Problem }
+    /// A predicate in `#defined`.
+    DeclaredPredicate { when: ProgramCondition, say: fn(Predicate) -> Problem }
+    /// Anything between the commas of a body or a condition.
+    Literal { when: fn(Literal) -> bool, say: fn(Literal) -> Problem }
+    /// A constant, function, tuple or interval in a statement that calculates.
+    Term { when: fn(Term) -> bool, say: fn(Term) -> Problem }
+    /// An aggregate in a body.
+    Aggregate { when: fn(Aggregate) -> bool, say: fn(Aggregate) -> Problem }
+    /// A tuple whose weight clingo adds to others.
+    Weight { when: fn(Weight) -> bool, say: fn(Weight) -> Problem }
+    /// Any statement but facts, `#include`, `#script` and the like.
+    Statement { when: fn(Statement) -> bool, say: fn(Statement) -> Problem }
 }
 
 /// A file can be in several programs, and a predicate is asked about in each. What there is to say is
@@ -51,8 +63,10 @@ pub fn Rule.category(rule: Rule) -> str { "lint/${rule.name}" }
 pub fn Rule.is_on(rule: Rule) -> bool { !(rule.level is .Off) }
 
 pub fn Rule.is_about_programs(rule: Rule) -> bool {
-    rule.for_each is .UsedPredicate { .. } | .DerivedPredicate { .. }
+    rule.for_each is .UsedPredicate { .. } | .DerivedPredicate { .. } | .DeclaredPredicate { .. }
 }
+
+pub fn Rule.is_about_variables(rule: Rule) -> bool { rule.for_each is .VariableName { .. } | .Variable { .. } }
 
 pub fn index_of_rule(rules: [Rule], name: [u8]) -> Option<u64> {
     for index in 0..rules.len() {

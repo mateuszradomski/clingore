@@ -59,6 +59,7 @@ pub fn Program.find(p: Program, text: str, role: Role) -> Option<u32> {
     let is_known = match role {
         .Used => roles.is_used
         .Derived => roles.is_derived
+        .Declared => roles.is_declared
         _ => false
     }
     if is_known { .Some(index) } else { .None }
