@@ -216,6 +216,38 @@ test "a program is judged as a whole, but only the given files are reported" {
     }
 }
 
+test "an entry that several programs share is looked up once" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        write_program([("/p/a.lp", "a."), ("/p/sub/b.lp", "b."), ("/p/sub/deep/c.lp", "c.")])?
+        let expanded: Map<str, Vec<str>> = Map.new()
+        assert expand_program(["sub/**/*.lp", "a.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/a.lp", "/p/sub/b.lp", "/p/sub/deep/c.lp"]
+        // Looking again would not find it.
+        std.sys.Fs.remove("/p/sub/b.lp")?
+        assert expand_program(["sub/**/*.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/sub/b.lp", "/p/sub/deep/c.lp"]
+        assert expand_program(["sub/*/*.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/sub/deep/c.lp"]
+        assert expanded.len() == 3
+    }
+}
+
+test "programs that share files are still judged one by one" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
+        write_program([
+            ("/p/clok.json", "{\"linter\":{\"programs\":[[\"sub/**/*.lp\",\"a.lp\"],[\"sub/**/*.lp\",\"b.lp\"],[\"sub/**/*.lp\",\"c.lp\"]]}}")
+            ("/p/sub/shared.lp", "shared(1).\nx :- own(1).\n#show x/0.\n")
+            ("/p/a.lp", "own(1) :- shared(1).\n"), ("/p/b.lp", "own(1).\n"), ("/p/c.lp", "y :- shared(2), z.\n#show y/0.\n")
+        ])?
+        let shared = run_captured(["lint", "--config-path", "/p/clok.json", "/p/sub/shared.lp"])?
+        // Only the third program lacks `own/1`, and only the second does not use `shared/1`.
+        assert shared.out.contains("/p/sub/shared.lp:2:6 lint/undefinedPredicate")
+        assert shared.out.ends_with("Checked 1 file: 1 error, 0 warnings.\n")
+        // The same file under two names belongs to its program under both.
+        let own = run_captured(["lint", "--config-path", "/p/clok.json", "/p/c.lp", "/p/sub/../c.lp"])?
+        assert own.out.contains("/p/c.lp:1:17 lint/undefinedPredicate")
+        assert own.out.contains("/p/sub/../c.lp:1:17 lint/undefinedPredicate")
+        assert own.out.ends_with("Checked 2 files: 2 errors, 0 warnings.\n")
+    }
+}
+
 test "stdin stands in for its file" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         write_program([

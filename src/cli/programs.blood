@@ -35,8 +35,10 @@ pub fn load_programs(
     let members: Vec<Member> = []
     let member_indices: Map<str, u32> = Map.new()
     let members_of: Vec<Vec<u32>> = []
+    // Programs tend to share entries, and each one takes a walk through its directory.
+    let expanded: Map<str, Vec<str>> = Map.new()
     for list_index in 0..patterns.lists.len() {
-        let paths = expand_program(patterns.lists[list_index], base, patterns.config_path)?
+        let paths = expand_program(patterns.lists[list_index], base, patterns.config_path, mut expanded)?
         let is_active = false
         for path in paths { is_active = is_active || wanted.contains(path) }
         for index in 0..files.len() {
@@ -93,23 +95,37 @@ priv fn indices_of(
 }
 
 /// The resolved paths of one program, sorted. An entry that matches nothing is a mistake.
-priv fn expand_program(list: Vec<str>, base: str, config_path: str) -> Vec<str>
+priv fn expand_program(
+    list: Vec<str>, base: str, config_path: str, mut expanded: Map<str, Vec<str>>,
+) -> Vec<str>
     needs { std.sys.Fs } fails { OptionError, std.sys.IoError } {
     let paths: Vec<str> = []
     for entry in list {
-        let pattern = std.path.normalize(std.path.join(base, entry))
-        let start = if is_pattern(pattern) { pattern_base(pattern) } else { pattern.clone() }
-        let found = collect_files([start]) catch {
-            std.sys.IoError { .. } => fail OptionError.Usage("clok: $config_path: there is no `$entry`.")
+        if !expanded.contains(entry) { expanded.insert(entry.clone(), expand_entry(entry, base, config_path)?) }
+        let .Some(known) = expanded.get_view(entry) else {
+            assert false
+            continue
         }
-        let count = paths.len()
-        for path in found {
-            if !is_pattern(pattern) || matches_pattern(pattern, path) { paths.push(std.sys.Fs.resolve(path)?) }
-        }
-        if paths.len() == count { fail OptionError.Usage("clok: $config_path: no .lp file matches `$entry`.") }
+        for index in 0..known.len() { paths.push(known[index].clone()) }
     }
     paths.sort()
     without_repeats(paths)
+}
+
+/// The resolved paths of one entry.
+priv fn expand_entry(entry: str, base: str, config_path: str) -> Vec<str>
+    needs { std.sys.Fs } fails { OptionError, std.sys.IoError } {
+    let pattern = std.path.normalize(std.path.join(base, entry))
+    let start = if is_pattern(pattern) { pattern_base(pattern) } else { pattern.clone() }
+    let found = collect_files([start]) catch {
+        std.sys.IoError { .. } => fail OptionError.Usage("clok: $config_path: there is no `$entry`.")
+    }
+    let paths: Vec<str> = []
+    for path in found {
+        if !is_pattern(pattern) || matches_pattern(pattern, path) { paths.push(std.sys.Fs.resolve(path)?) }
+    }
+    if paths.len() == 0 { fail OptionError.Usage("clok: $config_path: no .lp file matches `$entry`.") }
+    paths
 }
 
 priv fn summarize_member(member: Member, stdin_path: str, stdin: Option<[u8]>) -> clok.lint.Summary needs { std.sys.Fs } {
