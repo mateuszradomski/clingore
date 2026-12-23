@@ -1,6 +1,22 @@
 /// Parser tests: tree shape as an indented outline, and the errors people actually make.
 namespace clok.syntax
 
+pub struct Parsed {
+    pub tree: Tree
+    pub diagnostics: Vec<clok.diagnostic.Diagnostic>
+}
+
+/// The whole file as one tree.
+pub fn parse(source: [u8]) -> Parsed {
+    let parser = Parser.open(source)
+    let root = parser.mark()
+    while parser.next_statement(source) {}
+    parser.next += 1
+    parser.finish(.Root, root)
+    parser.tree.link()
+    Parsed { tree: move parser.tree, diagnostics: move parser.diagnostics }
+}
+
 /// Every node as `Kind(children)`, in source order.
 priv fn outline(source: str) -> str {
     let parsed = parse(source)

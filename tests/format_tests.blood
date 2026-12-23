@@ -393,6 +393,27 @@ priv fn is_really_faithful(source: str, output: str) -> bool {
     }
 }
 
+/// The same by looking at both as a whole, which is slow and obviously right.
+priv fn has_same_tokens(source: str, output: str) -> bool {
+    let before = clok.syntax.parse(source).tree
+    let after = clok.syntax.parse(output).tree
+    if before.tokens.len() != after.tokens.len() || before.comments.len() != after.comments.len() { return false }
+    for index in 0..before.tokens.len() {
+        if before.tokens[index].kind != after.tokens[index].kind { return false }
+        let is_same = std.bytes.eq(
+            clok.syntax.text_of(source, before.tokens[index].span), clok.syntax.text_of(output, after.tokens[index].span),
+        )
+        if !is_same { return false }
+    }
+    for index in 0..before.comments.len() {
+        let is_same = std.bytes.eq(
+            clok.syntax.text_of(source, before.comments[index].span), clok.syntax.text_of(output, after.comments[index].span),
+        )
+        if !is_same { return false }
+    }
+    true
+}
+
 /// Bytes that join, split, hide or replace tokens.
 priv const DAMAGE: [str; 12] = ["", " ", "\n", ".", "-", "a", "X", "0", "%", "&", "\"", ","]
 
@@ -411,6 +432,46 @@ test "damage to the output never passes for faithful" (seed: u64) {
             assert !(compared(program, damaged, 0) is .Faithful)
             assert !(compared(program, damaged, clok.syntax.NONE) is .Faithful)
         }
+    }
+}
+
+test "parsing one statement at a time finds what parsing everything at once does" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    for _ in 0..200 {
+        let source: str = ""
+        for _ in 0..=random.below(6) {
+            source.push(STATEMENTS[random.below(STATEMENTS.len())])
+            source.push(GAPS[random.below(GAPS.len())])
+            source.push("\n")
+        }
+        let output = formatted(source, clok.pretty.Style { line_width: 10 + random.below(70).to_u32() })
+        assert is_really_faithful(source, output)
+        assert has_same_tokens(source, output)
+        for _ in 0..10 {
+            let at = random.below(output.len())
+            let resumed = at + random.below(3)
+            if resumed > output.len() { continue }
+            if !output.is_char_boundary(at) || !output.is_char_boundary(resumed) { continue }
+            let damaged = "${output[..at]}${DAMAGE[random.below(DAMAGE.len())]}${output[resumed..]}"
+            assert "$damaged ${is_really_faithful(source, damaged)}" == "$damaged ${has_same_tokens(source, damaged)}"
+        }
+    }
+}
+
+test "a placeholder is no reason to parse everything again" {
+    for (source, output) in [
+        ("p(&a\n).", "p(&a).\n"), ("p(&a.b|orNil ,X).", "p(&a.b|orNil, X).\n"), ("p(&$$a:raw|quote ;1).", "p(&$$a:raw|quote; 1).\n"),
+    ] {
+        assert formatted(source, clok.pretty.Style {}) == output
+        assert compared(source, output, 0) is .Faithful
+        assert compared(source, output, clok.syntax.NONE) is .Faithful
+    }
+    // Without the blank the key would go on, or take in what follows it.
+    for (source, output) in [
+        ("p(X) :- X = &a .", "p(X) :- X = &a.\nb.\n"), ("p(&a |orNil|).", "p(&a|orNil|).\n"), ("p(&a :raw).", "p(&a:raw).\n"),
+    ] {
+        assert !(compared(source, output, 0) is .Faithful)
+        assert !(compared(source, output, clok.syntax.NONE) is .Faithful)
     }
 }
 

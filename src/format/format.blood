@@ -230,27 +230,50 @@ priv fn Formatter.verbatim(mut f: Formatter, tree: clok.syntax.Tree, start: u64,
     f.deferred_start = f.next_comment
 }
 
-/// Reads the output back and compares it with the input, token by token and comment by comment.
+/// Reads the output back and compares it with the input, one statement at a time, so that neither tree
+/// outgrows the CPU's nearest cache.
 priv fn check_by_parsing(source: [u8], output: [u8]) fails { FormatError } {
-    let original = clok.syntax.parse(source)
-    let tree = original.tree
-    let reparsed = clok.syntax.parse(output)
-    let printed = reparsed.tree
-    let common = std.num.min(tree.tokens.len(), printed.tokens.len())
-    for index in 0..common {
-        let before = tree.tokens[index]
-        let after = printed.tokens[index]
+    let original = clok.syntax.Parser.open(source)
+    let printed = clok.syntax.Parser.open(output)
+    while true {
+        let has_original = original.next_statement(source)
+        let has_printed = printed.next_statement(output)
+        // The lookahead token is included, and with it the comments behind the last statement.
+        let comment_count = compare_parsed(source, original, output, printed)?
+        if has_original != has_printed { fail FormatError.Unfaithful(original.span().start) }
+        if !has_original {
+            let has_all = comment_count == original.tree.comments.len() && comment_count == printed.tree.comments.len()
+            if !has_all { fail FormatError.Unfaithful(original.span().start) }
+            return
+        }
+        original.tree.clear_nodes()
+        printed.tree.clear_nodes()
+        original.release(comment_count)
+        printed.release(comment_count)
+    }
+}
+
+/// Answers how many comments both have by now. A comment may have moved behind the end of its statement.
+priv fn compare_parsed(
+    source: [u8], original: clok.syntax.Parser, output: [u8], printed: clok.syntax.Parser,
+) -> u64 fails { FormatError } {
+    if original.next != printed.next { fail FormatError.Unfaithful(original.span().start) }
+    for index in 0..original.next + 1 {
+        let before = original.tree.tokens[index]
+        let after = printed.tree.tokens[index]
         let is_same = before.kind == after.kind
             && std.bytes.eq(clok.syntax.text_of(source, before.span), clok.syntax.text_of(output, after.span))
         if !is_same { fail FormatError.Unfaithful(before.span.start) }
     }
-    if tree.tokens.len() != printed.tokens.len() { fail FormatError.Unfaithful(0) }
-    if tree.comments.len() != printed.comments.len() { fail FormatError.Unfaithful(0) }
-    for index in 0..tree.comments.len() {
-        let before = tree.comments[index].span
-        let after = printed.comments[index].span
+    let original_end = original.tree.tokens[original.next].comment_end.to_u64()
+    let printed_end = printed.tree.tokens[printed.next].comment_end.to_u64()
+    let comment_count = std.num.min(original_end, printed_end)
+    for index in 0..comment_count {
+        let before = original.tree.comments[index].span
+        let after = printed.tree.comments[index].span
         if !std.bytes.eq(clok.syntax.text_of(source, before), clok.syntax.text_of(output, after)) {
             fail FormatError.Unfaithful(before.start)
         }
     }
+    comment_count
 }

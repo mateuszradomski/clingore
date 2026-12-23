@@ -283,7 +283,7 @@ What makes the difference:
 - Spaces between tokens come from a table. Statements that fit on a line, and rules whose literals
   each fit on one, are written without building a document. A test checks that a document agrees.
 - The comparison reads source and output 16 bytes at a time and steps over blanks. Only where that
-  cannot tell for sure is the output parsed again.
+  cannot tell for sure are both parsed again, one statement at a time.
 
 ## Develop
 

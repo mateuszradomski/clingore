@@ -31,24 +31,8 @@ pub struct Parser {
     pub line_count: u64 = 1
 }
 
-pub struct Parsed {
-    pub tree: Tree
-    pub diagnostics: Vec<clok.diagnostic.Diagnostic>
-}
-
-/// The whole file as one tree.
-pub fn parse(source: [u8]) -> Parsed {
-    let parser = Parser.open(source)
-    let root = parser.mark()
-    while parser.next_statement(source) {}
-    parser.next += 1
-    parser.finish(.Root, root)
-    parser.tree.link()
-    Parsed { tree: move parser.tree, diagnostics: move parser.diagnostics }
-}
-
-/// For callers that take one statement at a time. Clearing the nodes and releasing the tokens now
-/// and then keeps the tree small enough to stay in the CPU's nearest cache.
+/// For taking one statement at a time. Clearing the nodes and releasing the tokens now and then
+/// keeps the tree small enough to stay in the CPU's nearest cache.
 pub fn Parser.open(source: [u8]) -> Parser {
     assert source.len() < NONE.to_u64()
     let tree = Tree { tokens: [], comments: [], extents: [], nodes: [] }

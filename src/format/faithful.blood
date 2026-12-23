@@ -181,9 +181,14 @@ priv fn starts_comment(output: [u8], at: u64) -> bool {
 
 /// True when `token`, which ends at `at` in the output, provably does so when read back.
 priv fn ends_here(output: [u8], token: clok.syntax.Token, at: u64) -> bool {
-    // The keys of a template placeholder may contain dots.
-    if token.kind is .Placeholder { return false }
     if at >= output.len() { return true }
+    // The keys of a template placeholder may contain dots.
+    if token.kind is .Placeholder {
+        let start = at - (token.span.end - token.span.start).to_u64()
+        // A comment may have come in between.
+        if output[start] != '&' { return false }
+        return clok.syntax.placeholder_end(output, start) is .Some(end) && end == at
+    }
     if (JOINS[output[at - 1].to_u64()] & JOINS[output[at].to_u64()]) == 0 { return true }
     // How these are read depends on whether the parser is inside a theory atom.
     if token.kind is .TheoryOperator | .Dot | .Semicolon | .Colon | .If | .WeakIf | .Ampersand { return false }
