@@ -2,8 +2,6 @@
 
 # clok
 
-Created in [T3 Code](https://t3.codes).
-
 A formatter for [clingo](https://potassco.org/clingo/) programs (`.lp`), written in
 [Blood](https://blood-lang.org/) with no dependencies. A linter will be built on the same parser.
 
