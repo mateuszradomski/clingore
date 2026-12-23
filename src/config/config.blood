@@ -1,0 +1,72 @@
+/// The settings of `clok.json`, which the command line and the WebAssembly build have in common.
+namespace clok.config
+
+priv const LINE_WIDTH_MAX: u64 = 320
+priv const INDENT_WIDTH_MAX: u64 = 16
+
+/// `text` is a sentence for whoever wrote the settings.
+pub enum ConfigError { Wrong { text: str } }
+
+/// `null` means the default, as everywhere in the settings.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+pub struct FormatterConfig {
+    @std.Json(rename: "lineWidth")
+    pub line_width: Option<u64> = .None
+    @std.Json(rename: "indentWidth")
+    pub indent_width: Option<u64> = .None
+    @std.Json(rename: "indentStyle")
+    pub indent_style: Option<str> = .None
+}
+
+/// `flags` win over `config`, which wins over the defaults.
+pub fn resolve_style(flags: FormatterConfig, config: FormatterConfig) -> clok.pretty.Style fails { ConfigError } {
+    let line_width = flags.line_width ?? config.line_width ?? 80
+    let indent_width = flags.indent_width ?? config.indent_width ?? 2
+    let indent_style = flags.indent_style.clone() ?? config.indent_style.clone() ?? "space"
+    if line_width == 0 || line_width > LINE_WIDTH_MAX {
+        fail ConfigError.Wrong("the line width must be between 1 and $LINE_WIDTH_MAX, not $line_width.")
+    }
+    if indent_width == 0 || indent_width > INDENT_WIDTH_MAX {
+        fail ConfigError.Wrong("the indent width must be between 1 and $INDENT_WIDTH_MAX, not $indent_width.")
+    }
+    let style: clok.pretty.IndentStyle = if indent_style == "space" {
+        .Space
+    } else if indent_style == "tab" {
+        .Tab
+    } else {
+        fail ConfigError.Wrong("the indent style must be `space` or `tab`, not `$indent_style`.")
+    }
+    clok.pretty.Style { line_width: line_width.to_u32(), indent_width: indent_width.to_u32(), indent_style: style }
+}
+
+/// The names have to be known: `check_rule_names` sees to that.
+pub fn resolve_levels(by_name: Map<str, Option<str>>) -> clok.lint.Levels fails { ConfigError } {
+    let levels = clok.lint.Levels.default()
+    for name in by_name.keys_view() {
+        let .Some(.Some(value)) = by_name.lookup(name) else { continue }
+        let level: clok.lint.Level = if value == "off" {
+            .Off
+        } else if value == "warn" {
+            .Warn
+        } else if value == "error" {
+            .Error
+        } else {
+            fail ConfigError.Wrong("`lint/$name` must be `off`, `warn` or `error`, not `$value`.")
+        }
+        assert levels.set(name, level)
+    }
+    levels
+}
+
+/// Takes the object that has the `rules`. Looks at the text, because the decoded map keeps only the
+/// last of two equal names.
+pub fn check_rule_names(linter: std.json.Cursor) fails { std.json.Bad, ConfigError } {
+    let .Some(rules) = linter.opt_field("rules")? else { return }
+    let known = clok.lint.rules()
+    let names: Set<str> = Set.new()
+    while rules.next_field()? is .Some(rule) {
+        let name = rule.key_str()?
+        if clok.lint.index_of_rule(known, name) is .None { fail ConfigError.Wrong("there is no lint rule `$name`.") }
+        if !names.insert(name.clone()) { fail ConfigError.Wrong("the rule `$name` is listed more than once.") }
+    }
+}

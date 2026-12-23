@@ -3,8 +3,6 @@ namespace clok.cli
 
 pub const VERSION: str = "clok 0.1.0"
 priv const CONFIG_NAME: str = "clok.json"
-priv const LINE_WIDTH_MAX: u64 = 320
-priv const INDENT_WIDTH_MAX: u64 = 16
 
 @derive(cli.Command)
 priv enum Command {
@@ -44,18 +42,8 @@ priv enum Command {
 priv struct ConfigFile {
     @std.Json(rename: "$$schema")
     schema: Option<str> = .None
-    formatter: Option<ConfigFormatter> = .None
+    formatter: Option<clok.config.FormatterConfig> = .None
     linter: Option<ConfigLinter> = .None
-}
-
-@derive(std.Json) @std.Json(deny_unknown_fields)
-priv struct ConfigFormatter {
-    @std.Json(rename: "lineWidth")
-    line_width: Option<u64> = .None
-    @std.Json(rename: "indentWidth")
-    indent_width: Option<u64> = .None
-    @std.Json(rename: "indentStyle")
-    indent_style: Option<str> = .None
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -122,9 +110,11 @@ pub fn parse_options(arguments: Vec<str>) -> Request
     match move command {
         .Format { write, stdin_file_path, line_width, indent_width, indent_style, config_path, color, paths } => {
             let config = load_config(config_path_of(config_path))?
-            let flags = ConfigFormatter { line_width, indent_width, indent_style }
-            let formatter = move config.formatter ?? ConfigFormatter {}
-            let style = resolve_style(flags, formatter)?
+            let flags = clok.config.FormatterConfig { line_width, indent_width, indent_style }
+            let formatter = move config.formatter ?? clok.config.FormatterConfig {}
+            let style = clok.config.resolve_style(flags, formatter) catch {
+                clok.config.ConfigError.Wrong(text) => fail OptionError.Usage("clok: $text")
+            }
             if write && reads_stdin(stdin_file_path, paths) {
                 fail OptionError.Usage("clok: --write needs files; stdin is formatted to stdout.")
             }
@@ -136,7 +126,9 @@ pub fn parse_options(arguments: Vec<str>) -> Request
             let config = load_config(path)?
             let linter = move config.linter ?? ConfigLinter {}
             let programs = ProgramPatterns { lists: linter.programs.clone() ?? [], config_path: path.clone() }
-            let levels = resolve_levels(linter.rules.clone() ?? Map.new())?
+            let levels = clok.config.resolve_levels(linter.rules.clone() ?? Map.new()) catch {
+                clok.config.ConfigError.Wrong(text) => fail OptionError.Usage("clok: $text")
+            }
             let input = resolve_input(stdin_file_path, move paths)?
             Request.Lint(LintOptions { input, levels, programs, color: parse_color(color)? })
         }
@@ -158,45 +150,6 @@ priv fn resolve_input(stdin_name: Option<str>, move paths: Vec<str>) -> Input fa
     .Stdin(stdin_name.clone() ?? "<stdin>")
 }
 
-priv fn resolve_levels(by_name: Map<str, Option<str>>) -> clok.lint.Levels fails { OptionError } {
-    let levels = clok.lint.Levels.default()
-    for name in by_name.keys_view() {
-        let .Some(.Some(value)) = by_name.lookup(name) else { continue }
-        let level: clok.lint.Level = if value == "off" {
-            .Off
-        } else if value == "warn" {
-            .Warn
-        } else if value == "error" {
-            .Error
-        } else {
-            fail OptionError.Usage("clok: `lint/$name` must be `off`, `warn` or `error`, not `$value`.")
-        }
-        assert levels.set(name, level)
-    }
-    levels
-}
-
-/// Flags win over the file, the file wins over the defaults.
-priv fn resolve_style(flags: ConfigFormatter, config: ConfigFormatter) -> clok.pretty.Style fails { OptionError } {
-    let line_width = flags.line_width ?? config.line_width ?? 80
-    let indent_width = flags.indent_width ?? config.indent_width ?? 2
-    let indent_style = flags.indent_style.clone() ?? config.indent_style.clone() ?? "space"
-    if line_width == 0 || line_width > LINE_WIDTH_MAX {
-        fail OptionError.Usage("clok: the line width must be between 1 and $LINE_WIDTH_MAX, not $line_width.")
-    }
-    if indent_width == 0 || indent_width > INDENT_WIDTH_MAX {
-        fail OptionError.Usage("clok: the indent width must be between 1 and $INDENT_WIDTH_MAX, not $indent_width.")
-    }
-    let style: clok.pretty.IndentStyle = if indent_style == "space" {
-        .Space
-    } else if indent_style == "tab" {
-        .Tab
-    } else {
-        fail OptionError.Usage("clok: the indent style must be `space` or `tab`, not `$indent_style`.")
-    }
-    clok.pretty.Style { line_width: line_width.to_u32(), indent_width: indent_width.to_u32(), indent_style: style }
-}
-
 priv fn parse_color(value: Option<str>) -> Option<bool> fails { OptionError } {
     let when = value.clone() ?? "auto"
     if when == "auto" { return .None }
@@ -215,7 +168,7 @@ priv fn load_config(path: str) -> ConfigFile needs { std.sys.Fs } fails { Option
     try {
         let text = std.sys.Fs.read_text(path)?
         let config = std.json.decode<ConfigFile>(text)?
-        check_rule_names(text, path)?
+        check_rule_names(text)?
         config
     } catch {
         std.sys.IoError { kind, .. } => fail OptionError.Usage("clok: cannot read $path: $kind")
@@ -224,23 +177,13 @@ priv fn load_config(path: str) -> ConfigFile needs { std.sys.Fs } fails { Option
             let place = if field is .Some(name) { "near `$name`" } else { "at byte $at" }
             fail OptionError.Usage("clok: $path is not a valid configuration: unknown key or wrong value $place.")
         }
-        _ => ?
+        clok.config.ConfigError.Wrong(problem) => fail OptionError.Usage("clok: $path: $problem")
     }
 }
 
-/// Looks at the text, because the decoded map keeps only the last of two equal names.
-priv fn check_rule_names(text: str, path: str) fails { std.json.Bad, OptionError } {
+priv fn check_rule_names(text: str) fails { std.json.Bad, clok.config.ConfigError } {
     let .Some(linter) = std.json.Cursor.new(text).opt_field("linter")? else { return }
-    let .Some(rules) = linter.opt_field("rules")? else { return }
-    let known = clok.lint.rules()
-    let names: Set<str> = Set.new()
-    while rules.next_field()? is .Some(rule) {
-        let name = rule.key_str()?
-        if clok.lint.index_of_rule(known, name) is .None {
-            fail OptionError.Usage("clok: $path: there is no lint rule `$name`.")
-        }
-        if !names.insert(name.clone()) { fail OptionError.Usage("clok: $path lists `$name` more than once.") }
-    }
+    clok.config.check_rule_names(linter)?
 }
 
 /// The nearest `clok.json`, from the working directory upwards.

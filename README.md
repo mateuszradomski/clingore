@@ -388,6 +388,7 @@ races, memory errors and leaks, and tries more random programs.
 | `src/pretty` | Wadler-style documents and the printer. Knows nothing about clingo |
 | `src/format` | Lays statements out in lines or as a document, places comments, checks the result |
 | `src/lint` | The rules, their suppressions, and the loop that runs them over a file |
+| `src/config` | The settings of `clok.json` |
 | `src/cli` | Options, configuration, files, diffs |
 
 `Parser.next_statement` adds one statement to the tree, which keeps every token and comment with its
