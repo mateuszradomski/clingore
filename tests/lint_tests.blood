@@ -252,3 +252,35 @@ test "a sum of any length is looked at once, not once for each of its terms" {
     let found = lint("#minimize { W : q(W), not p($sum) }.", only([("mergedWeight", .Warn)]), [], [])
     assert found.len() == 0
 }
+
+test "a program knows every signature it was given, and where it came from first" (seed: u64) {
+    // Few names and arities, so that files share them, and enough for the tables to grow.
+    let random = std.rand.seeded(seed)
+    let program = Program.new()
+    let places: Map<str, str> = Map.new()
+    for file in 0..30 {
+        let source: str = ""
+        for line in 1..=20 {
+            let name = "${if random.below(4) == 0 { "-" } else { "" }}p${random.below(40)}"
+            let arity = 1 + random.below(3)
+            source.push("$name(1${std.text.join(Vec.filled(arity - 1, ", 1"), "")}).\n")
+            let text = "$name/$arity"
+            let column: u64 = if name.starts_with("-") { 2 } else { 1 }
+            if !places.contains(text) { places.insert(text, "f$file.lp:$line:$column") }
+        }
+        program.add("f$file.lp", summarize(source))
+    }
+    assert places.len() > 64
+    for text in places.keys_view() {
+        let .Some(index) = program.find(text, hash_of(text), .Derived) else {
+            assert "$text is missing" == ""
+            return
+        }
+        assert program.signature_at(index).text == text
+        assert "$text ${program.place_of(index)}" == "$text ${places.lookup(text) ?? ""}"
+        let opposite = if text.starts_with("-") { text[1..].clone() } else { "-$text" }
+        assert program.has_defined_opposite(index) == places.contains(opposite)
+        assert program.find("${text}0", hash_of("${text}0"), .Derived) is .None
+        assert program.find(text, hash_of(text), .Used) is .None
+    }
+}

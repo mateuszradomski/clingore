@@ -193,5 +193,5 @@ pub fn Predicate.closest_defined(p: Predicate) -> Option<Predicate> from { p } {
 /// Where it is first defined, as `path:line:column`. Only for one that `is_defined()`.
 pub fn Predicate.defined_at(p: Predicate) -> str {
     assert p.is_defined()
-    p.program.signature_at(p.index).place.clone()
+    p.program.place_of(p.index)
 }

@@ -8,53 +8,79 @@ pub struct ProgramSignature {
     pub arity: u32
     pub is_negative: bool
     pub roles: Roles
-    /// Where it is first derived, as `path:line:column`. Empty when it is not.
-    pub place: str
+    /// Where it is first derived. `NONE` when it is not.
+    priv file: u32
+    priv line: u64
+    priv column: u64
     /// Another one with the same name, or `NONE`.
     priv next: u32
 }
 
 pub struct Program {
+    /// The way they are shown.
+    priv files: Vec<str>
     priv signatures: Vec<ProgramSignature>
-    priv by_text: Map<str, u32>
-    priv latest_by_name: Map<str, u32>
+    priv by_text: HashTable
+    priv by_name: HashTable
+    /// For each name its latest signature.
+    priv latest: Vec<u32>
     pub has_output_filter: bool = false
     /// Why this program cannot be judged.
     pub obstacle: Option<str> = .None
 }
 
 pub fn Program.new() -> Program {
-    Program { signatures: [], by_text: Map.new(), latest_by_name: Map.new() }
+    Program { files: [], signatures: [], by_text: HashTable.new(), by_name: HashTable.new(), latest: [] }
 }
 
 /// `path` is only for messages. Files are to be added in a fixed order: the first place counts.
 pub fn Program.add(mut p: Program, path: str, summary: Summary) {
     if p.obstacle is .None && summary.obstacle is .Some(obstacle) { p.obstacle = .Some("$path $obstacle") }
     p.has_output_filter = p.has_output_filter || summary.has_output_filter
-    for signature in summary.signatures {
-        let place = if signature.roles.has_source() { "$path:${signature.line}:${signature.column}" } else { "" }
-        let text = signature_text(signature.name, signature.arity, signature.is_negative)
-        if p.by_text.lookup(text) is .Some(index) {
-            let known = index.to_u64()
-            if p.signatures[known].place.is_empty() { p.signatures[known].place = move place }
-            p.signatures[known].roles.merge(signature.roles)
-            continue
+    let file = p.files.len().to_u32()
+    p.files.push(path.clone())
+    for signature in summary.signatures { p.add_signature(signature, file) }
+}
+
+priv fn Program.add_signature(mut p: Program, signature: SummarySignature, file: u32) {
+    let place = if signature.roles.has_source() { file } else { clok.syntax.NONE }
+    let known = p.index_of(signature.text, signature.text_hash)
+    if known != clok.syntax.NONE {
+        let index = known.to_u64()
+        if p.signatures[index].file == clok.syntax.NONE {
+            p.signatures[index].file = place
+            p.signatures[index].line = signature.line
+            p.signatures[index].column = signature.column
         }
-        let index = p.signatures.len().to_u32()
-        p.signatures.push(ProgramSignature {
-            text: text.clone(), name: signature.name.clone(), arity: signature.arity, is_negative: signature.is_negative
-            roles: signature.roles
-            place: move place, next: p.latest_by_name.lookup(signature.name) ?? clok.syntax.NONE
-        })
-        p.by_text.insert(move text, index)
-        p.latest_by_name.insert(signature.name.clone(), index)
+        p.signatures[index].roles.merge(signature.roles)
+        return
     }
+    let signatures = p.signatures.view_of()
+    let latest = p.latest.view_of()
+    // Known to be new, so that nothing is the same.
+    let index = p.by_text.id_of(signature.text_hash, { _ => false })
+    assert index.to_u64() == p.signatures.len()
+    let name = p.by_name.id_of(signature.name_hash, { other =>
+        std.bytes.eq(signatures[latest[other.to_u64()].to_u64()].name, signature.name)
+    }).to_u64()
+    if name == p.latest.len() { p.latest.push(clok.syntax.NONE) }
+    p.signatures.push(ProgramSignature {
+        text: signature.text.clone(), name: signature.name.clone(), arity: signature.arity
+        is_negative: signature.is_negative, roles: signature.roles, file: place, line: signature.line
+        column: signature.column, next: p.latest[name]
+    })
+    p.latest[name] = index
+}
+
+priv fn Program.index_of(p: Program, text: str, hash: u32) -> u32 {
+    p.by_text.find(hash, { known => std.bytes.eq(p.signatures[known.to_u64()].text, text) })
 }
 
 /// `None` when the program does not know the predicate in this role: it was written after the program
 /// was read, so there is nothing to say.
-pub fn Program.find(p: Program, text: str, role: Role) -> Option<u32> {
-    let .Some(index) = p.by_text.lookup(text) else { return .None }
+pub fn Program.find(p: Program, text: str, hash: u32, role: Role) -> Option<u32> {
+    let index = p.index_of(text, hash)
+    if index == clok.syntax.NONE { return .None }
     let roles = p.signatures[index.to_u64()].roles
     let is_known = match role {
         .Used => roles.is_used
@@ -65,13 +91,20 @@ pub fn Program.find(p: Program, text: str, role: Role) -> Option<u32> {
     if is_known { .Some(index) } else { .None }
 }
 
+/// Where it is first derived, as `path:line:column`. It has to be.
+pub fn Program.place_of(p: Program, index: u32) -> str {
+    let signature = p.signature_at(index)
+    assert signature.file != clok.syntax.NONE
+    "${p.files[signature.file.to_u64()]}:${signature.line}:${signature.column}"
+}
+
 pub fn Program.signature_at(p: Program, index: u32) -> view ProgramSignature from { p } { p.signatures[index.to_u64()] }
 
 pub fn Program.has_defined_opposite(p: Program, index: u32) -> bool {
     let signature = p.signature_at(index)
-    let .Some(opposite) = p.by_text.lookup(signature_text(signature.name, signature.arity, !signature.is_negative)) else {
-        return false
-    }
+    let text = signature_text(signature.name, signature.arity, !signature.is_negative)
+    let opposite = p.index_of(text, hash_of(text))
+    if opposite == clok.syntax.NONE { return false }
     p.signatures[opposite.to_u64()].roles.has_source()
 }
 
@@ -80,7 +113,10 @@ pub fn Program.closest_defined(p: Program, index: u32) -> Option<u32> {
     let signature = p.signature_at(index)
     let closest: Option<u32> = .None
     let distance_min = std.u64.MAX
-    let other = p.latest_by_name.lookup(signature.name) ?? clok.syntax.NONE
+    let name = p.by_name.find(hash_of(signature.name), { known =>
+        std.bytes.eq(p.signatures[p.latest[known.to_u64()].to_u64()].name, signature.name)
+    })
+    let other = if name == clok.syntax.NONE { name } else { p.latest[name.to_u64()] }
     while other != clok.syntax.NONE {
         let candidate = p.signature_at(other)
         let arities = (candidate.arity.to_u64(), signature.arity.to_u64())

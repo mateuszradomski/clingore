@@ -248,6 +248,10 @@ test "programs that share files are still judged one by one" {
     }
 }
 
+priv fn knows(program: clok.lint.Program, signature: str) -> bool {
+    program.find(signature, clok.lint.hash_of(signature), .Derived) is .Some(_)
+}
+
 test "programs keep their order, whichever is put together first" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/p")?
@@ -267,8 +271,8 @@ test "programs keep their order, whichever is put together first" {
             let obstacle = loaded.programs[index].obstacle.clone() ?? ""
             assert obstacle.contains("none$index.lp") == (index % 3 == 0)
             assert obstacle.is_empty() == (index % 3 != 0)
-            assert loaded.programs[index].find("p${(60 - index) * 20 - 1}/1", .Derived) is .Some(_)
-            assert loaded.programs[index].find("p${(60 - index) * 20}/1", .Derived) is .None
+            assert knows(loaded.programs[index], "p${(60 - index) * 20 - 1}/1")
+            assert !knows(loaded.programs[index], "p${(60 - index) * 20}/1")
         }
     }
 }

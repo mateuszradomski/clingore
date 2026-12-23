@@ -59,8 +59,9 @@ priv fn Linter.judge_atom(mut l: Linter, job: Job, atom: Atom, id: u64, rule: u6
 /// The predicate as the first program that has the problem knows it.
 priv fn problem_among(job: Job, text: str, role: Role, when: ProgramCondition) -> Option<Predicate> from { job } {
     let first: Option<Predicate> = .None
+    let hash = hash_of(text)
     for own in job.own {
-        let predicate = predicate_in(job, own, text, role)
+        let predicate = predicate_in(job, own, text, hash, role)
         match when {
             .InAnyProgram(is_problem) => {
                 if predicate is .Some(found) && is_problem(found) { return predicate }
@@ -76,8 +77,8 @@ priv fn problem_among(job: Job, text: str, role: Role, when: ProgramCondition) -
 }
 
 /// `None` when there is nothing to say about that program.
-priv fn predicate_in(job: Job, program: u32, text: str, role: Role) -> Option<Predicate> from { job } {
+priv fn predicate_in(job: Job, program: u32, text: str, hash: u32, role: Role) -> Option<Predicate> from { job } {
     if job.programs[program.to_u64()].obstacle is .Some(_) { return .None }
-    let .Some(index) = job.programs[program.to_u64()].find(text, role) else { return .None }
+    let .Some(index) = job.programs[program.to_u64()].find(text, hash, role) else { return .None }
     .Some(Predicate { program: job.programs[program.to_u64()], index })
 }

@@ -28,8 +28,13 @@ pub fn Roles.merge(mut roles: Roles, other: Roles) {
 
 pub fn Roles.has_source(roles: Roles) -> bool { roles.is_derived || roles.is_derived_by_choice }
 
+/// With the hashes, so that they are not worked out again for each program that has the file.
 pub struct SummarySignature {
     pub name: str
+    pub name_hash: u32
+    /// `-name/arity`.
+    pub text: str
+    pub text_hash: u32
     pub arity: u32
     pub is_negative: bool
     pub roles: Roles
@@ -76,7 +81,11 @@ priv fn Summary.add_atom(
     let id = signatures.id_of(source, atom)
     if id == s.signatures.len() {
         let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, atom.name))
-        s.signatures.push(SummarySignature { name, arity: atom.arity, is_negative: atom.is_negative, roles: Roles {} })
+        let text = signature_text(name, atom.arity, atom.is_negative)
+        s.signatures.push(SummarySignature {
+            name_hash: hash_of(name), text_hash: hash_of(text), text, name, arity: atom.arity
+            is_negative: atom.is_negative, roles: Roles {}
+        })
     }
     let had_source = s.signatures[id].roles.has_source()
     s.signatures[id].roles.add(atom.role)

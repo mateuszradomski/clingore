@@ -50,6 +50,19 @@ pub fn HashTable.id_of(mut t: HashTable, hash: u32, is_same: u32 -> bool) -> u32
     id
 }
 
+/// Like `id_of`, but `NONE` for something new.
+@inline(always)
+pub fn HashTable.find(t: HashTable, hash: u32, is_same: u32 -> bool) -> u32 {
+    let mask = t.slots.len() - 1
+    let slot = hash.to_u64() & mask
+    while t.slots[slot] != clok.syntax.NONE {
+        let id = t.slots[slot]
+        if t.hashes[id.to_u64()] == hash && is_same(id) { return id }
+        slot = (slot + 1) & mask
+    }
+    clok.syntax.NONE
+}
+
 priv fn HashTable.grow(mut t: HashTable) {
     t.slots = empty_slots(t.slots.len() * 4)
     let mask = t.slots.len() - 1
