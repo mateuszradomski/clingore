@@ -174,6 +174,9 @@ the source included:
 | The same, already formatted | 116 MB/s |
 | Only rule-heavy encodings | 65 MB/s |
 
+`clok lint` does 133 MB/s on the first input and 46 MB/s on the last, with `unsafeVariable` and `unusedVariable` on.
+A directory of 713 programs, 5.4 MB, takes 21 ms on all 12 threads.
+
 Files are formatted in parallel, one thread per hardware thread; `BLOOD_THREADS=1` turns that
 off. Reports still come in the order of the paths. `--write` waits until each file is safely on the disk, which takes
 longer than formatting it.
