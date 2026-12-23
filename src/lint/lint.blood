@@ -25,8 +25,7 @@ pub struct Linter {
     priv gives_way_to: Vec<u32>
     // These are about the current statement, and only here to keep their memory.
     priv values: Values
-    /// Which rule found something where, sorted.
-    priv findings: Vec<u64>
+    priv findings: Findings
     priv predicates: Predicates
     priv structure: Structure
     priv operands: Operands
@@ -95,7 +94,7 @@ priv fn lint_once(job: Job, needs_summary: bool) -> Outcome {
     linter.suppressions.finish(job.rules, rules_that_judged(job, has_judged_alone), mut linter.diagnostics)
     let diagnostics = move linter.diagnostics
     diagnostics.append_move(move parser.diagnostics)
-    diagnostics.sort_by { a, b => a.span.start.cmp(b.span.start) }
+    diagnostics.sort_by_key { diagnostic => diagnostic.span.start }
     Outcome { diagnostics, alone }
 }
 
@@ -142,7 +141,7 @@ priv fn Linter.new(rules: [Rule]) -> Linter {
     Linter {
         suppressions: Suppressions.new(rules.len()), diagnostics: [], needs
         variable_rules: move variable_rules, structure_rules: move structure_rules, gives_way_to: move gives_way_to
-        values: Values.new(), findings: [], predicates: Predicates.new()
+        values: Values.new(), findings: Findings.new(), predicates: Predicates.new()
         structure: move structure, operands: Operands.new()
     }
 }
@@ -197,7 +196,6 @@ priv fn Linter.judge_variables(mut l: Linter, job: Job, mut tree: clok.syntax.Tr
     let is_understood = l.needs.values && l.values.find(job.source, tree)
     for index in 0..l.variable_rules.len() {
         l.judge_rule(job, tree, l.variable_rules[index].to_u64(), is_understood)
-        if l.findings.len() > 1 { l.findings.sort() }
     }
 }
 
@@ -230,13 +228,10 @@ priv fn Linter.judge_rule(mut l: Linter, job: Job, tree: clok.syntax.Tree, rule:
 /// Remembers a problem, also for rules that give way to this one. False when it is not to be reported,
 /// because it gives way itself or is suppressed.
 pub fn Linter.takes_note(mut l: Linter, rule: u64, span: clok.syntax.Span) -> bool {
-    l.findings.push(finding_key(rule, span))
-    if l.gives_way_to[rule] != clok.syntax.NONE {
-        let stronger = finding_key(l.gives_way_to[rule].to_u64(), span)
-        if (try l.findings.binary_search(stronger)).is_ok() {
-            l.suppressions.leave_undecided(rule)
-            return false
-        }
+    if l.gives_way_to.contains(rule.to_u32()) { l.findings.add(rule, span) }
+    if l.gives_way_to[rule] != clok.syntax.NONE && l.findings.has(l.gives_way_to[rule].to_u64(), span) {
+        l.suppressions.leave_undecided(rule)
+        return false
     }
     !l.suppressions.silences(rule)
 }
@@ -249,5 +244,3 @@ pub fn Linter.report(mut l: Linter, rule: Rule, span: clok.syntax.Span, problem:
         category: rule.category(), message: problem.message.clone(), span, hint: .Some(problem.hint.clone())
     })
 }
-
-priv fn finding_key(rule: u64, span: clok.syntax.Span) -> u64 { (rule << 32) | span.start.to_u64() }

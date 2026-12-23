@@ -1,0 +1,32 @@
+/// Which rule found something where, in one statement.
+namespace clok.lint
+
+pub struct Findings {
+    priv keys: Vec<u64>
+    priv table: HashTable
+}
+
+pub fn Findings.new() -> Findings { Findings { keys: [], table: HashTable.new() } }
+
+pub fn Findings.clear(mut f: Findings) {
+    if f.keys.len() == 0 { return }
+    f.keys.clear()
+    f.table.clear()
+}
+
+pub fn Findings.add(mut f: Findings, rule: u64, span: clok.syntax.Span) {
+    let key = key_of(rule, span)
+    let id = f.table.id_of(hash_of_key(key), { known => f.keys[known.to_u64()] == key })
+    if id.to_u64() == f.keys.len() { f.keys.push(key) }
+}
+
+pub fn Findings.has(f: Findings, rule: u64, span: clok.syntax.Span) -> bool {
+    let key = key_of(rule, span)
+    f.table.find(hash_of_key(key), { known => f.keys[known.to_u64()] == key }) != clok.syntax.NONE
+}
+
+priv fn key_of(rule: u64, span: clok.syntax.Span) -> u64 { (rule << 32) | span.start.to_u64() }
+
+/// The table looks at the low bits, which a product mixes least.
+@overflow(wrap)
+priv fn hash_of_key(key: u64) -> u32 { ((key * 0x9E37_79B9_7F4A_7C15) >> 32).to_u32() }
