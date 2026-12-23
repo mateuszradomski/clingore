@@ -1,0 +1,18 @@
+/// A predicate that rules derive but nothing uses or shows.
+namespace clok.lint
+
+pub fn unused_predicate() -> Rule {
+    Rule {
+        name: "unusedPredicate"
+        level: .Warn
+        for_each: .DerivedPredicate {
+            when: .InEveryProgram({ predicate =>
+                !predicate.is_used_or_shown() && !predicate.is_shown_by_default() && !predicate.affects_answer_sets()
+            })
+            say: { predicate => Problem {
+                message: "Nothing in the program uses or shows `${predicate.signature()}`."
+                hint: "Remove it, or list it with `#show ${predicate.signature()}.`"
+            } }
+        }
+    }
+}

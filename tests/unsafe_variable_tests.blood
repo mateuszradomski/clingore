@@ -2,12 +2,10 @@
 /// constants defined. Where clok stays silent instead, the test says so.
 namespace clok.lint
 
-priv const ONLY_UNSAFE: Levels = Levels { by_rule: [.Error, .Off, .Off, .Off] }
-
 /// The unsafe variables in the order they occur, or the first other problem.
 priv fn unsafe_in(source: str) -> str {
     let names: str = ""
-    for diagnostic in lint(source, ONLY_UNSAFE, [], []) {
+    for diagnostic in lint(source, only([("unsafeVariable", .Error)]), [], []) {
         if diagnostic.category != "lint/unsafeVariable" { return "$source: ${diagnostic.category}" }
         if names.len() > 0 { names.push(" ") }
         names.push(std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span)))
@@ -92,7 +90,7 @@ test "an unsafe variable is not also reported as unused" {
     assert findings_of("p(X) :- q.") == "1:3 lint/unsafeVariable X"
     assert findings_of("% clok-ignore lint/unusedVariable: why\np(X) :- q.") == "2:3 lint/unsafeVariable X"
     assert findings_of("% clok-ignore lint/unsafeVariable: why\np(X) :- q.") == ""
-    assert findings_at("p(X) :- q.", Levels { by_rule: [.Off, .Warn, .Off, .Off] }) == "1:3 lint/unusedVariable X"
+    assert findings_at("p(X) :- q.", only([("unusedVariable", .Warn)])) == "1:3 lint/unusedVariable X"
 }
 
 test "statements start afresh, also at the first token of a file" {

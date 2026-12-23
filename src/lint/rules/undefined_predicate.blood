@@ -1,0 +1,21 @@
+/// A predicate that is used but that nothing defines: `p(X)` never holds, and `not p(X)` always does. The
+/// name is misspelled, or an argument is missing.
+namespace clok.lint
+
+pub fn undefined_predicate() -> Rule {
+    Rule {
+        name: "undefinedPredicate"
+        level: .Error
+        for_each: .UsedPredicate {
+            when: .InAnyProgram({ predicate => !predicate.is_defined() && !predicate.is_declared() })
+            say: { predicate => Problem {
+                message: "Nothing in the program defines `${predicate.signature()}`."
+                hint: if predicate.closest_defined() is .Some(other) {
+                    "`${other.signature()}` is defined at ${other.defined_at()}."
+                } else {
+                    "If it comes from outside the program, declare it: `#defined ${predicate.signature()}.`"
+                }
+            } }
+        }
+    }
+}

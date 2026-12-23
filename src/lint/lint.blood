@@ -2,25 +2,37 @@
 /// does not grow with the file.
 namespace clok.lint
 
-/// What a rule says about a place. The linter adds the rule and its severity.
-pub struct Finding {
-    pub message: str
-    pub span: clok.syntax.Span
-    pub hint: str
+/// What there is to lint, and with what.
+@derive(Copy)
+priv struct Job {
+    source: [u8]
+    rules: [Rule]
+    programs: [Program]
+    /// The indices of the programs that the file belongs to.
+    own: [u32]
 }
 
 pub struct Linter {
-    pub levels: Levels
-    pub suppressions: Suppressions
-    pub diagnostics: Vec<clok.diagnostic.Diagnostic>
+    priv suppressions: Suppressions
+    priv diagnostics: Vec<clok.diagnostic.Diagnostic>
+    priv needs: Needs
+    /// The indices of the rules about variables that are on.
+    priv variable_rules: Vec<u32>
+    /// For each rule, the index of the one it gives way to, or `NONE`.
+    priv gives_way_to: Vec<u32>
     // These are about the current statement, and only here to keep their memory.
-    pub variables: Variables
-    pub bindings: Bindings
-    /// The variables that `unsafeVariable` had something to say about, by their first occurrences.
-    pub unsafe_tokens: Vec<u32>
-    pub names: Names
-    pub occurrences: Vec<Occurrences>
-    pub predicates: Predicates
+    priv values: Values
+    /// Which rule found something where, sorted.
+    priv findings: Vec<u64>
+    priv predicates: Predicates
+}
+
+/// What the rules that are on look at. Nothing else is worked out.
+@derive(Copy)
+priv struct Needs {
+    names: bool = false
+    values: bool = false
+    predicates: bool = false
 }
 
 /// Releasing tokens takes time, so it waits until there are this many.
@@ -29,73 +41,155 @@ pub const RELEASE_TOKENS_MIN: u64 = 512
 /// Everything there is to say about a file, in the order of its source. `own` are the indices of the
 /// `programs` it belongs to; there may be none.
 pub fn lint(source: [u8], levels: Levels, programs: [Program], own: [u32]) -> Vec<clok.diagnostic.Diagnostic> {
-    let linter = Linter {
-        levels, suppressions: Suppressions.new(), diagnostics: []
-        variables: Variables.new(), bindings: Bindings.new(), unsafe_tokens: []
-        names: Names.new(), occurrences: []
-        predicates: Predicates.new()
-    }
+    lint_with(source, rules_at(levels), programs, own)
+}
+
+priv fn lint_with(source: [u8], rules: [Rule], programs: [Program], own: [u32]) -> Vec<clok.diagnostic.Diagnostic> {
+    let job = Job { source, rules, programs, own }
+    let linter = Linter.new(rules)
     let parser = clok.syntax.Parser.open(source)
     let place: CommentPlace = .FileTop
     while true {
-        linter.suppressions.read(source, parser.lookahead_comments(), place, mut linter.diagnostics)
+        linter.suppressions.read(source, rules, parser.lookahead_comments(), place, mut linter.diagnostics)
         place = .BeforeStatement
         let start = parser.next
         let error_count = parser.diagnostics.len()
         if !parser.next_statement(source) { break }
         let is_valid = parser.diagnostics.len() == error_count
-        linter.statement(source, mut parser.tree, start, parser.next, is_valid)
-        if is_valid && own.len() > 0 { linter.predicates(source, mut parser.tree, programs, own) }
+        linter.statement(job, mut parser.tree, start, parser.next, is_valid)
         linter.suppressions.end_statement()
         parser.tree.clear_nodes()
         if parser.next >= RELEASE_TOKENS_MIN { parser.release(parser.previous().comment_end.to_u64()) }
     }
-    linter.suppressions.finish(levels_that_ran(levels, programs, own), mut linter.diagnostics)
+    linter.suppressions.finish(rules, has_judged_programs(programs, own), mut linter.diagnostics)
     let diagnostics = move linter.diagnostics
     diagnostics.append_move(move parser.diagnostics)
     diagnostics.sort_by { a, b => a.span.start.cmp(b.span.start) }
     diagnostics
 }
 
-/// Leaves out the rules that had to stay silent, so that their suppressions are not blamed for it.
-priv fn levels_that_ran(levels: Levels, programs: [Program], own: [u32]) -> Levels {
-    let is_judged = own.len() > 0
+priv fn Linter.new(rules: [Rule]) -> Linter {
+    let needs = Needs {}
+    let variable_rules: Vec<u32> = []
+    let gives_way_to: Vec<u32> = []
+    for index in 0..rules.len() {
+        gives_way_to.push(clok.syntax.NONE)
+        if rules[index].gives_way_to is .Some(name) {
+            // It has to exist, and to have run by then.
+            let other = index_of_rule(rules, name) ?? rules.len()
+            assert other < index
+            assert !rules[index].is_about_programs()
+            assert !rules[other].is_about_programs()
+            gives_way_to[index] = other.to_u32()
+        }
+        if !rules[index].is_on() { continue }
+        match rules[index].for_each {
+            .VariableName { .. } => {
+                needs.names = true
+                variable_rules.push(index.to_u32())
+            }
+            .Variable { .. } => {
+                needs.values = true
+                variable_rules.push(index.to_u32())
+            }
+            .UsedPredicate { .. } | .DerivedPredicate { .. } => needs.predicates = true
+        }
+    }
+    Linter {
+        suppressions: Suppressions.new(rules.len()), diagnostics: [], needs
+        variable_rules: move variable_rules, gives_way_to: move gives_way_to
+        values: Values.new(), findings: [], predicates: Predicates.new()
+    }
+}
+
+/// Otherwise the rules about programs had to stay silent, and suppressions are not to blame for it.
+priv fn has_judged_programs(programs: [Program], own: [u32]) -> bool {
     for index in own {
-        if programs[index.to_u64()].obstacle is .Some(_) { is_judged = false }
+        if programs[index.to_u64()].obstacle is .Some(_) { return false }
     }
-    let ran = levels
-    for rule in RULES {
-        if rule.is_about_programs() && !is_judged { ran.by_rule[rule.index()] = .Off }
-    }
-    ran
+    own.len() > 0
 }
 
 /// The tokens from `start` to `end`.
 priv fn Linter.statement(
-    mut l: Linter, source: [u8], mut tree: clok.syntax.Tree, start: u64, end: u64, is_valid: bool,
+    mut l: Linter, job: Job, mut tree: clok.syntax.Tree, start: u64, end: u64, is_valid: bool,
 ) {
     assert start < end
     let comments_start = tree.tokens[start].comment_end.to_u64()
     let comments_end = tree.tokens[end - 1].comment_end.to_u64()
     if comments_start < comments_end {
-        l.suppressions.read(
-            source, tree.comments.view_of()[comments_start..comments_end], .WithinStatement, mut l.diagnostics,
-        )
+        let comments = tree.comments.view_of()[comments_start..comments_end]
+        l.suppressions.read(job.source, job.rules, comments, .WithinStatement, mut l.diagnostics)
     }
     if !is_valid {
-        for rule in RULES { l.suppressions.leave_undecided(rule) }
+        for rule in 0..job.rules.len() { l.suppressions.leave_undecided(rule) }
         return
     }
-    if l.levels.is_on(.UnsafeVariable) { l.unsafe_variables(source, mut tree, start, end) }
-    if l.levels.is_on(.UnusedVariable) { l.unused_variables(source, mut tree, start, end) }
-    l.unsafe_tokens.clear()
+    if l.needs.names || l.needs.values {
+        let has_any = l.values.variables.read(job.source, tree, start, end, l.needs.values)
+        if has_any { l.judge_variables(job, mut tree) }
+    }
+    if l.needs.predicates && job.own.len() > 0 { l.judge_predicates(job, mut tree) }
+    l.findings.clear()
 }
 
-pub fn Linter.report(mut l: Linter, rule: Rule, move finding: Finding) {
-    assert l.levels.is_on(rule)
-    let severity: clok.diagnostic.Severity = if l.levels.of(rule) is .Error { .Error } else { .Warning }
+priv fn Linter.judge_variables(mut l: Linter, job: Job, mut tree: clok.syntax.Tree) {
+    // Only a name that occurs once can be asked about its place.
+    if l.needs.values || l.values.variables.has_lone_name() { tree.link() }
+    let is_understood = l.needs.values && l.values.find(job.source, tree)
+    for index in 0..l.variable_rules.len() {
+        l.judge_rule(job, tree, l.variable_rules[index].to_u64(), is_understood)
+        if l.findings.len() > 1 { l.findings.sort() }
+    }
+}
+
+/// Unpacks the rule only once, because Blood counts who holds a function.
+priv fn Linter.judge_rule(mut l: Linter, job: Job, tree: clok.syntax.Tree, rule: u64, is_understood: bool) {
+    match job.rules[rule].for_each {
+        .VariableName { when, say } => {
+            for index in 0..l.values.variables.names.len() {
+                let uses = l.values.variables.names[index]
+                if !when(VariableName { source: job.source, tree, uses }) { continue }
+                let span = tree.token(uses.first_token).span
+                if !l.takes_note(rule, span) { continue }
+                l.report(job.rules[rule], span, say(VariableName { source: job.source, tree, uses }))
+            }
+        }
+        .Variable { when, say } => {
+            if !is_understood || l.values.is_uncertain() { l.suppressions.leave_undecided(rule) }
+            if !is_understood { return }
+            for index in 0..l.values.variables.slots.len() {
+                let slot = l.values.variables.slots[index]
+                let variable = Variable { source: job.source, tree, slot, is_bound: l.values.has(index.to_u32()) }
+                if !when(variable) || !l.takes_note(rule, variable.span()) { continue }
+                l.report(job.rules[rule], variable.span(), say(variable))
+            }
+        }
+        .UsedPredicate { .. } | .DerivedPredicate { .. } => assert false
+    }
+}
+
+/// Remembers a problem, also for rules that give way to this one. False when it is not to be reported,
+/// because it gives way itself or is suppressed.
+pub fn Linter.takes_note(mut l: Linter, rule: u64, span: clok.syntax.Span) -> bool {
+    l.findings.push(finding_key(rule, span))
+    if l.gives_way_to[rule] != clok.syntax.NONE {
+        let stronger = finding_key(l.gives_way_to[rule].to_u64(), span)
+        if (try l.findings.binary_search(stronger)).is_ok() {
+            l.suppressions.leave_undecided(rule)
+            return false
+        }
+    }
+    !l.suppressions.silences(rule)
+}
+
+/// Copies the problem, because Blood takes what a function in a rule returns for a view of its subject.
+pub fn Linter.report(mut l: Linter, rule: Rule, span: clok.syntax.Span, problem: Problem) {
+    assert rule.is_on()
     l.diagnostics.push(clok.diagnostic.Diagnostic {
-        severity, category: rule.category(), message: move finding.message, span: finding.span
-        hint: .Some(move finding.hint)
+        severity: if rule.level is .Error { .Error } else { .Warning }
+        category: rule.category(), message: problem.message.clone(), span, hint: .Some(problem.hint.clone())
     })
 }
+
+priv fn finding_key(rule: u64, span: clok.syntax.Span) -> u64 { (rule << 32) | span.start.to_u64() }

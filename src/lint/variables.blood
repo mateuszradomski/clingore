@@ -26,7 +26,8 @@ pub struct Wrapping {
 @derive(Copy)
 pub struct Occurrence {
     pub token: u32
-    pub is_anonymous: bool
+    /// The index of its `NameUses`, or `NONE` for `_`.
+    pub name: u32
     pub scope: u32
     /// Its scope can also give values to the statement's variables.
     pub joins_statement: bool = false
@@ -47,10 +48,19 @@ pub struct Slot {
     pub is_in_sum: bool = false
 }
 
+/// How often a name occurs in the statement.
+@derive(Copy)
+pub struct NameUses {
+    pub count: u32
+    pub first_token: u32
+}
+
 pub struct Variables {
     /// In the order of the source.
     pub occurrences: Vec<Occurrence>
     pub slots: Vec<Slot>
+    /// In the order they come up.
+    pub names: Vec<NameUses>
     /// Something was not understood, or depends on what is not known. Nothing wrong is said because
     /// of it, but maybe too little.
     pub is_uncertain: bool = false
@@ -59,7 +69,7 @@ pub struct Variables {
     pub is_void: bool = false
     /// It has a comparison that may be false whatever the variables are, such as `n > 3` or `X < X`.
     pub is_maybe_impossible: bool = false
-    priv names: Names
+    priv ids: Names
     /// For each name, the slot it was last given.
     priv latest_slot: Vec<u32>
     /// For each node.
@@ -67,28 +77,48 @@ pub struct Variables {
 }
 
 pub fn Variables.new() -> Variables {
-    Variables { occurrences: [], slots: [], names: Names.new(), latest_slot: [], wrappings: [] }
+    Variables { occurrences: [], slots: [], names: [], ids: Names.new(), latest_slot: [], wrappings: [] }
 }
 
-/// False when the statement has no variables. Otherwise reads them all and links the tree.
-pub fn Variables.read(mut v: Variables, source: [u8], mut tree: clok.syntax.Tree, start: u64, end: u64) -> bool {
+/// The first pass, over tokens only. False when there is nothing to ask about. Without
+/// `has_occurrences` it is only good for `names`, and faster.
+pub fn Variables.read(
+    mut v: Variables, source: [u8], tree: clok.syntax.Tree, start: u64, end: u64, has_occurrences: bool,
+) -> bool {
     v.occurrences.clear()
+    v.names.clear()
+    if v.ids.len() > 0 { v.ids.clear() }
     for index in start..end {
         let kind = tree.tokens[index].kind
         if !(kind is .Variable | .Anonymous) { continue }
-        let is_anonymous = kind is .Anonymous
-        v.occurrences.push(Occurrence { token: index.to_u32(), is_anonymous, scope: SCOPE_STATEMENT })
+        let name = if kind is .Variable { v.name_of(source, tree, index) } else { clok.syntax.NONE }
+        if has_occurrences { v.occurrences.push(Occurrence { token: index.to_u32(), name, scope: SCOPE_STATEMENT }) }
     }
-    if v.occurrences.len() == 0 { return false }
+    v.names.len() + v.occurrences.len() > 0
+}
+
+priv fn Variables.name_of(mut v: Variables, source: [u8], tree: clok.syntax.Tree, token: u64) -> u32 {
+    let name = v.ids.id_of(source, tree.tokens[token].span)
+    if name == v.names.len() {
+        v.names.push(NameUses { count: 1, first_token: token.to_u32() })
+    } else {
+        v.names[name.to_u64()].count += 1
+    }
+    name
+}
+
+pub fn Variables.has_lone_name(v: Variables) -> bool { v.names.any { uses => uses.count == 1 } }
+
+/// The second pass, over a linked tree: scopes, and how each variable is wrapped.
+pub fn Variables.resolve(mut v: Variables, source: [u8], tree: clok.syntax.Tree) {
+    assert v.occurrences.len() > 0
     v.is_uncertain = false
     v.is_void = false
     v.is_maybe_impossible = false
-    tree.link()
     v.assign_scopes(tree)
-    v.assign_slots(source, tree)
+    v.assign_slots()
     v.mark_conditions(tree)
     v.wrap(source, tree)
-    true
 }
 
 /// The occurrences from this one on are not before `token`.
@@ -159,29 +189,29 @@ priv fn is_unguarded_condition(tree: clok.syntax.Tree, aggregate: u32) -> bool {
 
 /// A name that the statement uses outside of all elements means the same inside of them. Any other
 /// is a new variable in each element.
-priv fn Variables.assign_slots(mut v: Variables, source: [u8], tree: clok.syntax.Tree) {
+priv fn Variables.assign_slots(mut v: Variables) {
     v.slots.clear()
-    v.names.clear()
     v.latest_slot.clear()
+    for _ in 0..v.names.len() { v.latest_slot.push(clok.syntax.NONE) }
     for is_local_turn in [false, true] {
         for index in 0..v.occurrences.len() {
             let occurrence = v.occurrences[index]
             if occurrence.scope == SCOPE_IGNORED { continue }
             if (occurrence.scope != SCOPE_STATEMENT) != is_local_turn { continue }
-            v.occurrences[index].slot = v.slot_of(source, tree, occurrence)
+            v.occurrences[index].slot = v.slot_of(occurrence)
         }
     }
 }
 
-priv fn Variables.slot_of(mut v: Variables, source: [u8], tree: clok.syntax.Tree, occurrence: Occurrence) -> u32 {
+priv fn Variables.slot_of(mut v: Variables, occurrence: Occurrence) -> u32 {
     let next = v.slots.len().to_u32()
-    let slot = Slot { scope: occurrence.scope, token: occurrence.token, is_anonymous: occurrence.is_anonymous }
-    if occurrence.is_anonymous {
+    let is_anonymous = occurrence.name == clok.syntax.NONE
+    let slot = Slot { scope: occurrence.scope, token: occurrence.token, is_anonymous }
+    if is_anonymous {
         v.slots.push(slot)
         return next
     }
-    let name = v.names.id_of(source, tree.token(occurrence.token).span).to_u64()
-    if name == v.latest_slot.len() { v.latest_slot.push(clok.syntax.NONE) }
+    let name = occurrence.name.to_u64()
     let latest = v.latest_slot[name]
     if latest != clok.syntax.NONE {
         let scope = v.slots[latest.to_u64()].scope

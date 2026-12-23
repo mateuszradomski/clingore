@@ -1,0 +1,87 @@
+/// What a rule is made of: for each of something, when it is a problem, and what to say then. Levels,
+/// suppressions, programs and what clok cannot tell are up to the linter.
+namespace clok.lint
+
+pub struct Rule {
+    /// Ends up in people's sources and configuration, so it is not to change.
+    pub name: str
+    /// Unless the configuration says otherwise.
+    pub level: Level
+    /// Stays silent about what is reported at the same token as a finding of the rule of this name:
+    /// mending that often mends this. Only between rules about variables, and that one comes earlier in
+    /// `rules()`.
+    pub gives_way_to: Option<str> = .None
+    pub for_each: Subject
+}
+
+@derive(Copy, Eq)
+pub enum Level { Off, Warn, Error }
+
+/// `subjects.blood` has what can be asked about each of them.
+@derive(Copy)
+pub enum Subject {
+    /// The name of a variable in a statement, whatever elements it occurs in.
+    VariableName { when: fn(VariableName) -> bool, say: fn(VariableName) -> Problem }
+    /// A variable the way clingo counts them: elements of an aggregate have their own, and every `_` is
+    /// another one. Left out when clok does not understand the statement.
+    Variable { when: fn(Variable) -> bool, say: fn(Variable) -> Problem }
+    /// A predicate in a body, a condition or `#show`.
+    UsedPredicate { when: ProgramCondition, say: fn(Predicate) -> Problem }
+    /// A predicate that a fact or a plain rule derives, not a choice, `a | b` or `#external`.
+    DerivedPredicate { when: ProgramCondition, say: fn(Predicate) -> Problem }
+}
+
+/// A file can be in several programs, and a predicate is asked about in each. What there is to say is
+/// about the first where it is a problem.
+@derive(Copy)
+pub enum ProgramCondition {
+    InAnyProgram(fn(Predicate) -> bool)
+    InEveryProgram(fn(Predicate) -> bool)
+}
+
+/// It is shown at the subject. `hint` says how to mend it.
+pub struct Problem {
+    pub message: str
+    pub hint: str
+}
+
+/// What diagnostics and suppressions call the rule. The configuration leaves out the `lint/`.
+pub fn Rule.category(rule: Rule) -> str { "lint/${rule.name}" }
+
+pub fn Rule.is_on(rule: Rule) -> bool { !(rule.level is .Off) }
+
+pub fn Rule.is_about_programs(rule: Rule) -> bool {
+    rule.for_each is .UsedPredicate { .. } | .DerivedPredicate { .. }
+}
+
+pub fn index_of_rule(rules: [Rule], name: [u8]) -> Option<u64> {
+    for index in 0..rules.len() {
+        if std.bytes.eq(rules[index].name, name) { return .Some(index) }
+    }
+    .None
+}
+
+/// How seriously each rule is taken, in the order of `rules()`. Apart from the rules, because threads
+/// can share this but not functions.
+pub struct Levels { pub by_rule: Vec<Level> }
+
+pub fn Levels.default() -> Levels { Levels { by_rule: rules().map { rule => rule.level } } }
+
+/// False when there is no such rule.
+pub fn Levels.set(mut levels: Levels, name: str, level: Level) -> bool {
+    let .Some(index) = index_of_rule(rules(), name) else { return false }
+    levels.by_rule[index] = level
+    true
+}
+
+pub fn Levels.need_programs(levels: Levels) -> bool {
+    rules_at(levels).any { rule => rule.is_on() && rule.is_about_programs() }
+}
+
+/// The rules at these levels.
+pub fn rules_at(levels: Levels) -> Vec<Rule> {
+    let all = rules()
+    assert levels.by_rule.len() == all.len()
+    for index in 0..all.len() { all[index].level = levels.by_rule[index] }
+    all
+}

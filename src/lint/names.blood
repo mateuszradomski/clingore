@@ -26,8 +26,6 @@ priv fn empty_slots(count: u64) -> Vec<u32> {
 
 pub fn Names.len(n: Names) -> u64 { n.names.len() }
 
-pub fn Names.span_of(n: Names, id: u32) -> clok.syntax.Span { n.names[id.to_u64()].span }
-
 /// Forgets all names. Takes time for the names there were, not for the size of the table.
 pub fn Names.clear(mut n: Names) {
     // From the last on, so that every search still finds its way.

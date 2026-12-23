@@ -215,3 +215,29 @@ Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test
 `Parser.next_statement` adds one statement to the tree, which keeps every token and comment with its
 position; `clok.syntax.parse` reads a whole program. Formatter and linter take one statement at a time
 and forget it before the next.
+
+### Add a lint rule
+
+A rule is one expression in its own file under `src/lint/rules`. This is all of `unusedPredicate`:
+
+```
+pub fn unused_predicate() -> Rule {
+    Rule {
+        name: "unusedPredicate"
+        level: .Warn
+        for_each: .DerivedPredicate {
+            when: .InEveryProgram({ predicate =>
+                !predicate.is_used_or_shown() && !predicate.is_shown_by_default() && !predicate.affects_answer_sets()
+            })
+            say: { predicate => Problem {
+                message: "Nothing in the program uses or shows `${predicate.signature()}`."
+                hint: "Remove it, or list it with `#show ${predicate.signature()}.`"
+            } }
+        }
+    }
+}
+```
+
+1. Write the file. `src/lint/rule.blood` says what a rule can be about, `src/lint/subjects.blood` what it can ask.
+2. Add it to the list in `src/lint/rules.blood`. Its level in `clok.json`, `% clok-ignore` and the output follow from that.
+3. Add a test, and a section under [Lint rules](#lint-rules).

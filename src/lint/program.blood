@@ -4,6 +4,7 @@ namespace clok.lint
 
 pub struct ProgramSignature {
     pub text: str
+    priv name: str
     pub arity: u32
     pub is_negative: bool
     pub roles: Roles
@@ -17,7 +18,7 @@ pub struct Program {
     priv signatures: Vec<ProgramSignature>
     priv by_text: Map<str, u32>
     priv latest_by_name: Map<str, u32>
-    priv has_output_filter: bool = false
+    pub has_output_filter: bool = false
     /// Why this program cannot be judged.
     pub obstacle: Option<str> = .None
 }
@@ -41,7 +42,8 @@ pub fn Program.add(mut p: Program, path: str, summary: Summary) {
         }
         let index = p.signatures.len().to_u32()
         p.signatures.push(ProgramSignature {
-            text: text.clone(), arity: signature.arity, is_negative: signature.is_negative, roles: signature.roles
+            text: text.clone(), name: signature.name.clone(), arity: signature.arity, is_negative: signature.is_negative
+            roles: signature.roles
             place: move place, next: p.latest_by_name.lookup(signature.name) ?? clok.syntax.NONE
         })
         p.by_text.insert(move text, index)
@@ -49,50 +51,46 @@ pub fn Program.add(mut p: Program, path: str, summary: Summary) {
     }
 }
 
-priv fn Program.roles_of(p: Program, text: str) -> Option<Roles> {
+/// `None` when the program does not know the predicate in this role: it was written after the program
+/// was read, so there is nothing to say.
+pub fn Program.find(p: Program, text: str, role: Role) -> Option<u32> {
     let .Some(index) = p.by_text.lookup(text) else { return .None }
-    .Some(p.signatures[index.to_u64()].roles)
+    let roles = p.signatures[index.to_u64()].roles
+    let is_known = match role {
+        .Used => roles.is_used
+        .Derived => roles.is_derived
+        _ => false
+    }
+    if is_known { .Some(index) } else { .None }
 }
 
-/// Used, but nothing derives it. A predicate that is new to the program was written after it was
-/// read, so there is nothing to say.
-pub fn Program.is_undefined(p: Program, text: str) -> bool {
-    let .Some(roles) = p.roles_of(text) else { return false }
-    roles.is_used && !roles.has_source() && !roles.is_declared
-}
+pub fn Program.signature_at(p: Program, index: u32) -> view ProgramSignature from { p } { p.signatures[index.to_u64()] }
 
-/// Derived, but gone without a trace. `-p` and `p` exclude each other, so having both is a use.
-pub fn Program.is_unused(p: Program, text: str) -> bool {
-    if !p.has_output_filter { return false }
-    let .Some(roles) = p.roles_of(text) else { return false }
-    if !roles.is_derived || roles.is_derived_by_choice || roles.is_used { return false }
-    let opposite = if text.starts_with("-") { text[1..text.len()] } else { "-$text" }
-    let .Some(opposite_roles) = p.roles_of(opposite) else { return true }
-    !opposite_roles.has_source()
+pub fn Program.has_defined_opposite(p: Program, index: u32) -> bool {
+    let signature = p.signature_at(index)
+    let .Some(opposite) = p.by_text.lookup(signature_text(signature.name, signature.arity, !signature.is_negative)) else {
+        return false
+    }
+    p.signatures[opposite.to_u64()].roles.has_source()
 }
 
 /// The derived predicate of the same name that is closest to one that is not derived.
-pub fn Program.closest(p: Program, name: str, arity: u32, is_negative: bool) -> Option<u32> {
+pub fn Program.closest_defined(p: Program, index: u32) -> Option<u32> {
+    let signature = p.signature_at(index)
     let closest: Option<u32> = .None
     let distance_min = std.u64.MAX
-    let index = p.latest_by_name.lookup(name) ?? clok.syntax.NONE
-    while index != clok.syntax.NONE {
-        let candidate = p.signatures.view_of()[index.to_u64()]
-        let arities = (candidate.arity.to_u64(), arity.to_u64())
+    let other = p.latest_by_name.lookup(signature.name) ?? clok.syntax.NONE
+    while other != clok.syntax.NONE {
+        let candidate = p.signature_at(other)
+        let arities = (candidate.arity.to_u64(), signature.arity.to_u64())
         let distance = std.num.max(arities.0, arities.1) - std.num.min(arities.0, arities.1)
         // The same arity with the other sign comes first, then the other arities.
-        if candidate.is_negative != is_negative && candidate.arity != arity { distance += 1 }
-        if candidate.roles.has_source() && distance < distance_min {
-            closest = .Some(index)
+        if candidate.is_negative != signature.is_negative && candidate.arity != signature.arity { distance += 1 }
+        if other != index && candidate.roles.has_source() && distance < distance_min {
+            closest = .Some(other)
             distance_min = distance
         }
-        index = candidate.next
+        other = candidate.next
     }
     closest
-}
-
-pub fn Program.describe(p: Program, index: u32) -> str {
-    let signature = p.signatures.view_of()[index.to_u64()]
-    assert signature.roles.has_source()
-    "`${signature.text}` is defined at ${signature.place}."
 }

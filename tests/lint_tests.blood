@@ -15,7 +15,7 @@ priv fn findings_at(source: str, levels: Levels) -> str {
     output
 }
 
-priv fn findings_of(source: str) -> str { findings_at(source, LEVELS_DEFAULT) }
+priv fn findings_of(source: str) -> str { findings_at(source, Levels.default()) }
 
 test "a variable that occurs once is reported, unless its name says it is on purpose" {
     assert findings_of("a(X) :- b(X, Y).") == "1:14 lint/unusedVariable Y"
@@ -34,9 +34,9 @@ test "variables of other statements do not count, however many tokens are releas
 
 test "`_` is suggested only where it means the same" {
     let hint_of = "a(X) :- b(X, Y)."
-    assert (lint(hint_of, LEVELS_DEFAULT, [], [])[0].hint ?? "").contains("write `_`")
+    assert (lint(hint_of, Levels.default(), [], [])[0].hint ?? "").contains("write `_`")
     for source in ["a(X) :- b(X), not c(Y).", "a(X, Y) :- b(X).", "a(X) :- b(X), X < Y.", "a(X) :- b(X), &t { Y : c }."] {
-        let diagnostics = lint(source, LEVELS_DEFAULT, [], [])
+        let diagnostics = lint(source, Levels.default(), [], [])
         assert diagnostics.len() == 1
         assert !(diagnostics[0].hint ?? "").contains("write `_`")
     }
@@ -61,8 +61,7 @@ test "a suppression that does nothing is reported" {
 
 test "a suppression is not blamed when nobody looked" {
     assert findings_of("% clok-ignore lint/unusedVariable: why\na :- ,.") == "2:6 parse"
-    let is_off = Levels { by_rule: [.Off, .Off, .Off, .Off] }
-    assert findings_at("% clok-ignore lint/unusedVariable: why\na.", is_off) == ""
+    assert findings_at("% clok-ignore lint/unusedVariable: why\na.", only([])) == ""
 }
 
 test "a suppression has to name something that exists" {
@@ -76,12 +75,19 @@ test "errors and findings come in the order of the source" {
         == "1:14 lint/unusedVariable Y, 2:6 parse, 3:14 lint/unusedVariable Z"
 }
 
+/// These rules at these levels, and no others.
+pub fn only(chosen: [(str, Level)]) -> Levels {
+    let levels = Levels { by_rule: rules().map { _ => .Off } }
+    for (name, level) in chosen { assert levels.set(name, level) }
+    levels
+}
+
 /// `source` as the only file of its program.
 priv fn program_findings_of(source: str) -> str {
     let program = Program.new()
     program.add("f.lp", summarize(source))
     let output: str = ""
-    for diagnostic in lint(source, Levels { by_rule: [.Off, .Off, .Error, .Warn] }, [program], [0]) {
+    for diagnostic in lint(source, only([("undefinedPredicate", .Error), ("unusedPredicate", .Warn)]), [program], [0]) {
         let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))
         if output.len() > 0 { output.push(", ") }
         output.push("${diagnostic.span.start} ${diagnostic.category.replace("lint/", "")} $text")
@@ -139,7 +145,7 @@ test "the hint names the closest predicate that is defined" {
     let source = "p(1). p(1, 2, 3, 4). -p(1, 2, 3).\na :- p(1, 2, 3), q."
     let program = Program.new()
     program.add("f.lp", summarize(source))
-    let diagnostics = lint(source, LEVELS_DEFAULT, [program], [0])
+    let diagnostics = lint(source, Levels.default(), [program], [0])
     assert diagnostics.len() == 2
     assert (diagnostics[0].hint ?? "") == "`-p/3` is defined at f.lp:1:23."
     assert (diagnostics[1].hint ?? "").contains("`#defined q/0.`")
@@ -153,7 +159,7 @@ test "the hint does not come from a program that is not checked" {
     unchecked.obstacle = .Some("it is a test")
     let checked = Program.new()
     checked.add("f.lp", summarize(source))
-    let diagnostics = lint(source, LEVELS_DEFAULT, [move unchecked, move checked], [0, 1])
+    let diagnostics = lint(source, Levels.default(), [move unchecked, move checked], [0, 1])
     assert diagnostics.len() == 1
     assert (diagnostics[0].hint ?? "").contains("`#defined p/0.`")
 }
@@ -166,18 +172,16 @@ test "a file in several programs: undefined in one is reported, unused has to ho
     let without = Program.new()
     without.add("f.lp", summarize(source))
     let programs: Vec<Program> = [move with_uses, move without]
-    assert lint(source, LEVELS_DEFAULT, programs, [0]).len() == 0
-    assert lint(source, LEVELS_DEFAULT, programs, [1]).len() == 2
-    let both = lint(source, LEVELS_DEFAULT, programs, [0, 1])
+    assert lint(source, Levels.default(), programs, [0]).len() == 0
+    assert lint(source, Levels.default(), programs, [1]).len() == 2
+    let both = lint(source, Levels.default(), programs, [0, 1])
     assert both.len() == 1
     assert both[0].category == "lint/undefinedPredicate"
 }
 
 test "every rule can be found by its name" {
-    for index in 0..RULES.len() {
-        assert RULES[index].index() == index
-        assert Rule.from_category(RULES[index].category()) is .Some(found) && found == RULES[index]
-    }
+    let all = rules()
+    for index in 0..all.len() { assert index_of_rule(all, all[index].name) == .Some(index) }
 }
 
 test "equal names get equal numbers, also after the table grew or was cleared" (seed: u64) {
@@ -204,5 +208,36 @@ test "equal names get equal numbers, also after the table grew or was cleared" (
             }
         }
         assert names.len() == ids.len()
+    }
+}
+
+test "a rule can ask everything in `when`, whichever other rules are on" {
+    let rule = Rule {
+        name: "test", level: .Warn
+        for_each: .VariableName {
+            when: { name => name.could_be_anonymous() }
+            say: { name => Problem { message: name.text(), hint: "" } }
+        }
+    }
+    let diagnostics = lint_with("a(X) :- b(X, Y), not c(Z).", [move rule], [], [])
+    assert diagnostics.len() == 1
+    assert diagnostics[0].message == "Y"
+}
+
+test "a rule gives way to one that gave way itself" {
+    let rules = [unsafe_variable(), lone_names("second", "unsafeVariable"), lone_names("third", "second")]
+    let diagnostics = lint_with("a :- not c(Z), d(Y).", rules, [], [])
+    assert diagnostics.len() == 2
+    assert diagnostics[0].category == "lint/unsafeVariable"
+    assert diagnostics[1].category == "lint/second"
+}
+
+priv fn lone_names(name: str, gives_way_to: str) -> Rule {
+    Rule {
+        name: name.clone(), level: .Warn, gives_way_to: .Some(gives_way_to.clone())
+        for_each: .VariableName {
+            when: { variable => variable.occurs_once() }
+            say: { variable => Problem { message: variable.text(), hint: "" } }
+        }
     }
 }

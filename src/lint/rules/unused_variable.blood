@@ -1,0 +1,22 @@
+/// A variable that occurs once in its statement connects nothing. It is either misspelled or could
+/// be `_`.
+namespace clok.lint
+
+pub fn unused_variable() -> Rule {
+    Rule {
+        name: "unusedVariable"
+        level: .Warn
+        gives_way_to: .Some("unsafeVariable")
+        for_each: .VariableName {
+            when: { name => name.occurs_once() && !name.starts_with_underscore() }
+            say: { name => Problem {
+                message: "The variable `${name.text()}` occurs only once in this statement."
+                hint: if name.could_be_anonymous() {
+                    "If any value will do, write `_`, or `_${name.text()}` to keep the name. Otherwise check the spelling."
+                } else {
+                    "Check the spelling."
+                }
+            } }
+        }
+    }
+}

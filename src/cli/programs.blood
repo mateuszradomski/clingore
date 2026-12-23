@@ -21,7 +21,7 @@ pub fn load_programs(
     patterns: ProgramPatterns, levels: clok.lint.Levels, files: Vec<str>, stdin: Option<[u8]>,
 ) -> LoadedPrograms needs { std.sys.Fs, std.tasks.Tasks } fails { OptionError, std.sys.IoError } {
     let loaded = LoadedPrograms { programs: [], own: files.map { _ => [] } }
-    if !levels.is_on(.UndefinedPredicate) && !levels.is_on(.UnusedPredicate) { return loaded }
+    if !levels.need_programs() { return loaded }
     if patterns.lists.len() == 0 { return loaded }
 
     let directory = std.sys.Fs.resolve(".")?

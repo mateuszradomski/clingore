@@ -1,85 +1,82 @@
-/// `lint/undefinedPredicate` and `lint/unusedPredicate`, one file at a time against its programs.
+/// Asks rules about the predicates of a file: once for each, however often they come up.
 namespace clok.lint
 
-/// What is known about one predicate of the file. Found out when it first comes up.
-@derive(Copy)
-priv struct Verdict {
-    is_undefined: bool
-    is_unused: bool
-    /// Each predicate is reported once for a file.
-    was_undefined_reported: bool = false
-    was_unused_reported: bool = false
+@derive(Copy, Eq)
+priv enum Progress {
+    Unasked
+    /// There is a problem, but only suppressed places so far.
+    Silenced
+    Settled
 }
 
 pub struct Predicates {
     priv mentions: Mentions
     priv signatures: Signatures
-    priv verdicts: Vec<Verdict>
+    /// For each signature, one for each rule.
+    priv progress: Vec<Progress>
 }
 
 pub fn Predicates.new() -> Predicates {
-    Predicates { mentions: Mentions { atoms: [] }, signatures: Signatures.new(), verdicts: [] }
+    Predicates { mentions: Mentions { atoms: [] }, signatures: Signatures.new(), progress: [] }
 }
 
-/// `programs` are all there are, `own` the indices of those the file belongs to.
-pub fn Linter.predicates(
-    mut l: Linter, source: [u8], mut tree: clok.syntax.Tree, programs: [Program], own: [u32],
-) {
-    l.predicates.mentions.read(source, mut tree)
+pub fn Linter.judge_predicates(mut l: Linter, job: Job, mut tree: clok.syntax.Tree) {
+    let rule_count = job.rules.len()
+    l.predicates.mentions.read(job.source, mut tree)
     for index in 0..l.predicates.mentions.atoms.len() {
         let atom = l.predicates.mentions.atoms[index]
-        let id = l.predicates.signatures.id_of(source, atom)
-        if id == l.predicates.verdicts.len() {
-            let text = l.predicates.signatures.all[id].text(source)
-            l.predicates.verdicts.push(verdict_of(text, programs, own))
+        if !(atom.role is .Used | .Derived) { continue }
+        let id = l.predicates.signatures.id_of(job.source, atom)
+        if id * rule_count == l.predicates.progress.len() {
+            for rule in job.rules { l.predicates.progress.push(if rule.is_on() { .Unasked } else { .Settled }) }
         }
-        match atom.role {
-            .Used => l.check_undefined(source, atom, id, programs, own)
-            .Derived => l.check_unused(source, atom, id)
-            _ => ()
+        for rule in 0..rule_count {
+            if l.predicates.progress[id * rule_count + rule] is .Settled { continue }
+            let progress = l.judge_atom(job, atom, id, rule)
+            l.predicates.progress[id * rule_count + rule] = progress
         }
     }
 }
 
-/// Undefined in one program is a mistake there. Unused is only what every program does without.
-priv fn verdict_of(text: str, programs: [Program], own: [u32]) -> Verdict {
-    let verdict = Verdict { is_undefined: false, is_unused: true }
-    for index in own {
-        let is_judged = programs[index.to_u64()].obstacle is .None
-        if is_judged && programs[index.to_u64()].is_undefined(text) { verdict.is_undefined = true }
-        if !is_judged || !programs[index.to_u64()].is_unused(text) { verdict.is_unused = false }
+priv fn Linter.judge_atom(mut l: Linter, job: Job, atom: Atom, id: u64, rule: u64) -> Progress {
+    let progress = l.predicates.progress[id * job.rules.len() + rule]
+    let (role, when, say) = match job.rules[rule].for_each {
+        .UsedPredicate { when, say } => (Role.Used, when, say)
+        .DerivedPredicate { when, say } => (Role.Derived, when, say)
+        .VariableName { .. } | .Variable { .. } => return .Settled
     }
-    verdict
+    if atom.role != role { return progress }
+    // Asking again would take longer than looking at the suppressions.
+    if progress is .Silenced && l.suppressions.silences(rule) { return .Silenced }
+    let text = l.predicates.signatures.all[id].text(job.source)
+    let .Some(predicate) = problem_among(job, text, role, when) else { return .Settled }
+    if !l.takes_note(rule, atom.name) { return .Silenced }
+    l.report(job.rules[rule], atom.name, say(predicate))
+    .Settled
 }
 
-priv fn Linter.check_undefined(
-    mut l: Linter, source: [u8], atom: Atom, id: u64, programs: [Program], own: [u32],
-) {
-    if !l.predicates.verdicts[id].is_undefined || l.predicates.verdicts[id].was_undefined_reported { return }
-    if !l.levels.is_on(.UndefinedPredicate) || l.suppressions.silences(.UndefinedPredicate) { return }
-    l.predicates.verdicts[id].was_undefined_reported = true
-    let text = l.predicates.signatures.all[id].text(source)
-    let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, atom.name))
-    let hint: str = "If it comes from outside the program, declare it: `#defined $text.`"
-    for index in own {
-        let is_judged = programs[index.to_u64()].obstacle is .None
-        if !is_judged || !programs[index.to_u64()].is_undefined(text) { continue }
-        if programs[index.to_u64()].closest(name, atom.arity, atom.is_negative) is .Some(closest) {
-            hint = programs[index.to_u64()].describe(closest)
+/// The predicate as the first program that has the problem knows it.
+priv fn problem_among(job: Job, text: str, role: Role, when: ProgramCondition) -> Option<Predicate> from { job } {
+    let first: Option<Predicate> = .None
+    for own in job.own {
+        let predicate = predicate_in(job, own, text, role)
+        match when {
+            .InAnyProgram(is_problem) => {
+                if predicate is .Some(found) && is_problem(found) { return predicate }
+            }
+            .InEveryProgram(is_problem) => {
+                let .Some(found) = predicate else { return .None }
+                if !is_problem(found) { return .None }
+                if first is .None { first = predicate }
+            }
         }
-        break
     }
-    l.report(.UndefinedPredicate, Finding { message: "Nothing in the program defines `$text`.", span: atom.name, hint })
+    first
 }
 
-priv fn Linter.check_unused(mut l: Linter, source: [u8], atom: Atom, id: u64) {
-    if !l.predicates.verdicts[id].is_unused || l.predicates.verdicts[id].was_unused_reported { return }
-    if !l.levels.is_on(.UnusedPredicate) || l.suppressions.silences(.UnusedPredicate) { return }
-    l.predicates.verdicts[id].was_unused_reported = true
-    let text = l.predicates.signatures.all[id].text(source)
-    l.report(.UnusedPredicate, Finding {
-        message: "Nothing in the program uses or shows `$text`."
-        span: atom.name
-        hint: "Remove it, or list it with `#show $text.`"
-    })
+/// `None` when there is nothing to say about that program.
+priv fn predicate_in(job: Job, program: u32, text: str, role: Role) -> Option<Predicate> from { job } {
+    if job.programs[program.to_u64()].obstacle is .Some(_) { return .None }
+    let .Some(index) = job.programs[program.to_u64()].find(text, role) else { return .None }
+    .Some(Predicate { program: job.programs[program.to_u64()], index })
 }

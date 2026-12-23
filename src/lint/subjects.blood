@@ -1,0 +1,102 @@
+/// What rules look at, and everything they can ask about it. Rules use the functions, not the fields.
+namespace clok.lint
+
+/// The name of a variable in a statement. `_` is not one.
+@derive(Copy)
+pub struct VariableName {
+    priv source: [u8]
+    /// Linked if the name occurs once.
+    priv tree: view clok.syntax.Tree
+    priv uses: NameUses
+}
+
+priv fn VariableName.span(n: VariableName) -> clok.syntax.Span { n.tree.token(n.uses.first_token).span }
+
+pub fn VariableName.text(n: VariableName) -> str { std.text.from_utf8_lossy(clok.syntax.text_of(n.source, n.span())) }
+
+/// In the whole statement. Two elements that both have an X count as two.
+pub fn VariableName.occurs_once(n: VariableName) -> bool { n.uses.count == 1 }
+
+/// `_Name` says that it is on purpose.
+pub fn VariableName.starts_with_underscore(n: VariableName) -> bool { n.source[n.span().start.to_u64()] == '_' }
+
+/// Whether `_` would mean the same: only in an atom of a body or condition that is not negated.
+pub fn VariableName.could_be_anonymous(n: VariableName) -> bool {
+    n.occurs_once() && is_in_positive_atom(n.tree, n.uses.first_token)
+}
+
+priv fn is_in_positive_atom(tree: clok.syntax.Tree, token: u32) -> bool {
+    let node = tree.nodes[clok.syntax.leaf_at(tree, token)]
+    assert node.kind is .VariableTerm
+    while !(node.kind is .PredicateLiteral) {
+        if node.parent == clok.syntax.NONE { return false }
+        node = tree.node(node.parent)
+    }
+    if tree.token(node.token_start).kind is .Not { return false }
+    tree.node(node.parent).kind is .Body | .Condition
+}
+
+/// A variable the way clingo counts them.
+@derive(Copy)
+pub struct Variable {
+    priv source: [u8]
+    priv tree: view clok.syntax.Tree
+    priv slot: Slot
+    priv is_bound: bool
+}
+
+/// Its first occurrence in its scope. For one of the statement, the first outside of all elements.
+pub fn Variable.span(v: Variable) -> clok.syntax.Span { v.tree.token(v.slot.token).span }
+
+pub fn Variable.name(v: Variable) -> str { std.text.from_utf8_lossy(clok.syntax.text_of(v.source, v.span())) }
+
+/// `_`.
+pub fn Variable.is_anonymous(v: Variable) -> bool { v.slot.is_anonymous }
+
+/// "statement", or "element" when it means something only in there, as in the `X : p(X)` of an aggregate.
+pub fn Variable.scope(v: Variable) -> str { if v.slot.scope == SCOPE_STATEMENT { "statement" } else { "element" } }
+
+/// Whether nothing gives it a value, so that clingo refuses it. False when clok cannot tell.
+pub fn Variable.lacks_value(v: Variable) -> bool { !v.is_bound }
+
+/// A predicate as one program knows it: name, number of arguments, and `-`.
+@derive(Copy)
+pub struct Predicate {
+    priv program: view Program
+    priv index: u32
+}
+
+priv fn Predicate.roles(p: Predicate) -> Roles { p.program.signature_at(p.index).roles }
+
+/// `-name/arity`.
+pub fn Predicate.signature(p: Predicate) -> str { p.program.signature_at(p.index).text.clone() }
+
+/// By a fact, any kind of rule, or `#external`.
+pub fn Predicate.is_defined(p: Predicate) -> bool { p.roles().has_source() }
+
+/// By a body, a condition, `#show`, `#project` or `#heuristic`.
+pub fn Predicate.is_used_or_shown(p: Predicate) -> bool { p.roles().is_used }
+
+/// `#defined p/1.` says that it may come from nowhere.
+pub fn Predicate.is_declared(p: Predicate) -> bool { p.roles().is_declared }
+
+/// Without any `#show.` or `#show p/1.`, clingo shows everything.
+pub fn Predicate.is_shown_by_default(p: Predicate) -> bool { !p.program.has_output_filter }
+
+/// Without it there could be other answer sets, even if nothing uses it: a choice, `a | b` or `#external`
+/// derives it, or `-p` is derived as well, which excludes `p`.
+pub fn Predicate.affects_answer_sets(p: Predicate) -> bool {
+    p.roles().is_derived_by_choice || p.program.has_defined_opposite(p.index)
+}
+
+/// Another one with the same name, whose arguments and sign differ least.
+pub fn Predicate.closest_defined(p: Predicate) -> Option<Predicate> from { p } {
+    let .Some(index) = p.program.closest_defined(p.index) else { return .None }
+    .Some(Predicate { program: p.program, index })
+}
+
+/// Where it is first defined, as `path:line:column`. Only for one that `is_defined()`.
+pub fn Predicate.defined_at(p: Predicate) -> str {
+    assert p.is_defined()
+    p.program.signature_at(p.index).place.clone()
+}

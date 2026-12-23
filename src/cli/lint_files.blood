@@ -42,7 +42,7 @@ pub fn lint(options: LintOptions) -> u8
     let is_stdin = options.input is .Stdin(_)
     let loaded = load_programs(options.programs, options.levels, files, if is_stdin { .Some(stdin.view_of()) } else { .None })?
     let settings = LintSettings {
-        levels: options.levels, palette: palette_for(options.color, 1), programs: move loaded.programs
+        levels: options.levels.clone(), palette: palette_for(options.color, 1), programs: move loaded.programs
     }
     let tasks: Vec<LintTask> = Vec.with_capacity(files.len())
     for index in 0..files.len() {

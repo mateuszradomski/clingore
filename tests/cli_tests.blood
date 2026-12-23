@@ -147,8 +147,14 @@ test "lint takes its levels from the configuration" {
             if level == "off" { assert outcome.out == "Checked 1 file: no problems.\n" }
             if level == "error" { assert outcome.out.contains("x.lp:1:14 lint/unusedVariable") }
         }
+        std.sys.Fs.write("/null.json", b"{\"linter\":{\"rules\":{\"unusedVariable\":null}}}")?
+        std.sys.Stdio.Capture.feed_text("a(X) :- b(X, Y).")
+        assert run_captured(["lint", "--config-path", "/null.json", "-"])?.out.contains("lint/unusedVariable")
         std.sys.Fs.write("/typo.json", b"{\"linter\":{\"rules\":{\"unusedVarible\":\"off\"}}}")?
         assert run_captured(["lint", "--config-path", "/typo.json", "-"])?.code == EXIT_USAGE
+        assert run_captured(["format", "--config-path", "/typo.json", "-"])?.code == EXIT_USAGE
+        std.sys.Fs.write("/twice.json", b"{\"linter\":{\"rules\":{\"unusedVariable\":\"off\",\"unusedVariable\":\"warn\"}}}")?
+        assert run_captured(["lint", "--config-path", "/twice.json", "-"])?.code == EXIT_USAGE
     }
 }
 

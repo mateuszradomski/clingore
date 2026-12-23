@@ -1,50 +1,6 @@
-/// The rules there are. This enum is the only list: configuration, output and suppressions all
-/// go through it. Names end up in people's sources, so they are not to change.
 namespace clok.lint
 
-@derive(Copy, Eq)
-pub enum Rule { UnsafeVariable, UnusedVariable, UndefinedPredicate, UnusedPredicate }
-
-pub const RULES: [Rule; 4] = [.UnsafeVariable, .UnusedVariable, .UndefinedPredicate, .UnusedPredicate]
-
-@derive(Copy, Eq)
-pub enum Level { Off, Warn, Error }
-
-/// How seriously each rule is taken, at its `Rule.index`.
-@derive(Copy)
-pub struct Levels { pub by_rule: [Level; 4] }
-
-pub const LEVELS_DEFAULT: Levels = Levels { by_rule: [.Error, .Warn, .Error, .Warn] }
-
-pub fn Rule.index(rule: Rule) -> u64 {
-    match rule {
-        .UnsafeVariable => 0
-        .UnusedVariable => 1
-        .UndefinedPredicate => 2
-        .UnusedPredicate => 3
-    }
+/// All rules, and the only place that lists them. A rule comes after the one it gives way to.
+pub fn rules() -> Vec<Rule> {
+    [unsafe_variable(), unused_variable(), undefined_predicate(), unused_predicate()]
 }
-
-/// What diagnostics and suppressions call the rule. The configuration leaves out the `lint/`.
-pub fn Rule.category(rule: Rule) -> str {
-    match rule {
-        .UnsafeVariable => "lint/unsafeVariable"
-        .UnusedVariable => "lint/unusedVariable"
-        .UndefinedPredicate => "lint/undefinedPredicate"
-        .UnusedPredicate => "lint/unusedPredicate"
-    }
-}
-
-/// Whether it takes a whole program to judge.
-pub fn Rule.is_about_programs(rule: Rule) -> bool { rule is .UndefinedPredicate | .UnusedPredicate }
-
-pub fn Rule.from_category(name: [u8]) -> Option<Rule> {
-    for rule in RULES {
-        if std.bytes.eq(rule.category(), name) { return .Some(rule) }
-    }
-    .None
-}
-
-pub fn Levels.of(levels: Levels, rule: Rule) -> Level { levels.by_rule[rule.index()] }
-
-pub fn Levels.is_on(levels: Levels, rule: Rule) -> bool { !(levels.of(rule) is .Off) }

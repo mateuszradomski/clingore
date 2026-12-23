@@ -60,22 +60,10 @@ priv struct ConfigFormatter {
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 priv struct ConfigLinter {
-    rules: Option<ConfigRules> = .None
+    /// The level of each rule, by its name. `null` means the default, as everywhere in the file.
+    rules: Option<Map<str, Option<str>>> = .None
     /// Files, directories and patterns, relative to the configuration file.
     programs: Option<Vec<Vec<str>>> = .None
-}
-
-/// One field for each `clok.lint.Rule`.
-@derive(std.Json) @std.Json(deny_unknown_fields)
-priv struct ConfigRules {
-    @std.Json(rename: "unsafeVariable")
-    unsafe_variable: Option<str> = .None
-    @std.Json(rename: "unusedVariable")
-    unused_variable: Option<str> = .None
-    @std.Json(rename: "undefinedPredicate")
-    undefined_predicate: Option<str> = .None
-    @std.Json(rename: "unusedPredicate")
-    unused_predicate: Option<str> = .None
 }
 
 pub enum Request {
@@ -147,9 +135,8 @@ pub fn parse_options(arguments: Vec<str>) -> Request
             let path = config_path_of(config_path)
             let config = load_config(path)?
             let linter = move config.linter ?? ConfigLinter {}
-            let programs = ProgramPatterns { lists: linter.programs.clone() ?? [], config_path: move path }
-            let rules = move linter.rules ?? ConfigRules {}
-            let levels = resolve_levels(rules)?
+            let programs = ProgramPatterns { lists: linter.programs.clone() ?? [], config_path: path.clone() }
+            let levels = resolve_levels(linter.rules.clone() ?? Map.new())?
             let input = resolve_input(stdin_file_path, move paths)?
             Request.Lint(LintOptions { input, levels, programs, color: parse_color(color)? })
         }
@@ -171,26 +158,22 @@ priv fn resolve_input(stdin_name: Option<str>, move paths: Vec<str>) -> Input fa
     .Stdin(stdin_name.clone() ?? "<stdin>")
 }
 
-priv fn resolve_levels(rules: ConfigRules) -> clok.lint.Levels fails { OptionError } {
-    let levels = clok.lint.LEVELS_DEFAULT
-    set_level(mut levels, .UnsafeVariable, rules.unsafe_variable)?
-    set_level(mut levels, .UnusedVariable, rules.unused_variable)?
-    set_level(mut levels, .UndefinedPredicate, rules.undefined_predicate)?
-    set_level(mut levels, .UnusedPredicate, rules.unused_predicate)?
-    levels
-}
-
-priv fn set_level(mut levels: clok.lint.Levels, rule: clok.lint.Rule, value: Option<str>) fails { OptionError } {
-    let .Some(name) = value else { return }
-    levels.by_rule[rule.index()] = if name == "off" {
-        .Off
-    } else if name == "warn" {
-        .Warn
-    } else if name == "error" {
-        .Error
-    } else {
-        fail OptionError.Usage("clok: `${rule.category()}` must be `off`, `warn` or `error`, not `$name`.")
+priv fn resolve_levels(by_name: Map<str, Option<str>>) -> clok.lint.Levels fails { OptionError } {
+    let levels = clok.lint.Levels.default()
+    for name in by_name.keys_view() {
+        let .Some(.Some(value)) = by_name.lookup(name) else { continue }
+        let level: clok.lint.Level = if value == "off" {
+            .Off
+        } else if value == "warn" {
+            .Warn
+        } else if value == "error" {
+            .Error
+        } else {
+            fail OptionError.Usage("clok: `lint/$name` must be `off`, `warn` or `error`, not `$value`.")
+        }
+        assert levels.set(name, level)
     }
+    levels
 }
 
 /// Flags win over the file, the file wins over the defaults.
@@ -231,7 +214,9 @@ priv fn load_config(path: str) -> ConfigFile needs { std.sys.Fs } fails { Option
     if path.is_empty() { return ConfigFile {} }
     try {
         let text = std.sys.Fs.read_text(path)?
-        std.json.decode<ConfigFile>(text)?
+        let config = std.json.decode<ConfigFile>(text)?
+        check_rule_names(text, path)?
+        config
     } catch {
         std.sys.IoError { kind, .. } => fail OptionError.Usage("clok: cannot read $path: $kind")
         std.Malformed { .. } => fail OptionError.Usage("clok: $path is not valid UTF-8.")
@@ -239,6 +224,22 @@ priv fn load_config(path: str) -> ConfigFile needs { std.sys.Fs } fails { Option
             let place = if field is .Some(name) { "near `$name`" } else { "at byte $at" }
             fail OptionError.Usage("clok: $path is not a valid configuration: unknown key or wrong value $place.")
         }
+        _ => ?
+    }
+}
+
+/// Looks at the text, because the decoded map keeps only the last of two equal names.
+priv fn check_rule_names(text: str, path: str) fails { std.json.Bad, OptionError } {
+    let .Some(linter) = std.json.Cursor.new(text).opt_field("linter")? else { return }
+    let .Some(rules) = linter.opt_field("rules")? else { return }
+    let known = clok.lint.rules()
+    let names: Set<str> = Set.new()
+    while rules.next_field()? is .Some(rule) {
+        let name = rule.key_str()?
+        if clok.lint.index_of_rule(known, name) is .None {
+            fail OptionError.Usage("clok: $path: there is no lint rule `$name`.")
+        }
+        if !names.insert(name.clone()) { fail OptionError.Usage("clok: $path lists `$name` more than once.") }
     }
 }
 

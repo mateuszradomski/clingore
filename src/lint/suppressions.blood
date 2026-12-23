@@ -7,7 +7,8 @@ priv const CATEGORY: str = "suppression"
 
 @derive(Copy)
 priv struct Suppression {
-    rule: Rule
+    /// The index of its rule.
+    rule: u64
     comment: clok.syntax.Span
     is_used: bool = false
     /// Some statement it covers was not judged, so nobody knows whether it is needed.
@@ -24,11 +25,14 @@ priv struct InForce {
 
 pub struct Suppressions {
     priv all: Vec<Suppression>
-    priv in_force: [InForce; 4]
+    /// For each rule.
+    priv in_force: Vec<InForce>
 }
 
-pub fn Suppressions.new() -> Suppressions {
-    Suppressions { all: [], in_force: [InForce {}, InForce {}, InForce {}, InForce {}] }
+pub fn Suppressions.new(rule_count: u64) -> Suppressions {
+    let in_force: Vec<InForce> = Vec.with_capacity(rule_count)
+    for _ in 0..rule_count { in_force.push(InForce {}) }
+    Suppressions { all: [], in_force: move in_force }
 }
 
 /// Where a comment stands decides which scopes make sense.
@@ -37,26 +41,26 @@ pub enum CommentPlace { FileTop, BeforeStatement, WithinStatement }
 
 /// Takes the comments before a statement, or those inside it.
 pub fn Suppressions.read(
-    mut s: Suppressions, source: [u8], comments: [clok.syntax.Comment], place: CommentPlace,
+    mut s: Suppressions, source: [u8], rules: [Rule], comments: [clok.syntax.Comment], place: CommentPlace,
     mut diagnostics: Vec<clok.diagnostic.Diagnostic>,
 ) {
     for comment in comments {
         let .Some(directive) = clok.directive.directive_of(source, comment) else { continue }
         let tool = clok.syntax.text_of(source, directive.tool)
         if std.bytes.eq(tool, "format") { continue }
-        if Rule.from_category(tool) is .Some(rule) {
-            s.apply(rule, directive.scope, comment.span, place, mut diagnostics)
+        if index_of_category(rules, tool) is .Some(rule) {
+            s.apply(rules, rule, directive.scope, comment.span, place, mut diagnostics)
         } else {
-            diagnostics.push(unknown_tool(source, directive.tool, comment.span))
+            diagnostics.push(unknown_tool(source, rules, directive.tool, comment.span))
         }
     }
 }
 
-priv fn unknown_tool(source: [u8], tool: clok.syntax.Span, comment: clok.syntax.Span) -> clok.diagnostic.Diagnostic {
+priv fn unknown_tool(source: [u8], rules: [Rule], tool: clok.syntax.Span, comment: clok.syntax.Span) -> clok.diagnostic.Diagnostic {
     let is_missing = tool.start == tool.end
     let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, tool))
     let known: str = "`format`"
-    for rule in RULES { known.push(", `${rule.category()}`") }
+    for rule in rules { known.push(", `${rule.category()}`") }
     clok.diagnostic.Diagnostic {
         category: CATEGORY
         message: if is_missing { "This suppression does not say what to ignore." } else { "There is no `$name` to ignore." }
@@ -66,17 +70,17 @@ priv fn unknown_tool(source: [u8], tool: clok.syntax.Span, comment: clok.syntax.
 }
 
 priv fn Suppressions.apply(
-    mut s: Suppressions, rule: Rule, scope: clok.directive.Scope, comment: clok.syntax.Span, place: CommentPlace,
+    mut s: Suppressions, rules: [Rule], at: u64, scope: clok.directive.Scope, comment: clok.syntax.Span,
+    place: CommentPlace,
     mut diagnostics: Vec<clok.diagnostic.Diagnostic>,
 ) {
-    let at = rule.index()
     if scope is .End && !(place is .WithinStatement) {
-        if s.in_force[at].range == clok.syntax.NONE { diagnostics.push(does_nothing(rule, comment)) }
+        if s.in_force[at].range == clok.syntax.NONE { diagnostics.push(does_nothing(rules[at], comment)) }
         s.in_force[at].range = clok.syntax.NONE
         return
     }
     let index = s.all.len().to_u32()
-    s.all.push(Suppression { rule, comment })
+    s.all.push(Suppression { rule: at, comment })
     // Out of place, it never comes into force and is reported in the end.
     if place is .WithinStatement { return }
     match scope {
@@ -89,12 +93,12 @@ priv fn Suppressions.apply(
 
 /// Ends what covers only one statement.
 pub fn Suppressions.end_statement(mut s: Suppressions) {
-    for index in 0..RULES.len() { s.in_force[index].statement = clok.syntax.NONE }
+    for in_force in mut s.in_force { in_force.statement = clok.syntax.NONE }
 }
 
 /// Whether a finding is to be kept quiet. Counts the suppression as needed.
-pub fn Suppressions.silences(mut s: Suppressions, rule: Rule) -> bool {
-    let in_force = s.in_force[rule.index()]
+pub fn Suppressions.silences(mut s: Suppressions, rule: u64) -> bool {
+    let in_force = s.in_force[rule]
     for index in [in_force.statement, in_force.range, in_force.file] {
         if index == clok.syntax.NONE { continue }
         s.all[index.to_u64()].is_used = true
@@ -104,20 +108,20 @@ pub fn Suppressions.silences(mut s: Suppressions, rule: Rule) -> bool {
 }
 
 /// The rule cannot tell whether there is something to find here.
-pub fn Suppressions.leave_undecided(mut s: Suppressions, rule: Rule) {
-    let in_force = s.in_force[rule.index()]
+pub fn Suppressions.leave_undecided(mut s: Suppressions, rule: u64) {
+    let in_force = s.in_force[rule]
     for index in [in_force.statement, in_force.range, in_force.file] {
         if index != clok.syntax.NONE { s.all[index.to_u64()].is_undecided = true }
     }
 }
 
-/// Reports the suppressions that silenced nothing, for the rules that are on in `levels`.
-pub fn Suppressions.finish(s: Suppressions, levels: Levels, mut diagnostics: Vec<clok.diagnostic.Diagnostic>) {
+/// Reports the suppressions that silenced nothing, except for rules that did not get to judge the file.
+pub fn Suppressions.finish(s: Suppressions, rules: [Rule], has_programs: bool, mut diagnostics: Vec<clok.diagnostic.Diagnostic>) {
     for suppression in s.all {
         if suppression.is_used || suppression.is_undecided { continue }
-        if levels.is_on(suppression.rule) {
-            diagnostics.push(does_nothing(suppression.rule, suppression.comment))
-        }
+        let rule = rules[suppression.rule]
+        if !rule.is_on() || (rule.is_about_programs() && !has_programs) { continue }
+        diagnostics.push(does_nothing(rule, suppression.comment))
     }
 }
 
@@ -129,4 +133,11 @@ priv fn does_nothing(rule: Rule, comment: clok.syntax.Span) -> clok.diagnostic.D
         span: comment
         hint: .Some("Remove it, or move it right before the statement it is for. `clok-ignore-all` goes to the top of the file.")
     }
+}
+
+priv fn index_of_category(rules: [Rule], category: [u8]) -> Option<u64> {
+    for index in 0..rules.len() {
+        if std.bytes.eq(rules[index].category(), category) { return .Some(index) }
+    }
+    .None
 }

@@ -1,0 +1,23 @@
+/// A variable that nothing gives a value, which clingo refuses.
+namespace clok.lint
+
+pub fn unsafe_variable() -> Rule {
+    Rule {
+        name: "unsafeVariable"
+        level: .Error
+        for_each: .Variable {
+            when: { variable => variable.lacks_value() }
+            say: { variable =>
+                let name = variable.name()
+                Problem {
+                    message: "Nothing in this ${variable.scope()} gives `$name` a value."
+                    hint: if variable.is_anonymous() {
+                        "clingo refuses this as unsafe. `_` stands for any value only in the atoms of a body or condition."
+                    } else {
+                        "clingo refuses this as unsafe. Values come from atoms that are not negated, like `p($name)`, or from `$name = ..`."
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,5 @@
-/// `lint/unsafeVariable`: a variable that nothing gives a value, which clingo refuses. Follows
-/// clingo 5.8. Where the outcome depends on what is not known here, such as the value of a constant,
-/// this assumes the best: a finding is always an error, but not every error is found.
+/// Which variables clingo finds a value for. Follows clingo 5.8. Where the outcome depends on what is
+/// not known here, such as the value of a constant, this assumes the best.
 namespace clok.lint
 
 /// What the place of a literal means for the variables in it.
@@ -17,46 +16,38 @@ priv enum Position {
     Other
 }
 
-pub fn Linter.unsafe_variables(mut l: Linter, source: [u8], mut tree: clok.syntax.Tree, start: u64, end: u64) {
-    assert l.unsafe_tokens.len() == 0
-    if !l.variables.read(source, mut tree, start, end) { return }
-    if l.variables.is_void {
-        l.suppressions.leave_undecided(.UnsafeVariable)
-        return
-    }
-    l.bindings.reset(l.variables.slots.len())
+/// The variables of a statement and which of them clingo finds values for.
+pub struct Values {
+    pub variables: Variables
+    priv bindings: Bindings
+}
+
+pub fn Values.new() -> Values { Values { variables: Variables.new(), bindings: Bindings.new() } }
+
+/// `variables` have to be of this statement already, and the tree linked. False when clingo ignores
+/// a part of the statement, so that nothing can be said about any variable.
+pub fn Values.find(mut v: Values, source: [u8], tree: clok.syntax.Tree) -> bool {
+    v.variables.resolve(source, tree)
+    if v.variables.is_void { return false }
+    v.bindings.reset(v.variables.slots.len())
     for index in 0..tree.nodes.len() {
         match tree.nodes[index].kind {
-            .PredicateLiteral => l.bind_atom(tree, index.to_u32())
-            .ComparisonLiteral => l.bind_comparison(source, tree, index.to_u32())
-            .Aggregate => l.bind_guards(tree, index.to_u32())
-            .IntervalTerm => l.bind_interval(source, tree, tree.nodes[index])
+            .PredicateLiteral => v.bind_atom(tree, index.to_u32())
+            .ComparisonLiteral => v.bind_comparison(source, tree, index.to_u32())
+            .Aggregate => v.bind_guards(tree, index.to_u32())
+            .IntervalTerm => v.bind_interval(source, tree, tree.nodes[index])
             _ => ()
         }
     }
-    l.forgive_impossible()
-    l.bindings.conclude()
-    if l.variables.is_uncertain { l.suppressions.leave_undecided(.UnsafeVariable) }
-    for index in 0..l.variables.slots.len() {
-        if l.bindings.has_value(index.to_u32()) { continue }
-        let slot = l.variables.slots[index]
-        l.unsafe_tokens.push(slot.token)
-        if !l.suppressions.silences(.UnsafeVariable) { l.report(.UnsafeVariable, unsafe_variable(source, tree, slot)) }
-    }
-    l.unsafe_tokens.sort()
+    v.forgive_impossible()
+    v.bindings.conclude()
+    true
 }
 
-priv fn unsafe_variable(source: [u8], tree: clok.syntax.Tree, slot: Slot) -> Finding {
-    let span = tree.token(slot.token).span
-    let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, span))
-    let place = if slot.scope == SCOPE_STATEMENT { "statement" } else { "element" }
-    let hint = if slot.is_anonymous {
-        "clingo refuses this as unsafe. `_` stands for any value only in the atoms of a body or condition."
-    } else {
-        "clingo refuses this as unsafe. Values come from atoms that are not negated, like `p($name)`, or from `$name = ..`."
-    }
-    Finding { message: "Nothing in this $place gives `$name` a value.", span, hint }
-}
+/// Some variable may count as having a value only because clok cannot tell.
+pub fn Values.is_uncertain(v: Values) -> bool { v.variables.is_uncertain }
+
+pub fn Values.has(v: Values, slot: u32) -> bool { v.bindings.has_value(slot) }
 
 priv fn position_of(tree: clok.syntax.Tree, literal: u32) -> Position {
     let parent = tree.node(tree.node(literal).parent)
@@ -75,26 +66,26 @@ priv fn position_of(tree: clok.syntax.Tree, literal: u32) -> Position {
     }
 }
 
-priv fn Linter.bind_atom(mut l: Linter, tree: clok.syntax.Tree, literal: u32) {
+priv fn Values.bind_atom(mut v: Values, tree: clok.syntax.Tree, literal: u32) {
     let position = position_of(tree, literal)
     let node = tree.node(literal)
     // clingo accepts `a(_); b.` as a head, though not `a(_).`
     let is_alternative = position is .ConclusionInHead || tree.node(node.parent).kind is .Disjunction
     if !(position is .Condition | .ConclusionInBody) && !is_alternative { return }
     let is_negated = tree.token(node.token_start).kind is .Not
-    for index in l.variables.first_at(node.token_start)..l.variables.first_at(node.token_end) {
-        let occurrence = l.variables.occurrences[index]
+    for index in v.variables.first_at(node.token_start)..v.variables.first_at(node.token_end) {
+        let occurrence = v.variables.occurrences[index]
         if occurrence.slot == clok.syntax.NONE { continue }
         // clingo removes a `_` that only means "whatever is there".
-        let is_projected = occurrence.is_anonymous && occurrence.wrapping.is_plain
-        let may_bind = !is_negated && !is_alternative && l.can_gain(occurrence, position)
-        if is_projected || (may_bind && occurrence.wrapping.can_bind) { l.bindings.learn(occurrence.slot, .Value) }
+        let is_projected = occurrence.name == clok.syntax.NONE && occurrence.wrapping.is_plain
+        let may_bind = !is_negated && !is_alternative && v.can_gain(occurrence, position)
+        if is_projected || (may_bind && occurrence.wrapping.can_bind) { v.bindings.learn(occurrence.slot, .Value) }
     }
 }
 
 /// An element can use the statement's variables, but not give them values.
-priv fn Linter.can_gain(l: Linter, occurrence: Occurrence, position: Position) -> bool {
-    let slot = l.variables.slots[occurrence.slot.to_u64()]
+priv fn Values.can_gain(v: Values, occurrence: Occurrence, position: Position) -> bool {
+    let slot = v.variables.slots[occurrence.slot.to_u64()]
     if slot.scope != occurrence.scope && !occurrence.joins_statement { return false }
     match position {
         .ConclusionInBody | .ConclusionInHead => !slot.is_in_condition
@@ -103,7 +94,7 @@ priv fn Linter.can_gain(l: Linter, occurrence: Occurrence, position: Position) -
 }
 
 /// Handles a chain such as `1 < X = Y` pair by pair.
-priv fn Linter.bind_comparison(mut l: Linter, source: [u8], tree: clok.syntax.Tree, literal: u32) {
+priv fn Values.bind_comparison(mut v: Values, source: [u8], tree: clok.syntax.Tree, literal: u32) {
     let position = position_of(tree, literal)
     let node = tree.node(literal)
     let left = tree.node(node.first_child)
@@ -113,14 +104,14 @@ priv fn Linter.bind_comparison(mut l: Linter, source: [u8], tree: clok.syntax.Tr
     while left.next_sibling != clok.syntax.NONE {
         let right = tree.node(left.next_sibling)
         let is_chain = right.next_sibling != clok.syntax.NONE
-        if is_opposite && is_chain { l.variables.is_uncertain = true }
-        l.bind_pair(source, tree, left, tree.token(left.token_end).kind, right, is_opposite, position)
+        if is_opposite && is_chain { v.variables.is_uncertain = true }
+        v.bind_pair(source, tree, left, tree.token(left.token_end).kind, right, is_opposite, position)
         left = right
     }
 }
 
-priv fn Linter.bind_pair(
-    mut l: Linter, source: [u8], tree: clok.syntax.Tree, left: clok.syntax.Node, relation: clok.syntax.TokenKind,
+priv fn Values.bind_pair(
+    mut v: Values, source: [u8], tree: clok.syntax.Tree, left: clok.syntax.Node, relation: clok.syntax.TokenKind,
     right: clok.syntax.Node, is_opposite: bool, position: Position,
 ) {
     // clingo does not look for bounds in conclusions.
@@ -128,65 +119,65 @@ priv fn Linter.bind_pair(
     match relation {
         .Equal | .NotEqual => {
             if (relation is .NotEqual) != is_opposite { return }
-            l.add_assignment(left, right, position)
-            l.add_assignment(right, left, position)
+            v.add_assignment(left, right, position)
+            v.add_assignment(right, left, position)
             if !has_bounds { return }
-            l.add_sum(source, tree, left, right)
-            l.add_sum(source, tree, right, left)
+            v.add_sum(source, tree, left, right)
+            v.add_sum(source, tree, right, left)
         }
         _ if !has_bounds => ()
         .Less | .LessEqual | .Greater | .GreaterEqual => {
             let is_ascending = relation is .Less | .LessEqual
             let (small, large) = if is_ascending != is_opposite { (left, right) } else { (right, left) }
-            l.add_sum(source, tree, small, large)
+            v.add_sum(source, tree, small, large)
         }
         _ => assert false
     }
 }
 
 /// `target = value`: with everything in `value` known, `target` can be taken apart.
-priv fn Linter.add_assignment(mut l: Linter, target: clok.syntax.Node, value: clok.syntax.Node, position: Position) {
-    let gives = (l.variables.first_at(target.token_start), l.variables.first_at(target.token_end))
+priv fn Values.add_assignment(mut v: Values, target: clok.syntax.Node, value: clok.syntax.Node, position: Position) {
+    let gives = (v.variables.first_at(target.token_start), v.variables.first_at(target.token_end))
     if gives.0 == gives.1 { return }
-    l.bindings.open(false)
-    let scope = l.variables.occurrences[gives.0].scope
-    for index in l.variables.first_at(value.token_start)..l.variables.first_at(value.token_end) {
-        let occurrence = l.variables.occurrences[index]
+    v.bindings.open(false)
+    let scope = v.variables.occurrences[gives.0].scope
+    for index in v.variables.first_at(value.token_start)..v.variables.first_at(value.token_end) {
+        let occurrence = v.variables.occurrences[index]
         if occurrence.slot == clok.syntax.NONE || occurrence.wrapping.is_erased { continue }
         // What belongs to an outer scope is that scope's problem.
-        let is_same = l.variables.slots[occurrence.slot.to_u64()].scope == scope
-        if is_same || occurrence.joins_statement { l.bindings.needs(occurrence.slot, .Value) }
+        let is_same = v.variables.slots[occurrence.slot.to_u64()].scope == scope
+        if is_same || occurrence.joins_statement { v.bindings.needs(occurrence.slot, .Value) }
     }
     for index in gives.0..gives.1 {
-        let occurrence = l.variables.occurrences[index]
+        let occurrence = v.variables.occurrences[index]
         if occurrence.slot == clok.syntax.NONE || !occurrence.wrapping.can_bind { continue }
-        if l.can_gain(occurrence, position) { l.bindings.gives(occurrence.slot) }
+        if v.can_gain(occurrence, position) { v.bindings.gives(occurrence.slot) }
     }
 }
 
 /// `small <= large`, that is `large - small >= 0`, when both are sums of numbers.
-priv fn Linter.add_sum(
-    mut l: Linter, source: [u8], tree: clok.syntax.Tree, small: clok.syntax.Node, large: clok.syntax.Node,
+priv fn Values.add_sum(
+    mut v: Values, source: [u8], tree: clok.syntax.Tree, small: clok.syntax.Node, large: clok.syntax.Node,
 ) {
     // `X < 1..Y` means that X is less than Y, and `1..Y < X` that 1 is less than X.
     let ends = [end_of_interval(tree, small, true), end_of_interval(tree, large, false)]
     for side in ends {
-        if !l.may_be_sum(tree, side) { return }
+        if !v.may_be_sum(tree, side) { return }
     }
-    l.bindings.open(true)
+    v.bindings.open(true)
     for side in ends {
         let is_small = side.token_start == ends[0].token_start
-        for index in l.variables.first_at(side.token_start)..l.variables.first_at(side.token_end) {
-            let occurrence = l.variables.occurrences[index]
+        for index in v.variables.first_at(side.token_start)..v.variables.first_at(side.token_end) {
+            let occurrence = v.variables.occurrences[index]
             let own_sign = occurrence.wrapping.sign
             let .Some(sign) = (if is_small { negated(own_sign) } else { own_sign }) else { continue }
             if occurrence.slot == clok.syntax.NONE || occurrence.wrapping.is_erased { continue }
-            l.variables.slots[occurrence.slot.to_u64()].is_in_sum = true
-            l.bindings.add_term(occurrence.slot, sign, l.can_gain(occurrence, .Condition))
+            v.variables.slots[occurrence.slot.to_u64()].is_in_sum = true
+            v.bindings.add_term(occurrence.slot, sign, v.can_gain(occurrence, .Condition))
         }
     }
-    if l.bindings.close_sum() { return }
-    if !is_less(source, tree, ends[0], ends[1]) { l.variables.is_maybe_impossible = true }
+    if v.bindings.close_sum() { return }
+    if !is_less(source, tree, ends[0], ends[1]) { v.variables.is_maybe_impossible = true }
 }
 
 /// Whether both are plain numbers and the first is less.
@@ -219,16 +210,16 @@ priv fn end_of_interval(tree: clok.syntax.Tree, term: clok.syntax.Node, is_low: 
 }
 
 /// `1..X`: X is at least 1.
-priv fn Linter.bind_interval(mut l: Linter, source: [u8], tree: clok.syntax.Tree, interval: clok.syntax.Node) {
-    if !l.variables.has_any(interval) { return }
+priv fn Values.bind_interval(mut v: Values, source: [u8], tree: clok.syntax.Tree, interval: clok.syntax.Node) {
+    if !v.variables.has_any(interval) { return }
     let low = tree.node(interval.first_child)
-    l.add_sum(source, tree, low, tree.node(low.next_sibling))
+    v.add_sum(source, tree, low, tree.node(low.next_sibling))
 }
 
 /// Constants and placeholders may stand for numbers. Strings, tuples and functions do not.
-priv fn Linter.may_be_sum(mut l: Linter, tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
-    for index in l.variables.first_at(term.token_start)..l.variables.first_at(term.token_end) {
-        if l.variables.occurrences[index].wrapping.sign is .None { return false }
+priv fn Values.may_be_sum(mut v: Values, tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
+    for index in v.variables.first_at(term.token_start)..v.variables.first_at(term.token_end) {
+        if v.variables.occurrences[index].wrapping.sign is .None { return false }
     }
     for index in term.token_start..term.token_end {
         match tree.token(index).kind {
@@ -237,9 +228,9 @@ priv fn Linter.may_be_sum(mut l: Linter, tree: clok.syntax.Tree, term: clok.synt
                 let is_function = tree.token(index + 1).kind is .LeftParen
                 let is_script_call = index > term.token_start && tree.token(index - 1).kind is .At
                 if is_function && !is_script_call { return false }
-                l.variables.is_uncertain = true
+                v.variables.is_uncertain = true
             }
-            .Placeholder | .At => l.variables.is_uncertain = true
+            .Placeholder | .At => v.variables.is_uncertain = true
             _ => ()
         }
     }
@@ -247,26 +238,26 @@ priv fn Linter.may_be_sum(mut l: Linter, tree: clok.syntax.Tree, term: clok.synt
 }
 
 /// `X = #count { .. }`, on either side: X gets a value once the statement's variables inside have one.
-priv fn Linter.bind_guards(mut l: Linter, tree: clok.syntax.Tree, aggregate: u32) {
+priv fn Values.bind_guards(mut v: Values, tree: clok.syntax.Tree, aggregate: u32) {
     let node = tree.node(aggregate)
     if !(tree.node(node.parent).kind is .Body) || tree.token(node.token_start).kind is .Not { return }
     let first = tree.node(node.first_child)
     let has_left = !(first.kind is .BracedSet)
     let set = if has_left { tree.node(first.next_sibling) } else { first }
     assert set.kind is .BracedSet
-    if has_left && tree.token(first.token_end).kind is .Equal { l.add_assignment(first, set, .Condition) }
+    if has_left && tree.token(first.token_end).kind is .Equal { v.add_assignment(first, set, .Condition) }
     if set.next_sibling == clok.syntax.NONE { return }
-    if tree.token(set.token_end).kind is .Equal { l.add_assignment(tree.node(set.next_sibling), set, .Condition) }
+    if tree.token(set.token_end).kind is .Equal { v.add_assignment(tree.node(set.next_sibling), set, .Condition) }
 }
 
 /// Once clingo finds that a comparison is false, it no longer looks for the values of what the
 /// statement calculates with.
-priv fn Linter.forgive_impossible(mut l: Linter) {
-    if !l.variables.is_maybe_impossible { return }
-    for occurrence in l.variables.occurrences {
+priv fn Values.forgive_impossible(mut v: Values) {
+    if !v.variables.is_maybe_impossible { return }
+    for occurrence in v.variables.occurrences {
         if occurrence.slot == clok.syntax.NONE { continue }
-        if occurrence.wrapping.is_plain && !l.variables.slots[occurrence.slot.to_u64()].is_in_sum { continue }
-        l.variables.is_uncertain = true
-        l.bindings.learn(occurrence.slot, .Value)
+        if occurrence.wrapping.is_plain && !v.variables.slots[occurrence.slot.to_u64()].is_in_sum { continue }
+        v.variables.is_uncertain = true
+        v.bindings.learn(occurrence.slot, .Value)
     }
 }
