@@ -1,0 +1,184 @@
+/// Random programs for `verify.property`. All choices come from its tape, so it makes a failure smaller by
+/// making the tape smaller: every tape describes some valid program, and 0 is always the simplest choice.
+namespace clok.testing
+
+/// How many smaller programs to try after a failure.
+priv const SHRINK_REPLAYS: u64 = 5_000
+
+/// Checks a property in `trials` random cases. It answers what went wrong, or "" when it holds.
+pub fn assert_holds(name: str, seed: u64, trials: u64, property: fn(mut std.Tape) -> str) needs { std.test.Asserts } {
+    let options = verify.TrialOptions { name: name.clone(), seed, trials, shrink_replays: SHRINK_REPLAYS }
+    let proof = verify.check(options) { mut t => property(mut t) == "" }
+    // Blood cuts long messages off, and the one from `verify` begins with everything but the program.
+    if proof is .Violated { witness: .Tape { witness }, .. } && witness.origin is .Trial { draws, .. } {
+        let tape = std.Tape.replaying(draws)
+        assert property(mut tape) == ""
+    }
+    proof.assert_ok()
+}
+
+pub fn one_of(mut t: std.Tape, choices: [str]) -> str { choices[t.pick(choices.len())].clone() }
+
+/// One to `count_max` parts with a random separator between each two.
+priv fn list(mut t: std.Tape, count_max: u64, separators: [str], part: fn(mut std.Tape) -> str) -> str {
+    let text = part(mut t)
+    for _ in 1..=t.pick(count_max) {
+        text.push(" ${one_of(mut t, separators)} ")
+        text.push(part(mut t))
+    }
+    text
+}
+
+/// Grows from the inside out, which needs no recursion.
+pub fn term(mut t: std.Tape) -> str {
+    let text = leaf(mut t)
+    for _ in 0..t.pick(4) {
+        let other = leaf(mut t)
+        text = match t.pick(13) {
+            0 => "f ( $text )"
+            1 => "$text + $other"
+            2 => "$other - $text"
+            3 => "( $text , $other )"
+            4 => "( $text , )"
+            5 => "- $text"
+            6 => "| $text |"
+            7 => "$text .. $other"
+            8 => "f ( $text ; $other , $other )"
+            9 => "( $text ; $other )"
+            10 => "$text ** $other"
+            11 => "@ g ( $other , $text )"
+            _ => "$other \\ ( $text )"
+        }
+    }
+    text
+}
+
+priv fn leaf(mut t: std.Tape) -> str {
+    one_of(mut t, ["X", "1", "a", "Y", "Z", "_", "\"s%.\"", "0x1F", "#sup", "_V'", "f ( )", "( )", "&key", "&$.a.b|quote"])
+}
+
+pub fn atom(mut t: std.Tape) -> str {
+    let sign = one_of(mut t, ["", "", "", "- "])
+    let name = one_of(mut t, ["p", "q", "r", "_s'"])
+    match t.pick(3) {
+        0 => "$sign$name"
+        1 => "$sign$name ( ${term(mut t)} )"
+        _ => "$sign$name ( ${term(mut t)} , ${term(mut t)} )"
+    }
+}
+
+priv fn comparison(mut t: std.Tape) -> str {
+    let operators: [str; 8] = ["=", "<", "!=", "<=", ">", ">=", "==", "<>"]
+    let text = "${term(mut t)} ${one_of(mut t, operators)} ${term(mut t)}"
+    if t.pick(5) == 4 { text.push(" ${one_of(mut t, operators)} ${term(mut t)}") }
+    text
+}
+
+pub fn literal(mut t: std.Tape) -> str {
+    let sign = one_of(mut t, ["", "", "not ", "not not "])
+    match t.pick(6) {
+        0 | 1 | 2 => "$sign${atom(mut t)}"
+        3 | 4 => "$sign${comparison(mut t)}"
+        _ => "$sign#true"
+    }
+}
+
+priv fn condition(mut t: std.Tape) -> str { list(mut t, 3, [","], literal) }
+
+priv fn conditional_literal(mut t: std.Tape) -> str {
+    let text = literal(mut t)
+    if t.pick(4) == 3 { text.push(" : ${condition(mut t)}") }
+    text
+}
+
+priv fn element(mut t: std.Tape) -> str {
+    let text = list(mut t, 3, [","], term)
+    if t.pick(3) > 0 { text.push(" : ${condition(mut t)}") }
+    text
+}
+
+/// With a bound on the left, on the right, on both sides or on none.
+priv fn bounded(mut t: std.Tape, set: str) -> str {
+    let text = set.clone()
+    if t.pick(2) == 1 { text = "${term(mut t)} ${one_of(mut t, ["<=", "=", "<"])} $text" }
+    if t.pick(2) == 1 { text.push(" ${one_of(mut t, [">=", "=", "!="])} ${term(mut t)}") }
+    text
+}
+
+priv fn choice(mut t: std.Tape) -> str {
+    let elements = list(mut t, 3, [";"], conditional_literal)
+    bounded(mut t, "{ $elements }")
+}
+
+priv fn aggregate(mut t: std.Tape) -> str {
+    let function = one_of(mut t, ["#count", "#sum", "#sum+", "#min", "#max"])
+    let elements = list(mut t, 3, [";"], element)
+    bounded(mut t, "$function { $elements }")
+}
+
+priv fn theory_atom(mut t: std.Tape) -> str {
+    let operand = one_of(mut t, ["a - b", "X", "- - a", "[ 1 , X ]", "{ a }", "f ( ( b , ) )", "a .. b <? c"])
+    let guard = one_of(mut t, ["", " <= 3", " = ( X , 1 )"])
+    "&t { $operand : ${condition(mut t)} }$guard"
+}
+
+priv fn body_literal(mut t: std.Tape) -> str {
+    match t.pick(8) {
+        6 => aggregate(mut t)
+        7 => if t.pick(2) == 0 { choice(mut t) } else { theory_atom(mut t) }
+        _ => conditional_literal(mut t)
+    }
+}
+
+/// A comma behind `a : b` would go on with its condition.
+pub fn body(mut t: std.Tape) -> str {
+    let last = body_literal(mut t)
+    let text = last.clone()
+    for _ in 1..=t.pick(4) {
+        let separator = if t.pick(2) == 1 && !last.contains(" : ") { "," } else { ";" }
+        last = body_literal(mut t)
+        text = "$text $separator $last"
+    }
+    text
+}
+
+/// One statement. There is a blank between each two tokens, and nowhere else.
+pub fn statement(mut t: std.Tape) -> str {
+    match t.pick(16) {
+        0 | 1 | 2 => "${atom(mut t)} :- ${body(mut t)} ."
+        3 => ":- ${body(mut t)} ."
+        4 => "${atom(mut t)} ."
+        5 => "${choice(mut t)} :- ${body(mut t)} ."
+        6 => "${list(mut t, 3, [";", "|"], conditional_literal)} :- ${body(mut t)} ."
+        7 => ":~ ${body(mut t)} . [ ${term(mut t)} @ ${term(mut t)} , ${term(mut t)} ]"
+        8 => "#minimize { ${list(mut t, 3, [";"], element)} } ."
+        9 => "#show ${term(mut t)} : ${body(mut t)} ."
+        10 => "#external ${atom(mut t)} : ${body(mut t)} . [ true ]"
+        11 => "#edge ( ${term(mut t)} , ${term(mut t)} ) : ${body(mut t)} ."
+        12 => "#heuristic ${atom(mut t)} : ${body(mut t)} . [ ${term(mut t)} @ 1 , true ]"
+        13 => "#project ${atom(mut t)} : ${body(mut t)} ."
+        14 => "&t { a } = X :- ${body(mut t)} ."
+        _ => one_of(mut t, [
+            "#show .", "#show p / 1 .", "#show - p / 1 .", "#project p / 1 .", "#defined p / 2 .", "#const n = 1 + m . [ override ]", "#program p ( t , k ) ."
+            "#include <incmode> .", "#theory t { u { - : 1 , unary ; * : 2 , binary , left } ; & a / 0 : u , { <= , >= } , u , any } ."
+        ])
+    }
+}
+
+/// Writes the tokens of `statement` with a random gap between each two.
+pub fn spaced(mut t: std.Tape, tokens: str, gaps: [str]) -> str {
+    let text: str = ""
+    for token in tokens.split(" ") {
+        text.push(token)
+        text.push(one_of(mut t, gaps))
+    }
+    text
+}
+
+pub fn style(mut t: std.Tape) -> clok.pretty.Style {
+    clok.pretty.Style {
+        line_width: 80 - t.pick(80).to_u32()
+        indent_width: 2 + t.pick(7).to_u32()
+        indent_style: if t.pick(2) == 0 { .Space } else { .Tab }
+    }
+}

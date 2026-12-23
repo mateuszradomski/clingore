@@ -286,6 +286,48 @@ test "path patterns agree with trying everything" (seed: u64) {
     }
 }
 
+/// All texts over `letters` up to a length.
+priv fn all_texts(letters: [str], length_max: u64) -> Vec<str> {
+    let texts: Vec<str> = [""]
+    let start: u64 = 0
+    for _ in 0..length_max {
+        let end = texts.len()
+        for index in start..end {
+            for letter in letters { texts.push("${texts[index]}$letter") }
+        }
+        start = end
+    }
+    texts
+}
+
+/// Keeps every place in `name` that the pattern so far can reach.
+priv fn matches_name_slowly(pattern: str, name: str) -> bool {
+    let reachable: Vec<bool> = [true]
+    for _ in 0..name.len() { reachable.push(false) }
+    for at in 0..pattern.len() {
+        let next: Vec<bool> = []
+        for count in 0..=name.len() {
+            let is_match = if pattern.byte(at) == '*' {
+                reachable[count] || (count > 0 && next[count - 1])
+            } else {
+                count > 0 && reachable[count - 1] && pattern.byte(at) == name.byte(count - 1)
+            }
+            next.push(is_match)
+        }
+        reachable = move next
+    }
+    reachable[name.len()]
+}
+
+test "every short name pattern agrees with trying everything on every short name" {
+    let names = all_texts(["a", "b"], 6)
+    for pattern in all_texts(["a", "b", "*"], 5) {
+        for name in names {
+            assert "$pattern $name ${matches_name(pattern, name)}" == "$pattern $name ${matches_name_slowly(pattern, name)}"
+        }
+    }
+}
+
 test "an edit script accounts for every line of both texts, in order" (seed: u64) {
     let random = std.rand.seeded(seed)
     for _ in 0..200 {

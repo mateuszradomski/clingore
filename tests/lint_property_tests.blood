@@ -1,0 +1,87 @@
+/// What holds for lint whatever the program, and a second, simpler implementation of suppressions to
+/// compare with.
+namespace clok.lint
+
+/// Findings as `category text`, without the blanks that formatting may change.
+priv fn findings_without_places(source: str) -> Vec<str> {
+    let findings: Vec<str> = []
+    for diagnostic in lint(source, Levels.default(), [], []) {
+        let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))
+        findings.push("${diagnostic.category} ${text.replace(" ", "").replace("\n", "").replace("\t", "")}")
+    }
+    findings
+}
+
+priv fn program(mut t: std.Tape) -> str {
+    let source: str = ""
+    for _ in 0..=t.pick(3) { source.push("${clok.testing.statement(mut t)}\n") }
+    source
+}
+
+priv fn depends_on_layout(mut t: std.Tape) -> str {
+    let source = program(mut t)
+    let output = try { clok.format.format(source, clok.testing.style(mut t))? } catch {
+        clok.format.FormatError.Syntax(_) | clok.format.FormatError.Unfaithful(_) => return "not formatted: $source"
+    }
+    let formatted = std.text.from_utf8_lossy(output.view_of())
+    let before = std.text.join(findings_without_places(source), "\n")
+    let after = std.text.join(findings_without_places(formatted), "\n")
+    if before == after { "" } else { "--- source\n$source\n$before\n--- formatted\n$formatted\n$after" }
+}
+
+test "formatting does not change what lint finds" (seed: u64) {
+    clok.testing.assert_holds("depends on layout", seed, 300, depends_on_layout)
+}
+
+priv fn depends_on_neighbours(mut t: std.Tape) -> str {
+    let first = clok.testing.statement(mut t)
+    let second = clok.testing.statement(mut t)
+    if first == second { return "" }
+    let apart = findings_without_places(first)
+    for finding in findings_without_places(second) { apart.push(finding.clone()) }
+    let together = findings_without_places("$first\n$second")
+    if std.text.join(apart, "\n") == std.text.join(together, "\n") { "" } else {
+        "--- source\n$first\n$second\n--- apart\n${std.text.join(apart, "\n")}\n--- together\n${std.text.join(together, "\n")}"
+    }
+}
+
+test "what is found in a statement does not depend on its neighbours" (seed: u64) {
+    clok.testing.assert_holds("depends on neighbours", seed, 300, depends_on_neighbours)
+}
+
+/// Pieces that mean something to the tokenizer, put together without any grammar.
+priv const PIECES: [str; 47] = [
+    "a", " ", ".", "(", ")", "{", "}", "[", "]", ",", ";", ":", ":-", ":~", "X", "_", "'", "\"", "\\", "\n", "%", "%*", "*%", "#", "#show ", "#!",
+    "#sum", "#theory ", "#script(lua)", "#end", "&", "&$$k|raw", "not ", "1", "0x", "|", "..", "**", "@", "=", "-", "é", "\r", "/", "#const ",
+    "% clok-ignore-start lint/unusedVariable\n", "% clok-ignore-end format\n",
+]
+
+/// A crash fails the test by itself, though without a smallest example.
+priv fn mishandles_garbage(mut t: std.Tape) -> str {
+    let source: str = ""
+    for _ in 0..t.pick(30) { source.push(PIECES[t.pick(PIECES.len())]) }
+    let is_parsed = true
+    let locator = clok.diagnostic.Locator.new(source)
+    let out = std.bytes.Bytes.new()
+    for diagnostic in lint(source, Levels.default(), [], []) {
+        let span = diagnostic.span
+        if span.start > span.end || span.end.to_u64() > source.len() { return "outside: ${diagnostic.message}\n$source" }
+        if diagnostic.category == "parse" { is_parsed = false }
+        clok.diagnostic.render(mut out, clok.diagnostic.Palette { is_enabled: false }, "f.lp", source, mut locator, diagnostic)
+    }
+    if !clok.format.is_normal(source) { return "" }
+    let verdict = try { clok.format.format(source, clok.testing.style(mut t))? } catch {
+        clok.format.FormatError.Syntax(_) => return if is_parsed { "only the formatter refuses:\n$source" } else { "" }
+        clok.format.FormatError.Unfaithful(_) => return "unfaithful:\n$source"
+    }
+    if !is_parsed { return "only lint refuses:\n$source" }
+    let text = std.text.from_utf8_lossy(verdict.view_of())
+    for finding in findings_without_places(text) {
+        if finding.starts_with("parse") { return "formatted into something else:\n$source" }
+    }
+    ""
+}
+
+test "garbage is reported in its place, by formatter and linter alike" (seed: u64) {
+    clok.testing.assert_holds("mishandles garbage", seed, 3_000, mishandles_garbage)
+}

@@ -6,7 +6,7 @@
 </h1>
 
 A formatter and linter for [clingo](https://potassco.org/clingo/) programs (`.lp`), written in
-[Blood](https://blood-lang.org/) with no dependencies.
+[Blood](https://blood-lang.org/) with no third-party dependencies.
 
 ```prolog
 % before
@@ -288,13 +288,24 @@ What makes the difference:
 
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh    # Blood 0.0.19
+blood pkg fetch                                      # Blood's `verify`, only for the tests
 blood build                                          # writes ./clok
 blood test --release
 blood check
-blood lint
+blood lint src tests
 ```
 
 Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test build.
+
+Some tests make up programs from the grammar (`tests/generator_tests.blood`) and check what has to hold for any of them.
+They run 8 seeds; after a change to the parser or the formatter, try more. A failure shows the smallest program found:
+
+```sh
+blood test --release tests/property_tests.blood tests/lint_property_tests.blood --seeds 1000:200
+```
+
+`tests/suppression_model_tests.blood` has `verify` try every sequence of up to 6 `clok-ignore`
+comments and statements instead.
 
 | Directory | Holds |
 | --- | --- |

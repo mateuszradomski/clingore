@@ -32,11 +32,16 @@ jobs:
           "$toolchain/blood" --version
           echo "$toolchain" >> "$GITHUB_PATH"
 
+      # The tests use one of Blood's own packages, pinned in package.lock.
+      - name: Fetch packages
+        run: blood pkg fetch
+
       - name: Check
         run: blood check
 
+      # Without paths it also has advice for the packages.
       - name: Lint
-        run: blood lint
+        run: blood lint src tests
 
       # With GNU ld, Blood 0.0.19 cannot link a development test build.
       - name: Test

@@ -1,0 +1,170 @@
+/// Checks `% clok-ignore` for every short file there is, not just for some: each file is a sequence of
+/// events, one per line, and `verify` goes through all of them, the shortest first. The expected outcome comes from a
+/// model that looks back over the whole file for each statement, as the README describes it, where
+/// clok keeps track of what is in force while it reads on.
+namespace clok.lint
+
+@derive(Copy, Eq, Hash)
+priv enum Event { Ignore, Start, End, All, Bad, Good }
+
+priv const EVENTS: [Event; 6] = [.Ignore, .Start, .End, .All, .Bad, .Good]
+priv const EVENT_COUNT_MAX: u64 = 6
+
+@derive(Copy, Eq)
+priv enum Tool { Lint, Format }
+
+/// Its states are whole files, because what clok remembers may depend on all that came before.
+@derive(Copy)
+priv struct Files {
+    tool: Tool
+    /// Makes the model wrong, to see that a difference is noticed.
+    forgets_ends: bool = false
+}
+
+impl verify.Model<Vec<Event>, Event> for Files {
+    fn init(_m: Files, mut out: Vec<Vec<Event>>) { out.push([]) }
+
+    fn actions(_m: Files, events: Vec<Event>, mut out: Vec<Event>) {
+        if events.len() == EVENT_COUNT_MAX { return }
+        for event in EVENTS { out.push(event) }
+    }
+
+    fn step(_m: Files, events: Vec<Event>, event: Event) -> Option<Vec<Event>> {
+        let longer = events.clone()
+        longer.push(event)
+        .Some(longer)
+    }
+
+    fn check(m: Files, events: Vec<Event>, mut broken: Vec<verify.FailureId>) {
+        let judged = if m.forgets_ends { without_ends(events) } else { events.clone() }
+        let is_right = match m.tool {
+            .Lint => reported_lines(events) == expected_lines(judged)
+            .Format => formatted_file(events) == expected_file(events, judged)
+        }
+        if !is_right { broken.push(verify.FailureId.invariant("suppression", .Custom("clok differs from the model"))) }
+    }
+}
+
+priv fn is_statement(event: Event) -> bool { event is .Bad | .Good }
+
+/// Which comment silences the statement at `at`: the closest kind, and none when there is no such comment.
+priv fn silencer(events: Vec<Event>, at: u64) -> Option<u64> {
+    let before = at
+    while before > 0 && !is_statement(events[before - 1]) {
+        before -= 1
+        if events[before] is .Ignore { return .Some(before) }
+    }
+    if open_range(events, at) is .Some(start) { return .Some(start) }
+    let file: Option<u64> = .None
+    for index in 0..at {
+        if is_statement(events[index]) { break }
+        if events[index] is .All { file = .Some(index) }
+    }
+    file
+}
+
+/// The start of the range that is open right before `at`.
+priv fn open_range(events: Vec<Event>, at: u64) -> Option<u64> {
+    let start: Option<u64> = .None
+    for index in 0..at {
+        if events[index] is .End { start = .None }
+        if events[index] is .Start && start is .None { start = .Some(index) }
+    }
+    start
+}
+
+/// The lines that lint has something to say about.
+priv fn expected_lines(events: Vec<Event>) -> str {
+    let is_needed: Vec<bool> = []
+    let is_silent: Vec<bool> = []
+    for _ in events {
+        is_needed.push(false)
+        is_silent.push(false)
+    }
+    for index in 0..events.len() {
+        if !(events[index] is .Bad) { continue }
+        if silencer(events, index) is .Some(comment) {
+            is_needed[comment] = true
+            is_silent[index] = true
+        }
+    }
+    let lines: Vec<str> = []
+    for index in 0..events.len() {
+        let is_reported = match events[index] {
+            .Good => false
+            .Bad => !is_silent[index]
+            .End => open_range(events, index) is .None
+            _ => !is_needed[index]
+        }
+        if is_reported { lines.push("${index + 1}") }
+    }
+    std.text.join(lines, " ")
+}
+
+priv fn written(events: Vec<Event>, tool: str) -> str {
+    let source: str = ""
+    for event in events {
+        source.push(match event {
+            .Ignore => "% clok-ignore $tool: x\n"
+            .Start => "% clok-ignore-start $tool: x\n"
+            .End => "% clok-ignore-end $tool\n"
+            .All => "% clok-ignore-all $tool: x\n"
+            .Bad => "a( X ) :- b(X,Y).\n"
+            .Good => "a.\n"
+        })
+    }
+    source
+}
+
+/// Turns each end into a comment that has no say over ranges.
+priv fn without_ends(events: Vec<Event>) -> Vec<Event> {
+    let changed: Vec<Event> = []
+    for event in events { changed.push(if event is .End { .All } else { event }) }
+    changed
+}
+
+priv fn reported_lines(events: Vec<Event>) -> str {
+    let source = written(events, "lint/unusedVariable")
+    let lines: Vec<str> = []
+    for diagnostic in lint(source, only([("unusedVariable", .Warn)]), [], []) {
+        lines.push("${clok.syntax.line_number_of(source, diagnostic.span.start)}")
+    }
+    std.text.join(lines, " ")
+}
+
+/// `events` as they are written, but with the statements formatted that nothing in `judged` silences.
+priv fn expected_file(events: Vec<Event>, judged: Vec<Event>) -> str {
+    let text: str = ""
+    for index in 0..events.len() {
+        let is_formatted = events[index] is .Bad && silencer(judged, index) is .None
+        text.push(if is_formatted { "a(X) :- b(X, Y).\n" } else { written([events[index]], "format") })
+    }
+    text
+}
+
+priv fn formatted_file(events: Vec<Event>) -> str {
+    try { std.text.from_utf8_lossy(clok.format.format(written(events, "format"), clok.pretty.Style {})?.view_of()) } catch {
+        clok.format.FormatError.Syntax(_) | clok.format.FormatError.Unfaithful(_) => "failed"
+    }
+}
+
+priv fn assert_like_model(tool: Tool) needs { std.test.Asserts } {
+    let files = verify.spec<Files, Vec<Event>, Event>(Files { tool })
+    let verdict = files.try_explore(.{ name: "suppressions" }).verdict
+    if verdict is .Violated { witness: .Trace { steps, .. }, .. } {
+        std.test.fail_msg("clok differs from the model on this file:\n${written(steps, "TOOL")}")
+    }
+    verdict.assert_proved()
+}
+
+test "lint suppressions do what the model says in every short file" { assert_like_model(.Lint) }
+
+test "format suppressions do what the model says in every short file" { assert_like_model(.Format) }
+
+test "a model that forgets where ranges end is told apart from clok" {
+    for tool in [Tool.Lint, Tool.Format] {
+        let files = verify.spec<Files, Vec<Event>, Event>(Files { tool, forgets_ends: true })
+        let verdict = files.try_explore(.{ name: "forgets ends" }).verdict
+        verify.breaks("forgets ends", verdict, op: .Some("suppression")).assert_caught()
+    }
+}
