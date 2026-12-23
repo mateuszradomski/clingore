@@ -1,0 +1,274 @@
+/// Layout tests. Each case gives a program and exactly how it should look; `check_format` also
+/// formats the result again, so every case doubles as an idempotence test.
+namespace clok.format
+
+priv fn formatted(source: str, style: clok.pretty.Style) -> str {
+    let output = try { format(source, style)? } catch {
+        FormatError.Syntax(diagnostics) => {
+            return "syntax error: ${diagnostics[0].message}"
+        }
+        FormatError.Unfaithful(offset) => return "unfaithful at $offset"
+    }
+    std.text.from_utf8_lossy(output.view_of())
+}
+
+priv fn check_format(source: str, expected: str) {
+    let style = clok.pretty.Style {}
+    let once = formatted(source, style)
+    assert once == expected
+    assert formatted(once, style) == once
+}
+
+test "facts, spacing and one statement per line" {
+    check_format("a.b(1,X ,_).  c( ).", "a.\nb(1, X, _).\nc().\n")
+    check_format("eq (X,Y):-X==Y,X<>1,not   not p.", "eq(X, Y) :- X == Y, X <> 1, not not p.\n")
+    check_format("-a :- -b(1), #true,not #false.", "-a :- -b(1), #true, not #false.\n")
+}
+
+test "an empty or blank file stays empty" {
+    check_format("", "")
+    check_format(" \n\n ", "")
+}
+
+test "empty lines between statements collapse to one and vanish at both ends" {
+    check_format("\n\na.\n\n\n\nb.\nc.\n\n", "a.\n\nb.\nc.\n")
+}
+
+test "arithmetic is spaced, except inside intervals and priorities" {
+    check_format("p(X+1*2,-X,~Y,|X-Y|,2**-1,X\\2).", "p(X + 1 * 2, -X, ~Y, |X - Y|, 2 ** -1, X \\ 2).\n")
+    check_format("p(0..n - 1, (a + b) .. f(c+d)).", "p(0..n-1, (a + b)..f(c + d)).\n")
+    check_format(":~ p. [X+1 @ 2,a]", ":~ p. [X+1@2, a]\n")
+}
+
+test "tuples and pools" {
+    check_format("p((),(a,),(,),(a,b),(a;b)).", "p((), (a,), (,), (a, b), (a; b)).\n")
+    check_format("p(1,2;3;). q(;a).", "p(1, 2; 3;).\nq(; a).\n")
+}
+
+test "a body that does not fit goes below the head, one literal per line" {
+    check_format(
+        "reachable(Source, Target) :- edge(Source, Middle), reachable(Middle, Target), Source != Target.",
+        """
+        reachable(Source, Target) :-
+          edge(Source, Middle),
+          reachable(Middle, Target),
+          Source != Target.
+
+        """,
+    )
+}
+
+test "a constraint lines its body up behind the arrow" {
+    check_format(
+        ":- assigned(Task, Machine), not capable(Machine, Task), not ignored(Task), Machine != none.",
+        """
+        :- assigned(Task, Machine),
+           not capable(Machine, Task),
+           not ignored(Task),
+           Machine != none.
+
+        """,
+    )
+    check_format(
+        ":~ assigned(Task, Machine), cost(Machine, Task, Cost), not is_free_of_charge(Machine). [Cost@2,Task]",
+        """
+        :~ assigned(Task, Machine),
+           cost(Machine, Task, Cost),
+           not is_free_of_charge(Machine). [Cost@2, Task]
+
+        """,
+    )
+}
+
+test "short arguments fill lines, compound ones get a line each" {
+    check_format(
+        "permission(Receiver, OriginalPermission, Giver, OriginalDelay, OriginalDescription, Role).",
+        """
+        permission(
+          Receiver, OriginalPermission, Giver, OriginalDelay, OriginalDescription, Role
+        ).
+
+        """,
+    )
+    check_format(
+        "permission(Receiver, original(Permission, Giver), OriginalDelay, OriginalDescription, Role).",
+        """
+        permission(
+          Receiver,
+          original(Permission, Giver),
+          OriginalDelay,
+          OriginalDescription,
+          Role
+        ).
+
+        """,
+    )
+}
+
+test "a lone tuple opens and closes together with its call" {
+    check_format(
+        "error((\"preference: \", P, \": error: preference specification error, type \", T)) :- p(P, T).",
+        """
+        error((
+          "preference: ", P, ": error: preference specification error, type ", T
+        )) :- p(P, T).
+
+        """,
+    )
+}
+
+test "aggregates and choices break inside their braces" {
+    check_format("3{a(X):b(X)}6. {a;b}. {}. x:-1#count{X:p(X)}=2.", "3 { a(X) : b(X) } 6.\n{ a; b }.\n{}.\nx :- 1 #count { X : p(X) } = 2.\n")
+    check_format(
+        "body(S, M) :- model(M), #sum{W,L:hold(L,M),weighted_literal(B,L,W);W,L:not hold(L,M),weighted_literal(B,-L,W)}>=G.",
+        """
+        body(S, M) :-
+          model(M),
+          #sum {
+            W, L : hold(L, M), weighted_literal(B, L, W);
+            W, L : not hold(L, M), weighted_literal(B, -L, W)
+          } >= G.
+
+        """,
+    )
+}
+
+test "disjunctions stay above the body" {
+    check_format("a|b;c:d,e:-f.", "a | b; c : d, e :- f.\n")
+    check_format(
+        "colour(Node, red, Step) | colour(Node, green, Step) | colour(Node, blue, Step) :- node(Node), step(Step).",
+        """
+        colour(Node, red, Step) |
+        colour(Node, green, Step) |
+        colour(Node, blue, Step) :- node(Node), step(Step).
+
+        """,
+    )
+}
+
+test "directives" {
+    check_format("#show. #show a/1. #show -a/1. #show X:p(X).", "#show.\n#show a/1.\n#show -a/1.\n#show X : p(X).\n")
+    check_format("#show a/1:b. #show a/ %**% 1.", "#show a / 1 : b.\n#show a / %**% 1.\n")
+    check_format("#const n=3.[override]", "#const n = 3. [override]\n")
+    check_format("#external a(X):b(X).[true]", "#external a(X) : b(X). [true]\n")
+    check_format("#heuristic a:b.[1@2,true]", "#heuristic a : b. [1@2, true]\n")
+    check_format("#edge(a,b;c,d):e.", "#edge (a, b; c, d) : e.\n")
+    check_format("#minimize{1@2,X:p(X);3}.#maximise{}.", "#minimize { 1@2, X : p(X); 3 }.\n#maximise {}.\n")
+    check_format("#include<incmode>.#include\"a.lp\".", "#include <incmode>.\n#include \"a.lp\".\n")
+    check_format("#program p(t,k).#defined a/2.#project a/1.", "#program p(t, k).\n#defined a/2.\n#project a/1.\n")
+}
+
+test "scripts are copied byte for byte" {
+    check_format("#script(lua)  \nfunction  f( )\n\treturn 1  \nend\n  #end .", "#script (lua)\nfunction  f( )\n\treturn 1  \nend\n#end.\n")
+    check_format("#script (python) x = 1 #end.", "#script (python) x = 1 #end.\n")
+}
+
+test "theory atoms keep adjacent operators apart" {
+    check_format("&diff{a-b}<= -3.", "&diff { a - b } <= -3.\n")
+    check_format("&p{- -a; :b;1,c:d}.", "&p { - -a; : b; 1, c : d }.\n")
+    check_format("&dom{0.. n-1}=x.", "&dom { 0..n-1 } = x.\n")
+    check_format("&tel{ >? a&<*(b|~c) }.", "&tel { >? a &<* (b |~ c) }.\n")
+    check_format("&s(1){f(a,[b,{c}],(d,),())}.", "&s(1) { f(a, [b, {c}], (d,), ()) }.\n")
+}
+
+test "an empty body keeps its dot apart, or a theory atom would swallow the arrow" {
+    check_format("&diff{x-y}<=3:- .", "&diff { x - y } <= 3 :- .\n")
+    check_format("a:-.", "a :- .\n")
+    check_format(":~.[1]", ":~ . [1]\n")
+}
+
+test "theory definitions always span lines" {
+    check_format(
+        "#theory t{term{- :3,unary;** :2,binary,right};e{};&d/1:term,{<=,>=},e,any;&s/0:e,directive}.",
+        """
+        #theory t {
+          term {
+            - : 3, unary;
+            ** : 2, binary, right
+          };
+          e {};
+          &d/1 : term, {<=, >=}, e, any;
+          &s/0 : e, directive
+        }.
+
+        """,
+    )
+}
+
+test "comments keep their place" {
+    check_format("% top\n\n\n% two\na. % side\n% end", "% top\n\n% two\na. % side\n% end\n")
+    check_format("a:-b, % why b\n c.", "a :-\n  b, % why b\n  c.\n")
+    check_format("a:-b\n % c,\n ,d.", "a :-\n  b,\n  % c,\n  d.\n")
+    check_format("a:-\n\n% first\nb.", "a :-\n  % first\n  b.\n")
+    check_format("{a;b\n% last\n}.", "{\n  a;\n  b\n  % last\n}.\n")
+    check_format("p(%* in *%X%* out *%,Y).", "p(%* in *% X %* out *%, Y).\n")
+    check_format(":- % why\n a.", ":- % why\n   a.\n")
+    check_format("a % one\n | % two\n b.", "a | % one\n% two\nb.\n")
+}
+
+test "an empty line inside a broken body survives" {
+    check_format(
+        "a :-\n  first(Aaaaaaaaaaaaaaaaaaaaaaaaaaaa),\n\n\n  second(Bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb).",
+        "a :-\n  first(Aaaaaaaaaaaaaaaaaaaaaaaaaaaa),\n\n  second(Bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb).\n",
+    )
+}
+
+test "ignored code is left alone" {
+    check_format("% clok-ignore format: table\nm(1,  0).\nn(1,  0).", "% clok-ignore format: table\nm(1,  0).\nn(1, 0).\n")
+    check_format(
+        "% clok-ignore-start format\na( 1 ).   b( 2 ).\n\n\nc( 3 ).\n% clok-ignore-end format\nd( 4 ).",
+        "% clok-ignore-start format\na( 1 ).   b( 2 ).\n\n\nc( 3 ).\n% clok-ignore-end format\nd(4).\n",
+    )
+    check_format("% clok-ignore-all format\na( 1 ).", "% clok-ignore-all format\na( 1 ).")
+    check_format("% clok-ignore lint: not ours\na( 1 ).", "% clok-ignore lint: not ours\na(1).\n")
+}
+
+test "L2BEAT placeholders" {
+    check_format("msig( @self,&$$threshold|orNil ).", "msig(@self, &$$threshold|orNil).\n")
+    check_format("s(X):-X=&blocks*12.", "s(X) :- X = &blocks * 12.\n")
+    // `&blocks.` would make the template engine look for a key that ends in a dot.
+    check_format("s(X):-X=&blocks .", "s(X) :- X = &blocks .\n")
+}
+
+test "style options" {
+    let narrow = clok.pretty.Style { line_width: 12, indent_width: 4, indent_style: .Space }
+    assert formatted("head:-body,more.", narrow) == "head :-\n    body,\n    more.\n"
+    let tabs = clok.pretty.Style { line_width: 12, indent_width: 4, indent_style: .Tab }
+    assert formatted("head:-body,more.", tabs) == "head :-\n\tbody,\n\tmore.\n"
+}
+
+test "normalize drops the byte order mark and carriage returns" {
+    assert std.bytes.eq(normalize(b"\xEF\xBB\xBFa.\r\nb.\r").view_of(), b"a.\nb.\r")
+}
+
+/// Comments and blanks a hostile author could put between any two tokens.
+priv const GAPS: [str; 9] = [
+    " ", "\n", "\n\n\n", " % c\n", "\n% own\n", "\n\n% blank\n\n", " %* in *% ", "\n%* two\n lines *%\n", " %* end *%\n",
+]
+
+priv const PROGRAMS: [str; 6] = [
+    "p ( X , f ( Y ; Z ) , ( a , ) ) :- q ( X ) , not r : s , t ; 1 < X < 3 , X = 1 .. n - 1 .",
+    "{ a ( X ) : b ( X ) , c ; d } = 1 :- #sum+ { W , X : e ( W , X ) ; 2 } >= - 3 .",
+    ":~ a , not b . [ X @ 2 , c ]",
+    "&diff { a - - b : c ; f ( [ d , e ] ) } <= ( 3 , ) :- x .",
+    "a | - b ; c : d :- | X - Y | != Z ** 2 .",
+    "#theory t { u { - : 1 , unary } ; & a / 0 : u , { <= , >= } , u , any } .",
+]
+
+test "comments anywhere never change the program or its second formatting" (seed: u64) {
+    // `format` fails when a token or comment is lost, merged or moved past another.
+    let random = std.rand.seeded(seed)
+    for _ in 0..200 {
+        for program in PROGRAMS {
+            let source: str = ""
+            for token in program.split(" ") {
+                source.push(token)
+                source.push(if random.below(4) == 0 { GAPS[random.below(GAPS.len())] } else { " " })
+            }
+            let style = clok.pretty.Style { line_width: 20 + random.below(80).to_u32() }
+            let once = formatted(source, style)
+            assert !once.starts_with("syntax error") && !once.starts_with("unfaithful")
+            assert formatted(once, style) == once
+        }
+    }
+}

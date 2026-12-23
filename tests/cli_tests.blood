@@ -1,0 +1,124 @@
+/// The whole command on an in-memory file system: exit codes, output, and what ends up on disk.
+namespace clok.cli
+
+priv struct Outcome {
+    code: u8
+    out: str
+    err: str
+}
+
+priv fn run_captured(arguments: Vec<str>) -> Outcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    let code = run(arguments)
+    Outcome { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+}
+
+test "checking reports, writing fixes, and a second run is quiet" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/p/.hidden")?
+        std.sys.Fs.write("/p/a.lp", b"a:-b.\n")?
+        std.sys.Fs.write("/p/notes.txt", b"a:-b.\n")?
+        std.sys.Fs.write("/p/.hidden/b.lp", b"a:-b.\n")?
+
+        let check = run_captured(["format", "/p"])?
+        assert check.code == EXIT_FOUND
+        assert check.out.contains("-a:-b.\n+a :- b.\n")
+        assert std.sys.Fs.read_text("/p/a.lp")? == "a:-b.\n"
+
+        let write = run_captured(["format", "--write", "/p"])?
+        assert write.code == EXIT_OK
+        assert write.out == "Checked 1 file: formatted 1 file.\n"
+        assert std.sys.Fs.read_text("/p/a.lp")? == "a :- b.\n"
+        assert std.sys.Fs.read_text("/p/.hidden/b.lp")? == "a:-b.\n"
+
+        let again = run_captured(["format", "/p"])?
+        assert again.code == EXIT_OK
+        assert again.out == "Checked 1 file: nothing to change.\n"
+    }
+}
+
+test "a file with errors is reported and left alone, the others are formatted" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.write("/bad.lp", b"a :- X.\n")?
+        std.sys.Fs.write("/good.lp", b"a:-b.\n")?
+        let outcome = run_captured(["format", "--write", "/bad.lp", "/good.lp"])?
+        assert outcome.code == EXIT_FOUND
+        assert outcome.err.contains("/bad.lp:1:6 parse")
+        assert std.sys.Fs.read_text("/bad.lp")? == "a :- X.\n"
+        assert std.sys.Fs.read_text("/good.lp")? == "a :- b.\n"
+    }
+}
+
+test "stdin goes to stdout" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Stdio.Capture.feed_text("a:-b.")
+        let outcome = run_captured(["format", "--stdin-file-path", "x.lp"])?
+        assert outcome.code == EXIT_OK
+        assert outcome.out == "a :- b.\n"
+    }
+}
+
+test "flags beat the configuration file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.write("/c.json", b"{\"formatter\":{\"lineWidth\":10,\"indentWidth\":4}}")?
+        std.sys.Stdio.Capture.feed_text("head:-body,more.")
+        let file = run_captured(["format", "--config-path", "/c.json", "-"])?
+        assert file.out == "head :-\n    body,\n    more.\n"
+        std.sys.Stdio.Capture.feed_text("head:-body,more.")
+        let flag = run_captured(["format", "--config-path", "/c.json", "--line-width", "80", "-"])?
+        assert flag.out == "head :- body, more.\n"
+    }
+}
+
+test "mistakes in options and configuration are usage errors" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.write("/typo.json", b"{\"formatter\":{\"lineWidht\":10}}")?
+        assert run_captured(["format", "--config-path", "/typo.json", "-"])?.code == EXIT_USAGE
+        assert run_captured(["format", "--config-path", "/none.json", "-"])?.code == EXIT_USAGE
+        assert run_captured(["format", "--line-width", "0"])?.code == EXIT_USAGE
+        assert run_captured(["format", "--write", "-"])?.code == EXIT_USAGE
+        assert run_captured(["format", "--indent-style", "both"])?.code == EXIT_USAGE
+        assert run_captured(["fromat"])?.code == EXIT_USAGE
+        assert run_captured(["--version"])?.out.starts_with("clok ")
+    }
+}
+
+test "an edit script accounts for every line of both texts, in order" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    for _ in 0..200 {
+        let before: str = ""
+        let after: str = ""
+        for _ in 0..random.below(40) {
+            let line = "${random.below(4)}\n"
+            if random.below(3) > 0 { before.push(line) }
+            if random.below(3) > 0 { after.push(line) }
+        }
+        let old = split_lines(before)
+        let new = split_lines(after)
+        let next_old: u64 = 0
+        let next_new: u64 = 0
+        for edit in diff_lines(before, old, after, new) {
+            if edit.kind is .Keep { assert same_line(before, old[edit.before], after, new[edit.after]) }
+            if !(edit.kind is .Insert) {
+                assert edit.before == next_old
+                next_old += 1
+            }
+            if !(edit.kind is .Remove) {
+                assert edit.after == next_new
+                next_new += 1
+            }
+        }
+        assert next_old == old.len()
+        assert next_new == new.len()
+    }
+}
+
+test "a diff shows changes with their context" {
+    let out = std.bytes.Bytes.new()
+    let palette = clok.diagnostic.Palette { is_enabled: false }
+    push_diff(mut out, palette, "f.lp", "1\n2\n3\n4\n5\n6\n", "1\n2\n3\n4\nx\n6\n")
+    assert std.text.from_utf8_lossy(out.view_of())
+        == "--- f.lp\n+++ f.lp (formatted)\n@@ -2,5 +2,5 @@\n 2\n 3\n 4\n-5\n+x\n 6\n"
+}

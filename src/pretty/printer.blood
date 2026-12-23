@@ -1,0 +1,203 @@
+/// Lays a document out within a line width, in one pass and with bounded look-ahead.
+///
+/// Newlines, indentation and spaces are only requested, and written when text follows. Repeated
+/// requests merge, so the output never has trailing blanks or runs of empty lines, whatever the
+/// document says.
+namespace clok.pretty
+
+@derive(Copy, Eq)
+pub enum IndentStyle { Space, Tab }
+
+@derive(Copy, Eq)
+pub struct Style {
+    pub line_width: u32 = 80
+    pub indent_width: u32 = 2
+    pub indent_style: IndentStyle = .Space
+}
+
+@derive(Copy)
+priv struct Nesting {
+    levels: u32 = 0
+    /// Extra columns that are always spaces, even with tab indentation.
+    aligned: u32 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Mode { Flat, Broken }
+
+pub struct Printer {
+    pub output: std.bytes.Bytes
+    priv style: Style
+    priv column: u32 = 0
+    /// Requested but unwritten: 0 to 2 newlines, and the indentation after them.
+    priv newlines: u32 = 0
+    priv indentation: Nesting = Nesting {}
+    priv has_space: bool = false
+    priv suffixes: Vec<(u32, u32)>
+    priv modes: Vec<Mode>
+    priv nestings: Vec<Nesting>
+}
+
+pub fn Printer.new(style: Style, capacity: u64) -> Printer {
+    assert style.line_width > 0
+    assert style.indent_width > 0
+    let output = std.bytes.Bytes.with_capacity(capacity)
+    Printer { output: move output, style, suffixes: [], modes: [], nestings: [] }
+}
+
+/// Prints one document after whatever was printed before.
+pub fn Printer.print(mut p: Printer, source: [u8], document: Document) {
+    document.assert_balanced()
+    p.modes.clear()
+    p.nestings.clear()
+    p.modes.push(.Broken)
+    p.nestings.push(Nesting {})
+    for index in 0..document.elements.len() {
+        match document.elements[index] {
+            .Text { start, end } => p.write_text(source, start, end)
+            .Space => p.has_space = true
+            .Line(kind) => p.print_line(source, kind)
+            .Indent => {
+                let nesting = p.nesting()
+                nesting.levels += 1
+                p.nestings.push(nesting)
+            }
+            .Align(columns) => {
+                let nesting = p.nesting()
+                nesting.aligned += columns
+                p.nestings.push(nesting)
+            }
+            .Dedent => p.nestings.truncate(p.nestings.len() - 1)
+            .GroupOpen(is_broken) => {
+                let mode = p.group_mode(source, document, index, is_broken)
+                p.modes.push(mode)
+            }
+            .GroupClose => p.modes.truncate(p.modes.len() - 1)
+            .LineSuffix { start, end } => p.suffixes.push((start, end))
+        }
+    }
+    assert p.modes.len() == 1
+    assert p.nestings.len() == 1
+}
+
+/// Ends the current line; `newlines` is 2 to leave an empty line.
+pub fn Printer.end_line(mut p: Printer, source: [u8], newlines: u32) {
+    p.break_line(source, newlines, Nesting {})
+}
+
+/// Finishes the output: exactly one newline at the end, or nothing at all.
+pub fn Printer.finish(mut p: Printer, source: [u8]) {
+    p.write_suffixes(source)
+    if p.output.len() > 0 { p.output.push_byte('\n') }
+}
+
+priv fn Printer.nesting(p: Printer) -> Nesting { p.nestings[p.nestings.len() - 1] }
+
+priv fn Printer.print_line(mut p: Printer, source: [u8], kind: LineKind) {
+    if p.modes[p.modes.len() - 1] is .Flat {
+        assert !(kind is .Hard | .Blank)
+        assert p.suffixes.len() == 0
+        if kind is .Space | .SpaceOrBlank { p.has_space = true }
+        return
+    }
+    let newlines: u32 = if kind is .Blank | .SpaceOrBlank { 2 } else { 1 }
+    let nesting = p.nesting()
+    p.break_line(source, newlines, nesting)
+}
+
+priv fn Printer.break_line(mut p: Printer, source: [u8], newlines: u32, indentation: Nesting) {
+    p.write_suffixes(source)
+    p.has_space = false
+    p.newlines = std.num.max(p.newlines, newlines)
+    p.indentation = indentation
+}
+
+priv fn Printer.write_suffixes(mut p: Printer, source: [u8]) {
+    for index in 0..p.suffixes.len() {
+        let (start, end) = p.suffixes[index]
+        p.has_space = true
+        p.write_text(source, start, end)
+    }
+    p.suffixes.clear()
+}
+
+/// Everything between two tokens is written here, and only here.
+priv fn Printer.write_gap(mut p: Printer) {
+    if p.newlines > 0 && p.output.len() > 0 {
+        for _ in 0..p.newlines { p.output.push_byte('\n') }
+        p.write_indentation()
+    } else if p.has_space && p.output.len() > 0 {
+        p.output.push_byte(' ')
+        p.column += 1
+    }
+    p.newlines = 0
+    p.has_space = false
+}
+
+priv fn Printer.write_indentation(mut p: Printer) {
+    let columns = p.indentation.levels * p.style.indent_width
+    if p.style.indent_style is .Tab {
+        for _ in 0..p.indentation.levels { p.output.push_byte('\t') }
+    } else {
+        for _ in 0..columns { p.output.push_byte(' ') }
+    }
+    for _ in 0..p.indentation.aligned { p.output.push_byte(' ') }
+    p.column = columns + p.indentation.aligned
+}
+
+priv fn Printer.write_text(mut p: Printer, source: [u8], start: u32, end: u32) {
+    assert start < end
+    p.write_gap()
+    let text = source[start.to_u64()..end.to_u64()]
+    p.output.push_bytes(text)
+    let measured = measure(text)
+    p.column = if measured.has_newline { measured.width_last } else { p.column + measured.width_last }
+}
+
+priv fn Printer.group_mode(p: Printer, source: [u8], document: Document, opener: u64, is_broken: bool) -> Mode {
+    if p.modes[p.modes.len() - 1] is .Flat {
+        assert !is_broken
+        return .Flat
+    }
+    if is_broken { return .Broken }
+    if p.fits(source, document, opener) { .Flat } else { .Broken }
+}
+
+/// True when the group at `opener`, printed flat, and the text glued behind it stay within the
+/// line. Looks no further than one line width of text.
+priv fn Printer.fits(p: Printer, source: [u8], document: Document, opener: u64) -> bool {
+    let column = if p.newlines > 0 {
+        p.indentation.levels * p.style.indent_width + p.indentation.aligned
+    } else {
+        p.column
+    }
+    let has_space = p.has_space && p.newlines == 0
+    let depth: u64 = 0
+    // Everything behind the group is laid out broken, so there the next line always ends this one.
+    let is_inside = true
+    let index = opener
+    while index < document.elements.len() {
+        match document.elements[index] {
+            .GroupOpen(_) => { if is_inside { depth += 1 } }
+            .GroupClose => {
+                if is_inside { depth -= 1 }
+                if depth == 0 { is_inside = false }
+            }
+            .Space => has_space = true
+            .Line(kind) => {
+                if !is_inside || kind is .Hard | .Blank { return true }
+                if kind is .Space | .SpaceOrBlank { has_space = true }
+            }
+            .Text { start, end } => {
+                let measured = measure(source[start.to_u64()..end.to_u64()])
+                column += measured.width_first + if has_space { 1 } else { 0 }
+                has_space = false
+                if column > p.style.line_width { return false }
+                if measured.has_newline { return true }
+            }
+            _ => ()
+        }
+        index += 1
+    }
+    true
+}

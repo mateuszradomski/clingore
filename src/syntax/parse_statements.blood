@@ -1,0 +1,346 @@
+/// One function per statement form, dispatched on the first token.
+namespace clok.syntax
+
+pub fn parse_statement(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    match p.kind {
+        .If => parse_constraint(mut p, source)?
+        .WeakIf => parse_weak_constraint(mut p, source)?
+        .KeywordMinimize | .KeywordMaximize => parse_optimize(mut p, source)?
+        .KeywordShow => parse_show(mut p, source)?
+        .KeywordDefined => parse_defined(mut p, source)?
+        .KeywordEdge => parse_edge(mut p, source)?
+        .KeywordHeuristic => parse_heuristic(mut p, source)?
+        .KeywordProject => parse_project(mut p, source)?
+        .KeywordConst => parse_const(mut p, source)?
+        .KeywordScript => parse_script(mut p, source)?
+        .KeywordInclude => parse_include(mut p, source)?
+        .KeywordProgram => parse_program(mut p, source)?
+        .KeywordExternal => parse_external(mut p, source)?
+        .KeywordTheory => parse_theory_statement(mut p, source)?
+        _ => parse_rule(mut p, source)?
+    }
+}
+
+priv fn parse_rule(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    parse_head(mut p, source)?
+    if p.eat(source, .If) {
+        if !(p.kind is .Dot) { parse_body(mut p, source)? }
+        expect_dot(mut p, source, "`,`, `;` or `.`")?
+    } else {
+        expect_dot(mut p, source, "`:-` or `.`")?
+    }
+    p.finish(.Rule, start)
+}
+
+/// The dot that ends a statement. When it is missing the next line usually parses as garbage, so
+/// the error points at the end of what was understood instead.
+priv fn expect_dot(mut p: Parser, source: [u8], wanted: str) fails { SyntaxError } {
+    if p.eat(source, .Dot) { return }
+    let error = p.unexpected(source, wanted)
+    let previous = p.tree.tokens[p.tree.tokens.len() - 1].span
+    let starts_new_line = std.bytes.find_byte(source, previous.end.to_u64(), p.span.start.to_u64(), '\n') < p.span.start.to_u64()
+    if p.fault is .None && starts_new_line {
+        error.span = previous
+        error.message = "This statement is not finished: expected $wanted after it."
+    }
+    fail error
+}
+
+priv fn parse_constraint(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    if !(p.kind is .Dot) { parse_body(mut p, source)? }
+    expect_dot(mut p, source, "`,`, `;` or `.`")?
+    p.finish(.Constraint, start)
+}
+
+priv fn parse_weak_constraint(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    if !(p.kind is .Dot) { parse_body(mut p, source)? }
+    expect_dot(mut p, source, "`,`, `;` or `.`")?
+    if !(p.kind is .LeftBracket) {
+        let error = p.unexpected(source, "`[`")
+        error.hint = .Some("A weak constraint ends with its weight: `:~ body. [weight@priority]`.")
+        fail error
+    }
+    let annotation = p.mark()
+    p.bump(source)
+    parse_weighted_list(mut p, source)?
+    p.expect(source, .RightBracket)?
+    p.finish(.Annotation, annotation)
+    p.finish(.WeakConstraint, start)
+}
+
+priv fn parse_optimize(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    let set = p.mark()
+    p.expect(source, .LeftBrace)?
+    if !(p.kind is .RightBrace) {
+        parse_optimize_element(mut p, source)?
+        while p.eat(source, .Semicolon) { parse_optimize_element(mut p, source)? }
+    }
+    if !(p.kind is .RightBrace) { fail p.unexpected(source, "`;` or `}`") }
+    p.bump(source)
+    p.finish(.BracedSet, set)
+    expect_dot(mut p, source, "`.`")?
+    p.finish(.OptimizeStatement, start)
+}
+
+priv fn parse_optimize_element(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    parse_weighted_list(mut p, source)?
+    if p.eat(source, .Colon) { parse_condition(mut p, source)? }
+    p.finish(.AggregateElement, start)
+}
+
+/// `name/arity` or `-name/arity`
+priv fn parse_signature(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    let _ = p.eat(source, .Minus)
+    p.expect(source, .Identifier)?
+    p.expect(source, .Slash)?
+    p.expect(source, .Number)?
+    p.finish(.Signature, start)
+}
+
+/// `#show a/1.` names a predicate but `#show a/1 : b.` shows a quotient. Only the dot tells them
+/// apart, and clingo refuses to look past a comment.
+priv fn at_signature(p: Parser, source: [u8]) -> bool {
+    let comments: Vec<Comment> = []
+    let kind = p.kind
+    let end = p.span.end.to_u64()
+    let wanted: [TokenKind; 4] = [.Identifier, .Slash, .Number, .Dot]
+    if kind is .Minus {
+        let start = scan_trivia(source, end, mut comments).end
+        let scanned = scan_token(source, start, .Normal)
+        kind = scanned.kind
+        end = scanned.end
+    }
+    for index in 0..wanted.len() {
+        if kind != wanted[index] { return false }
+        let start = scan_trivia(source, end, mut comments).end
+        let scanned = scan_token(source, start, .Normal)
+        if index + 1 < wanted.len() && comments.len() > 0 { return false }
+        kind = scanned.kind
+        end = scanned.end
+    }
+    true
+}
+
+priv fn parse_show(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    if at_signature(p, source) {
+        parse_signature(mut p, source)?
+    } else if !(p.kind is .Dot) {
+        parse_term(mut p, source)?
+        if p.eat(source, .Colon) { parse_body(mut p, source)? }
+    }
+    expect_dot(mut p, source, "`:` or `.`")?
+    p.finish(.ShowStatement, start)
+}
+
+priv fn parse_defined(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    parse_signature(mut p, source)?
+    expect_dot(mut p, source, "`.`")?
+    p.finish(.DefinedStatement, start)
+}
+
+/// `.`, `: .` or `: body .`
+priv fn parse_optional_body(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    if p.eat(source, .Colon) {
+        if !(p.kind is .Dot) { parse_body(mut p, source)? }
+    }
+    expect_dot(mut p, source, "`:` or `.`")?
+}
+
+priv fn parse_edge(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    if !(p.kind is .LeftParen) { fail p.unexpected(source, "`(`") }
+    let arguments = p.span
+    parse_term(mut p, source)?
+    let pairs = p.tree.node(p.pending[p.pending.len() - 1])
+    if !is_edge_list(p.tree, pairs) {
+        fail SyntaxError { message: "`#edge` takes pairs of nodes: `#edge (a, b; c, d).`", span: arguments }
+    }
+    parse_optional_body(mut p, source)?
+    p.finish(.EdgeStatement, start)
+}
+
+priv fn is_edge_list(tree: Tree, node: Node) -> bool {
+    if !(node.kind is .TupleTerm) || node.first_child == NONE { return false }
+    let child = node.first_child
+    while child != NONE {
+        if tree.child_count(child) != 2 { return false }
+        // A trailing comma would make this a tuple rather than a pair.
+        let last = tree.node(child).token_end - 1
+        if tree.token(last).kind is .Comma { return false }
+        child = tree.node(child).next_sibling
+    }
+    true
+}
+
+priv fn parse_atom(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    let span = p.span
+    if !p.kind.starts_term() { fail p.unexpected(source, "an atom") }
+    parse_term(mut p, source)?
+    check_predicate(p, span)?
+    p.finish(.PredicateLiteral, start)
+}
+
+priv fn parse_heuristic(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    parse_atom(mut p, source)?
+    parse_optional_body(mut p, source)?
+    let annotation = p.mark()
+    p.expect(source, .LeftBracket)?
+    parse_weighted_list(mut p, source)?
+    let terms = p.pending[p.pending.len() - 1]
+    if p.tree.child_count(terms) != 2 {
+        fail SyntaxError { message: "A heuristic needs a value and a modifier: `[value@priority, modifier]`.", span: p.span }
+    }
+    p.expect(source, .RightBracket)?
+    p.finish(.Annotation, annotation)
+    p.finish(.HeuristicStatement, start)
+}
+
+priv fn parse_project(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    if at_signature(p, source) {
+        parse_signature(mut p, source)?
+        expect_dot(mut p, source, "`.`")?
+    } else {
+        parse_atom(mut p, source)?
+        parse_optional_body(mut p, source)?
+    }
+    p.finish(.ProjectStatement, start)
+}
+
+priv fn parse_const(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    p.expect(source, .Identifier)?
+    if !(p.kind is .Equal) { fail p.unexpected(source, "`=`") }
+    p.bump(source)
+    let value = p.mark()
+    parse_term(mut p, source)?
+    check_constant(p, source, value)?
+    expect_dot(mut p, source, "`.`")?
+    if p.kind is .LeftBracket {
+        let annotation = p.mark()
+        p.bump(source)
+        expect_word(mut p, source, ["default", "override"], "`default` or `override`")?
+        p.expect(source, .RightBracket)?
+        p.finish(.Annotation, annotation)
+    }
+    p.finish(.ConstStatement, start)
+}
+
+priv fn check_constant(p: Parser, source: [u8], start: Mark) fails { SyntaxError } {
+    for index in start.token.to_u64()..p.tree.tokens.len() {
+        let token = p.tree.tokens[index]
+        if token.kind is .Variable | .Anonymous | .DotDot | .Semicolon {
+            let found = std.text.from_utf8_lossy(text_of(source, token.span))
+            fail SyntaxError { message: "`$found` cannot appear in a constant.", span: token.span }
+        }
+    }
+}
+
+priv fn parse_script(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    let keyword = p.span
+    p.bump(source)
+    p.expect(source, .LeftParen)?
+    p.expect(source, .Identifier)?
+    if !(p.kind is .RightParen) { fail p.unexpected(source, "`)`") }
+
+    let code_start = p.span.end.to_u64()
+    let .Some(code_end) = script_code_end(source, code_start) else {
+        fail SyntaxError { message: "This script is never closed.", span: keyword, hint: .Some("Scripts end with `#end.`") }
+    }
+    let comment_end = p.tree.comments.len().to_u32()
+    p.tree.tokens.push(Token { kind: .RightParen, span: p.span, comment_end })
+    p.kind = .ScriptCode
+    p.span = trimmed_code(source, code_start, code_end)
+    p.bump(source)
+
+    p.expect(source, .KeywordEnd)?
+    expect_dot(mut p, source, "`.`")?
+    p.finish(.ScriptStatement, start)
+}
+
+/// clingo ignores blanks after `)` and before `#end`, so they are whitespace, not code.
+priv fn trimmed_code(source: [u8], from: u64, to: u64) -> Span {
+    let start = from
+    let end = to
+    while start < end && is_blank(source[start]) { start += 1 }
+    while end > start && is_blank(source[end - 1]) { end -= 1 }
+    span_of(start, end)
+}
+
+priv fn is_blank(byte: u8) -> bool {
+    byte == ' ' || byte == '\t' || byte == '\r'
+}
+
+priv fn parse_include(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    if p.eat(source, .Less) {
+        p.expect(source, .Identifier)?
+        p.expect(source, .Greater)?
+    } else {
+        if !(p.kind is .String) { fail p.unexpected(source, "a file name in quotes") }
+        p.bump(source)
+    }
+    expect_dot(mut p, source, "`.`")?
+    p.finish(.IncludeStatement, start)
+}
+
+priv fn parse_program(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    p.expect(source, .Identifier)?
+    if p.kind is .LeftParen {
+        let arguments = p.mark()
+        p.bump(source)
+        if !(p.kind is .RightParen) { parse_parameter_names(mut p, source)? }
+        p.expect(source, .RightParen)?
+        p.finish(.ArgumentList, arguments)
+    }
+    expect_dot(mut p, source, "`.`")?
+    p.finish(.ProgramStatement, start)
+}
+
+priv fn parse_parameter_names(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    while true {
+        if !(p.kind is .Identifier) { fail p.unexpected(source, "a parameter name") }
+        p.leaf(source, .NameTerm)
+        if !p.eat(source, .Comma) { break }
+    }
+    p.finish(.TermList, start)
+}
+
+priv fn parse_external(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    p.bump(source)
+    parse_atom(mut p, source)?
+    parse_optional_body(mut p, source)?
+    if p.kind is .LeftBracket {
+        let annotation = p.mark()
+        p.bump(source)
+        parse_term(mut p, source)?
+        p.expect(source, .RightBracket)?
+        p.finish(.Annotation, annotation)
+    }
+    p.finish(.ExternalStatement, start)
+}

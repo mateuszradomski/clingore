@@ -1,0 +1,214 @@
+/// The vocabulary of the clingo language: every token and node the syntax tree can hold.
+/// Mirrors the grammar of clingo 5.8 (`libgringo/src/input/nongroundgrammar.yy`).
+namespace clok.syntax
+
+@derive(Copy, Eq)
+pub enum TokenKind {
+    EndOfFile
+    Unknown
+
+    Identifier
+    Variable
+    Anonymous
+    Number
+    String
+    /// An L2BEAT-style template hole such as `&$threshold|orNil`, accepted where a term may start.
+    Placeholder
+    Not
+
+    Dot
+    DotDot
+    Comma
+    Semicolon
+    Colon
+    If
+    WeakIf
+    Pipe
+    LeftParen
+    RightParen
+    LeftBrace
+    RightBrace
+    LeftBracket
+    RightBracket
+
+    Plus
+    Minus
+    Star
+    StarStar
+    Slash
+    Backslash
+    Caret
+    Question
+    Ampersand
+    Tilde
+    At
+
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+    Equal
+    NotEqual
+
+    /// Any operator inside `&atom { .. }`; its meaning comes from a `#theory` definition.
+    TheoryOperator
+
+    KeywordTrue
+    KeywordFalse
+    KeywordInfimum
+    KeywordSupremum
+    KeywordSum
+    KeywordSumPlus
+    KeywordMin
+    KeywordMax
+    KeywordCount
+    KeywordShow
+    KeywordDefined
+    KeywordEdge
+    KeywordHeuristic
+    KeywordProject
+    KeywordConst
+    KeywordMinimize
+    KeywordMaximize
+    KeywordProgram
+    KeywordExternal
+    KeywordInclude
+    KeywordTheory
+    KeywordScript
+    KeywordEnd
+    ScriptCode
+}
+
+@derive(Copy, Eq)
+pub enum NodeKind {
+    Root
+
+    Rule
+    Constraint
+    WeakConstraint
+    OptimizeStatement
+    ShowStatement
+    DefinedStatement
+    EdgeStatement
+    HeuristicStatement
+    ProjectStatement
+    ConstStatement
+    ScriptStatement
+    IncludeStatement
+    ProgramStatement
+    ExternalStatement
+    TheoryStatement
+    /// A statement that did not parse; its tokens are kept so the tree stays lossless.
+    InvalidStatement
+
+    Body
+    Condition
+    Disjunction
+    ConditionalLiteral
+    BooleanLiteral
+    PredicateLiteral
+    ComparisonLiteral
+    Aggregate
+    AggregateElement
+    /// `{ .. ; .. }`: the element list shared by aggregates, choices, theories and optimization.
+    BracedSet
+    TheoryAtom
+    TheoryElement
+    Signature
+    /// `[weight@priority, terms]` and the other bracketed annotations after a statement's dot.
+    Annotation
+
+    NameTerm
+    VariableTerm
+    AnonymousTerm
+    ConstantTerm
+    PlaceholderTerm
+    FunctionTerm
+    ArgumentList
+    TupleTerm
+    AbsoluteTerm
+    UnaryTerm
+    BinaryTerm
+    IntervalTerm
+    PriorityTerm
+    /// Comma separated terms: one alternative of a pool, or all arguments when there is no pool.
+    TermList
+
+    TheoryOperation
+    TheoryList
+    TheorySet
+
+    TheoryTermDefinition
+    TheoryOperatorDefinition
+    TheoryOperatorList
+    TheoryAtomDefinition
+}
+
+pub fn TokenKind.is_comparison(kind: TokenKind) -> bool {
+    kind is .Less | .LessEqual | .Greater | .GreaterEqual | .Equal | .NotEqual
+}
+
+pub fn TokenKind.is_aggregate_function(kind: TokenKind) -> bool {
+    kind is .KeywordSum | .KeywordSumPlus | .KeywordMin | .KeywordMax | .KeywordCount
+}
+
+pub fn TokenKind.starts_set(kind: TokenKind) -> bool {
+    kind is .LeftBrace || kind.is_aggregate_function()
+}
+
+pub fn TokenKind.starts_term(kind: TokenKind) -> bool {
+    match kind {
+        .Identifier | .Variable | .Anonymous | .Number | .String | .Placeholder => true
+        .KeywordInfimum | .KeywordSupremum => true
+        .Minus | .Tilde | .At | .LeftParen | .Pipe | .Ampersand => true
+        _ => false
+    }
+}
+
+pub fn TokenKind.opens_scope(kind: TokenKind) -> bool {
+    match kind {
+        .LeftParen | .LeftBrace | .LeftBracket | .If | .WeakIf | .Colon => true
+        _ => false
+    }
+}
+
+/// How a token is named in an error message.
+pub fn TokenKind.describe(kind: TokenKind) -> str {
+    match kind {
+        .EndOfFile => "the end of the file"
+        .Unknown => "an unexpected character"
+        .Identifier => "a name"
+        .Variable => "a variable"
+        .Anonymous => "`_`"
+        .Number => "a number"
+        .String => "a string"
+        .Placeholder => "a template placeholder"
+        .Not => "`not`"
+        .Dot => "`.`"
+        .DotDot => "`..`"
+        .Comma => "`,`"
+        .Semicolon => "`;`"
+        .Colon => "`:`"
+        .If => "`:-`"
+        .WeakIf => "`:~`"
+        .Pipe => "`|`"
+        .LeftParen => "`(`"
+        .RightParen => "`)`"
+        .LeftBrace => "`{`"
+        .RightBrace => "`}`"
+        .LeftBracket => "`[`"
+        .RightBracket => "`]`"
+        .Slash => "`/`"
+        .At => "`@`"
+        .Equal => "`=`"
+        .Less => "`<`"
+        .Greater => "`>`"
+        .Ampersand => "`&`"
+        .KeywordEnd => "`#end`"
+        .TheoryOperator => "a theory operator"
+        .ScriptCode => "script code"
+        .Plus | .Minus | .Star | .StarStar | .Backslash | .Caret | .Question | .Tilde => "an operator"
+        .LessEqual | .GreaterEqual | .NotEqual => "a comparison"
+        _ => "a keyword"
+    }
+}

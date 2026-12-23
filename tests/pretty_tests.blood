@@ -1,0 +1,101 @@
+/// Printer tests on hand built documents, independent of clingo.
+namespace clok.pretty
+
+/// Prints `[a, b, ..]` from single letters, one group, breaking after each comma.
+priv fn list_document(letters: u32, line: LineKind) -> Document {
+    let d = Document.new()
+    d.open_group()
+    d.text(0, 1)
+    d.indent()
+    d.line(.Soft)
+    for index in 0..letters {
+        d.text(2 + index, 3 + index)
+        if index + 1 < letters {
+            d.text(1, 2)
+            d.line(line)
+        }
+    }
+    d.dedent()
+    d.line(.Soft)
+    d.text(0, 1)
+    d.close_group()
+    d
+}
+
+priv const SOURCE: str = "|,abcdefgh"
+
+priv fn printed(document: Document, width: u32) -> str {
+    let p = Printer.new(Style { line_width: width }, 64)
+    p.print(SOURCE, document)
+    p.finish(SOURCE)
+    std.text.from_utf8_lossy(p.output.view_of())
+}
+
+test "a group is flat exactly when it fits" {
+    let document = list_document(3, .Space)
+    assert printed(document, 9) == "|a, b, c|\n"
+    assert printed(document, 8) == "|\n  a,\n  b,\n  c\n|\n"
+}
+
+test "a hard line breaks every group around it" {
+    let d = Document.new()
+    d.open_group()
+    d.text(2, 3)
+    d.line(.Space)
+    d.open_group()
+    d.text(3, 4)
+    d.line(.Hard)
+    d.text(4, 5)
+    d.close_group()
+    d.close_group()
+    assert printed(d, 80) == "a\nb\nc\n"
+}
+
+test "groups between items fill the line" {
+    let d = Document.new()
+    for index in 0..6u32 {
+        if index > 0 {
+            d.open_group()
+            d.line(.Space)
+            d.close_group()
+        }
+        d.text(2 + index, 3 + index)
+    }
+    assert printed(d, 5) == "a b c\nd e f\n"
+}
+
+test "requested newlines merge and spaces at line ends disappear" {
+    let d = Document.new()
+    d.space()
+    d.text(2, 3)
+    d.space()
+    d.line(.Hard)
+    d.line(.Blank)
+    d.line(.Hard)
+    d.space()
+    d.text(3, 4)
+    d.space()
+    d.line(.Hard)
+    assert printed(d, 80) == "a\n\nb\n"
+}
+
+test "a suffix waits for the end of the line and breaks it" {
+    let d = Document.new()
+    d.open_group()
+    d.text(2, 3)
+    d.line_suffix(4, 6)
+    d.text(1, 2)
+    d.line(.Space)
+    d.text(3, 4)
+    d.close_group()
+    assert printed(d, 80) == "a, cd\nb\n"
+}
+
+test "text is measured in columns" {
+    assert measure("abc").width_last == 3
+    assert measure("żółć").width_last == 4
+    assert measure("日本").width_last == 4
+    assert measure(b"e\xCC\x81").width_last == 1
+    let two_lines = measure("abc\nde")
+    assert two_lines.width_first == 3 && two_lines.width_last == 2
+}

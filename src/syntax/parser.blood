@@ -1,0 +1,182 @@
+/// Parser state and the primitives every grammar rule is built from. Finished nodes wait on
+/// `pending` until their parent finishes and adopts them; that makes wrapping an existing node
+/// (`a` becoming the left side of `a + b`) free, and keeps the parser free of recursion.
+namespace clok.syntax
+
+pub struct SyntaxError {
+    pub message: str
+    pub span: Span
+    pub hint: Option<str> = .None
+}
+
+/// Remembers where a node begins: its first token, and the first pending child it will adopt.
+@derive(Copy)
+pub struct Mark {
+    pub token: u32
+    pub pending: u32
+}
+
+pub struct Parser {
+    pub tree: Tree
+    pub diagnostics: Vec<clok.diagnostic.Diagnostic>
+    /// Finished nodes without a parent yet, oldest first.
+    pub pending: Vec<u32>
+    pub frames: Vec<TermFrame>
+    /// The next token, not yet part of the tree.
+    pub kind: TokenKind = .EndOfFile
+    pub span: Span
+    pub fault: LexFault = .None
+    pub mode: LexMode = .Normal
+}
+
+pub struct Parsed {
+    pub tree: Tree
+    pub diagnostics: Vec<clok.diagnostic.Diagnostic>
+}
+
+pub fn parse(source: [u8]) -> Parsed {
+    assert source.len() < NONE.to_u64()
+    let tree = Tree { tokens: Vec.with_capacity(source.len() / 4 + 1), comments: [], nodes: Vec.with_capacity(source.len() / 3 + 1) }
+    let parser = Parser { tree: move tree, diagnostics: [], pending: [], frames: [], span: span_of(0, 0) }
+    parser.scan(source, 0)
+    let root = parser.mark()
+    while !(parser.kind is .EndOfFile) {
+        parse_statement_or_recover(mut parser, source)
+    }
+    parser.bump(source)
+    parser.finish(.Root, root)
+    assert parser.pending.len() == 1
+    Parsed { tree: move parser.tree, diagnostics: move parser.diagnostics }
+}
+
+priv fn parse_statement_or_recover(mut p: Parser, source: [u8]) {
+    let start = p.mark()
+    try {
+        parse_statement(mut p, source)?
+    } catch {
+        SyntaxError { message, span, hint } => {
+            p.diagnostics.push(clok.diagnostic.Diagnostic { category: "parse", message, span, hint })
+            skip_statement(mut p, source)
+            p.finish(.InvalidStatement, start)
+        }
+    }
+    assert p.pending.len() == start.pending.to_u64() + 1
+    assert p.frames.len() == 0
+}
+
+/// Like clingo, resume after the next dot.
+priv fn skip_statement(mut p: Parser, source: [u8]) {
+    p.mode = .Normal
+    p.frames.clear()
+    while !(p.kind is .Dot | .EndOfFile) { p.bump(source) }
+    if p.kind is .Dot { p.bump(source) }
+}
+
+pub fn Parser.mark(p: Parser) -> Mark {
+    Mark { token: p.tree.tokens.len().to_u32(), pending: p.pending.len().to_u32() }
+}
+
+/// Marks the start of a node whose first child is already finished.
+pub fn Parser.mark_before_last(p: Parser) -> Mark {
+    assert p.pending.len() > 0
+    let index = p.pending.len() - 1
+    let node = p.tree.node(p.pending[index])
+    Mark { token: node.token_start, pending: index.to_u32() }
+}
+
+/// Loads the token after `from` into the lookahead slot.
+pub fn Parser.scan(mut p: Parser, source: [u8], from: u64) {
+    let trivia = scan_trivia(source, from, mut p.tree.comments)
+    if trivia.unterminated is .Some(at) {
+        p.diagnostics.push(clok.diagnostic.Diagnostic {
+            category: "parse"
+            message: "This block comment is never closed."
+            span: span_of(at, at + 2)
+            hint: .Some("A `%` inside a block comment hides everything up to the end of its line, including `*%`.")
+        })
+    }
+    let scanned = scan_token(source, trivia.end, p.mode)
+    p.kind = scanned.kind
+    p.fault = scanned.fault
+    p.span = span_of(trivia.end, scanned.end)
+}
+
+/// Moves the lookahead token into the tree. `p.mode` decides how the one after it is read.
+pub fn Parser.bump(mut p: Parser, source: [u8]) {
+    let comment_end = p.tree.comments.len().to_u32()
+    p.tree.tokens.push(Token { kind: p.kind, span: p.span, comment_end })
+    if !(p.kind is .EndOfFile) {
+        let end = p.span.end.to_u64()
+        p.scan(source, end)
+    }
+}
+
+pub fn Parser.eat(mut p: Parser, source: [u8], kind: TokenKind) -> bool {
+    if p.kind != kind { return false }
+    p.bump(source)
+    true
+}
+
+pub fn Parser.expect(mut p: Parser, source: [u8], kind: TokenKind) fails { SyntaxError } {
+    if p.kind == kind {
+        p.bump(source)
+    } else {
+        fail p.unexpected(source, kind.describe())
+    }
+}
+
+/// Builds the error for the lookahead token; `wanted` completes "Expected ..".
+pub fn Parser.unexpected(p: Parser, source: [u8], wanted: str) -> SyntaxError {
+    let found = std.text.from_utf8_lossy(text_of(source, p.span))
+    match p.fault {
+        .UnterminatedString => SyntaxError {
+            message: "This string is never closed.", span: p.span
+            hint: .Some("Strings cannot span lines; write `\\n` for a line break.")
+        }
+        .InvalidEscape => SyntaxError {
+            message: "This string contains an unknown escape sequence.", span: p.span
+            hint: .Some("clingo only knows `\\n`, `\\\\` and `\\\"`.")
+        }
+        .UnknownKeyword => SyntaxError { message: "`$found` is not a clingo directive.", span: p.span }
+        .UnexpectedCharacter => SyntaxError { message: "Unexpected character `$found`.", span: p.span }
+        .None => {
+            let name = if p.kind is .EndOfFile { p.kind.describe() } else { "`$found`" }
+            SyntaxError { message: "Expected $wanted but found $name.", span: p.span }
+        }
+    }
+}
+
+/// Finishes a node over every token and pending node since `start`.
+pub fn Parser.finish(mut p: Parser, kind: NodeKind, start: Mark) {
+    let index = p.tree.nodes.len().to_u32()
+    let token_end = p.tree.tokens.len().to_u32()
+    let first = start.pending.to_u64()
+    assert start.token < token_end
+    assert first <= p.pending.len()
+
+    let next_sibling = NONE
+    let position = p.pending.len()
+    while position > first {
+        position -= 1
+        let child = p.pending[position]
+        p.tree.nodes[child.to_u64()].parent = index
+        p.tree.nodes[child.to_u64()].next_sibling = next_sibling
+        next_sibling = child
+    }
+    p.pending.truncate(first)
+    p.pending.push(index)
+    p.tree.nodes.push(Node {
+        kind, token_start: start.token, token_end, parent: NONE, first_child: next_sibling, next_sibling: NONE
+    })
+}
+
+/// A node made of the lookahead token alone.
+pub fn Parser.leaf(mut p: Parser, source: [u8], kind: NodeKind) {
+    let start = p.mark()
+    p.bump(source)
+    p.finish(kind, start)
+}
+
+pub fn Parser.at_word(p: Parser, source: [u8], word: str) -> bool {
+    p.kind is .Identifier && std.bytes.eq(text_of(source, p.span), word)
+}

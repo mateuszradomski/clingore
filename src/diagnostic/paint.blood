@@ -1,0 +1,25 @@
+/// Terminal colour, off when nobody is there to see it.
+namespace clok.diagnostic
+
+@derive(Copy, Eq)
+pub enum Colour { Red, Green, Yellow, Blue, Dim, Bold }
+
+@derive(Copy)
+pub struct Palette { pub is_enabled: bool }
+
+pub fn Palette.paint(palette: Palette, mut out: std.bytes.Bytes, colour: Colour, text: [u8]) {
+    if palette.is_enabled { out.push_str(escape_of(colour)) }
+    out.push_bytes(text)
+    if palette.is_enabled { out.push_str("\x1b[0m") }
+}
+
+priv fn escape_of(colour: Colour) -> str {
+    match colour {
+        .Red => "\x1b[31m"
+        .Green => "\x1b[32m"
+        .Yellow => "\x1b[33m"
+        .Blue => "\x1b[34m"
+        .Dim => "\x1b[2m"
+        .Bold => "\x1b[1m"
+    }
+}

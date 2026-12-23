@@ -1,0 +1,138 @@
+/// A Wadler style document: text, lines that may stay flat, nesting, and groups that choose
+/// between the two. It knows nothing about clingo.
+///
+/// The classic algebra is a tree (`group (nest 2 (text "a" <> line <> text "b"))`). Here the same
+/// document is stored in the order it prints, with explicit open and close marks, so building and
+/// printing are plain loops over one array:
+///
+///     text x      Text            nest i d    Indent .. Dedent
+///     line        Line(.Space)    align n d   Align(n) .. Dedent
+///     softline    Line(.Soft)     group d     GroupOpen .. GroupClose
+///
+/// `Hard` lines and `BreakParent` can never be flat, so they break every group around them.
+/// Filling (as many items per line as fit) needs no primitive of its own: it is `group line`
+/// between the items.
+namespace clok.pretty
+
+@derive(Copy, Eq)
+pub enum LineKind {
+    /// Nothing when flat.
+    Soft
+    /// One space when flat.
+    Space
+    /// One space when flat; when broken, keeps an empty line from the source.
+    SpaceOrBlank
+    Hard
+    /// A hard line followed by an empty line.
+    Blank
+}
+
+@derive(Copy)
+pub enum Element {
+    /// A slice of the source text.
+    Text { start: u32, end: u32 }
+    /// A space, dropped at either end of a line.
+    Space
+    Line(LineKind)
+    Indent
+    Align(u32)
+    /// Closes the innermost `Indent` or `Align`.
+    Dedent
+    GroupOpen { is_broken: bool }
+    GroupClose
+    /// Text held back until the current line ends: a trailing comment.
+    LineSuffix { start: u32, end: u32 }
+}
+
+pub struct Document {
+    pub elements: Vec<Element>
+    priv open_groups: Vec<u32>
+    priv nesting: u64 = 0
+    /// The current line ends in a comment or must end here: nothing else may follow on it.
+    priv is_line_over: bool = false
+}
+
+pub fn Document.new() -> Document { Document { elements: [], open_groups: [] } }
+
+pub fn Document.clear(mut d: Document) {
+    d.assert_balanced()
+    d.elements.clear()
+    d.is_line_over = false
+}
+
+pub fn Document.assert_balanced(d: Document) {
+    assert d.open_groups.len() == 0
+    assert d.nesting == 0
+}
+
+pub fn Document.text(mut d: Document, start: u32, end: u32) {
+    assert start <= end
+    if start < end { d.elements.push(.Text { start, end }) }
+}
+
+pub fn Document.space(mut d: Document) { d.elements.push(.Space) }
+
+pub fn Document.line(mut d: Document, kind: LineKind) {
+    d.elements.push(.Line(kind))
+    if d.is_line_over || kind is .Hard | .Blank { d.break_parent() }
+    d.is_line_over = false
+}
+
+/// Holds text back until the current line ends, which the next `line` will make sure of.
+pub fn Document.line_suffix(mut d: Document, start: u32, end: u32) {
+    assert start < end
+    d.elements.push(.LineSuffix { start, end })
+    d.is_line_over = true
+}
+
+/// Text that runs to the end of its line, like a `%` comment.
+pub fn Document.line_text(mut d: Document, start: u32, end: u32) {
+    d.text(start, end)
+    d.end_line_here()
+}
+
+/// Whatever line comes next will break.
+pub fn Document.end_line_here(mut d: Document) { d.is_line_over = true }
+
+pub fn Document.is_line_taken(d: Document) -> bool { d.is_line_over }
+
+pub fn Document.indent(mut d: Document) {
+    d.nesting += 1
+    d.elements.push(.Indent)
+}
+
+pub fn Document.align(mut d: Document, columns: u32) {
+    d.nesting += 1
+    d.elements.push(.Align(columns))
+}
+
+pub fn Document.dedent(mut d: Document) {
+    assert d.nesting > 0
+    d.nesting -= 1
+    d.elements.push(.Dedent)
+}
+
+pub fn Document.open_group(mut d: Document) {
+    d.open_groups.push(d.elements.len().to_u32())
+    d.elements.push(.GroupOpen { is_broken: false })
+}
+
+pub fn Document.close_group(mut d: Document) {
+    assert d.open_groups.len() > 0
+    let last = d.open_groups.len() - 1
+    let opener = d.open_groups[last].to_u64()
+    d.open_groups.truncate(last)
+    d.elements.push(.GroupClose)
+    if d.elements[opener] is .GroupOpen(is_broken) && is_broken { d.break_parent() }
+}
+
+/// Forces the innermost open group to break; closing it passes that on outwards.
+pub fn Document.break_parent(mut d: Document) {
+    if d.open_groups.len() == 0 { return }
+    let opener = d.open_groups[d.open_groups.len() - 1].to_u64()
+    d.elements[opener] = .GroupOpen { is_broken: true }
+}
+
+pub fn Document.ends_with_space(d: Document) -> bool {
+    d.elements.len() > 0 && d.elements[d.elements.len() - 1] is .Space
+}

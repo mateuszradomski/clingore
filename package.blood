@@ -1,0 +1,7 @@
+/// `clok`: formatter (and, later, linter) for clingo answer set programs.
+Package {
+    name: "clok"
+    version: "0.1.0"
+    src: "."
+    entry: "clok.main"
+}

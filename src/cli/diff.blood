@@ -1,0 +1,211 @@
+/// A line diff (Myers' greedy algorithm) printed as a unified patch.
+namespace clok.cli
+
+@derive(Copy, Eq)
+priv enum EditKind { Keep, Remove, Insert }
+
+@derive(Copy)
+priv struct Edit {
+    kind: EditKind
+    /// Line indices in the old and new text; the one that does not apply is where it would go.
+    before: u64
+    after: u64
+}
+
+/// Work grows with the square of the number of differences. Past this many, the changed part
+/// is shown as replaced outright, which is what such a diff looks like anyway.
+priv const DIFFERENCES_MAX: u64 = 1024
+priv const CONTEXT_LINES: u64 = 3
+
+pub fn push_diff(
+    mut out: std.bytes.Bytes, palette: clok.diagnostic.Palette, path: str, before: [u8], after: [u8],
+) {
+    let old = split_lines(before)
+    let new = split_lines(after)
+    let edits = diff_lines(before, old, after, new)
+    palette.paint(mut out, .Bold, "--- $path\n+++ $path (formatted)\n")
+    let index: u64 = 0
+    while index < edits.len() {
+        if edits[index].kind is .Keep {
+            index += 1
+            continue
+        }
+        let start = if index > CONTEXT_LINES { index - CONTEXT_LINES } else { 0 }
+        let end = hunk_end(edits, index)
+        push_hunk_header(mut out, palette, edits, start, end)
+        for position in start..end {
+            let edit = edits[position]
+            match edit.kind {
+                .Keep => push_diff_line(mut out, palette, .Dim, " ", clok.syntax.text_of(before, old[edit.before]))
+                .Remove => push_diff_line(mut out, palette, .Red, "-", clok.syntax.text_of(before, old[edit.before]))
+                .Insert => push_diff_line(mut out, palette, .Green, "+", clok.syntax.text_of(after, new[edit.after]))
+            }
+        }
+        index = end
+    }
+    if before.len() > 0 && before[before.len() - 1] != '\n' {
+        palette.paint(mut out, .Dim, "\\ The original has no newline at its end")
+        out.push_byte('\n')
+    }
+}
+
+priv fn push_diff_line(
+    mut out: std.bytes.Bytes, palette: clok.diagnostic.Palette, colour: clok.diagnostic.Colour, sign: str, line: [u8],
+) {
+    let text = std.bytes.Bytes.with_capacity(line.len() + 1)
+    text.push_str(sign)
+    text.push_bytes(line)
+    palette.paint(mut out, colour, text.view_of())
+    out.push_byte('\n')
+}
+
+/// Changes closer together than their context share a hunk.
+priv fn hunk_end(edits: Vec<Edit>, first: u64) -> u64 {
+    let last_change = first
+    let index = first
+    while index < edits.len() && index <= last_change + 2 * CONTEXT_LINES {
+        if !(edits[index].kind is .Keep) { last_change = index }
+        index += 1
+    }
+    std.num.min(edits.len(), last_change + CONTEXT_LINES + 1)
+}
+
+priv fn push_hunk_header(
+    mut out: std.bytes.Bytes, palette: clok.diagnostic.Palette, edits: Vec<Edit>, start: u64, end: u64,
+) {
+    let removed: u64 = 0
+    let inserted: u64 = 0
+    for index in start..end {
+        if !(edits[index].kind is .Insert) { removed += 1 }
+        if !(edits[index].kind is .Remove) { inserted += 1 }
+    }
+    let old_line = edits[start].before + if removed > 0 { 1 } else { 0 }
+    let new_line = edits[start].after + if inserted > 0 { 1 } else { 0 }
+    palette.paint(mut out, .Blue, "@@ -$old_line,$removed +$new_line,$inserted @@")
+    out.push_byte('\n')
+}
+
+priv fn split_lines(text: [u8]) -> Vec<clok.syntax.Span> {
+    let lines: Vec<clok.syntax.Span> = []
+    let start: u64 = 0
+    while start < text.len() {
+        let end = std.bytes.find_byte(text, start, text.len(), '\n')
+        lines.push(clok.syntax.span_of(start, end))
+        start = end + 1
+    }
+    lines
+}
+
+priv fn diff_lines(
+    before: [u8], old: Vec<clok.syntax.Span>, after: [u8], new: Vec<clok.syntax.Span>,
+) -> Vec<Edit> {
+    let shorter = std.num.min(old.len(), new.len())
+    let prefix: u64 = 0
+    while prefix < shorter && same_line(before, old[prefix], after, new[prefix]) { prefix += 1 }
+    let suffix: u64 = 0
+    while suffix < shorter - prefix
+        && same_line(before, old[old.len() - 1 - suffix], after, new[new.len() - 1 - suffix]) { suffix += 1 }
+
+    let edits: Vec<Edit> = Vec.with_capacity(old.len() + new.len())
+    for index in 0..prefix { edits.push(Edit { kind: .Keep, before: index, after: index }) }
+    let middle = Area {
+        old_start: prefix, old_count: old.len() - prefix - suffix
+        new_start: prefix, new_count: new.len() - prefix - suffix
+    }
+    push_middle(mut edits, before, old, after, new, middle)
+    for index in 0..suffix {
+        edits.push(Edit { kind: .Keep, before: old.len() - suffix + index, after: new.len() - suffix + index })
+    }
+    edits
+}
+
+priv fn same_line(before: [u8], old: clok.syntax.Span, after: [u8], new: clok.syntax.Span) -> bool {
+    std.bytes.eq(clok.syntax.text_of(before, old), clok.syntax.text_of(after, new))
+}
+
+@derive(Copy)
+priv struct Area {
+    old_start: u64
+    old_count: u64
+    new_start: u64
+    new_count: u64
+}
+
+/// Row `d` of the trace holds, for each diagonal reachable with `d` differences, how many old
+/// lines the furthest path has consumed. Rows are packed: row `d` has `d + 1` entries.
+priv fn push_middle(
+    mut edits: Vec<Edit>, before: [u8], old: Vec<clok.syntax.Span>, after: [u8], new: Vec<clok.syntax.Span>,
+    area: Area,
+) {
+    let trace: Vec<u64> = []
+    for differences in 0..=DIFFERENCES_MAX {
+        for slot in 0..=differences {
+            let x = furthest_start(trace, differences, slot)
+            // On diagonal k = 2 * slot - differences, y = x - k.
+            let y = x + differences - 2 * slot
+            while x < area.old_count && y < area.new_count
+                && same_line(before, old[area.old_start + x], after, new[area.new_start + y]) {
+                x += 1
+                y += 1
+            }
+            trace.push(x)
+            if x >= area.old_count && y >= area.new_count {
+                return push_path(mut edits, trace, differences, slot, area)
+            }
+        }
+    }
+    for index in 0..area.old_count {
+        edits.push(Edit { kind: .Remove, before: area.old_start + index, after: area.new_start })
+    }
+    for index in 0..area.new_count {
+        edits.push(Edit { kind: .Insert, before: area.old_start + area.old_count, after: area.new_start + index })
+    }
+}
+
+priv fn row_start(differences: u64) -> u64 { differences * (differences + 1) / 2 }
+
+/// True when the best way onto this diagonal inserts a new line rather than removing an old one.
+priv fn arrives_by_insert(trace: Vec<u64>, differences: u64, slot: u64) -> bool {
+    assert differences > 0
+    if slot == 0 { return true }
+    if slot == differences { return false }
+    let row = row_start(differences - 1)
+    trace[row + slot - 1] < trace[row + slot]
+}
+
+priv fn furthest_start(trace: Vec<u64>, differences: u64, slot: u64) -> u64 {
+    if differences == 0 { return 0 }
+    let row = row_start(differences - 1)
+    if arrives_by_insert(trace, differences, slot) { trace[row + slot] } else { trace[row + slot - 1] + 1 }
+}
+
+/// Walks the trace backwards from the end, then appends the edits in reading order.
+priv fn push_path(mut edits: Vec<Edit>, trace: Vec<u64>, differences: u64, slot: u64, area: Area) {
+    let reversed: Vec<Edit> = []
+    let x = area.old_count
+    let y = area.new_count
+    let d = differences
+    let s = slot
+    while true {
+        let start = furthest_start(trace, d, s)
+        while x > start {
+            x -= 1
+            y -= 1
+            reversed.push(Edit { kind: .Keep, before: area.old_start + x, after: area.new_start + y })
+        }
+        if d == 0 { break }
+        if arrives_by_insert(trace, d, s) {
+            y -= 1
+            reversed.push(Edit { kind: .Insert, before: area.old_start + x, after: area.new_start + y })
+        } else {
+            x -= 1
+            s -= 1
+            reversed.push(Edit { kind: .Remove, before: area.old_start + x, after: area.new_start + y })
+        }
+        d -= 1
+    }
+    assert x == 0
+    assert y == 0
+    reversed.reverse()
+    for edit in reversed { edits.push(edit) }
+}

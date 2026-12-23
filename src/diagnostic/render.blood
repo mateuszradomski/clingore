@@ -1,0 +1,101 @@
+/// Renders a diagnostic with the source lines around it.
+namespace clok.diagnostic
+
+/// Lines shown before and after the one with the problem.
+priv const CONTEXT_LINES: u64 = 2
+/// Longer lines are cut, so one minified fact file cannot flood the terminal.
+priv const LINE_BYTES_MAX: u64 = 160
+
+pub fn render(
+    mut out: std.bytes.Bytes, palette: Palette, path: str, source: [u8], diagnostic: Diagnostic,
+) {
+    let start = std.num.min(diagnostic.span.start.to_u64(), source.len())
+    let line_start = line_start_of(source, start)
+    let line = clok.syntax.line_number_of(source, start.to_u32())
+    let column = clok.pretty.measure(source[line_start..start]).width_last.to_u64() + 1
+    let tone: Colour = if diagnostic.severity is .Error { .Red } else { .Yellow }
+
+    palette.paint(mut out, .Bold, "$path:$line:$column")
+    out.push_byte(' ')
+    palette.paint(mut out, .Dim, diagnostic.category)
+    out.push_str("\n\n  ")
+    palette.paint(mut out, tone, if diagnostic.severity is .Error { "✖ " } else { "⚠ " })
+    palette.paint(mut out, tone, diagnostic.message)
+    out.push_str("\n\n")
+    render_frame(mut out, palette, source, diagnostic.span, line, tone)
+    if diagnostic.hint is .Some(hint) {
+        out.push_str("\n  ")
+        palette.paint(mut out, .Blue, "ℹ ")
+        out.push_str("$hint\n")
+    }
+    out.push_byte('\n')
+}
+
+priv fn render_frame(
+    mut out: std.bytes.Bytes, palette: Palette, source: [u8], span: clok.syntax.Span, line: u64, tone: Colour,
+) {
+    let first = if line > CONTEXT_LINES { line - CONTEXT_LINES } else { 1 }
+    let at = std.num.min(span.start.to_u64(), source.len())
+    let from = line_start_of(source, at)
+    for _ in first..line { from = line_start_of(source, from - 1) }
+    let gutter = decimal_width(line + CONTEXT_LINES)
+
+    for number in first..=line + CONTEXT_LINES {
+        let to = std.bytes.find_byte(source, from, source.len(), '\n')
+        let is_target = number == line
+        if is_target { palette.paint(mut out, tone, "  > ") } else { out.push_str("    ") }
+        push_number(mut out, palette, number, gutter)
+        let shown = std.num.min(to, from + LINE_BYTES_MAX)
+        let window = if is_target && at > from + LINE_BYTES_MAX / 2 { at - LINE_BYTES_MAX / 2 } else { from }
+        if is_target { shown = std.num.min(to, window + LINE_BYTES_MAX) }
+        push_line(mut out, source[window..shown])
+        if is_target { render_marker(mut out, palette, source, window, span, gutter, tone) }
+        from = to + 1
+        if from >= source.len() { break }
+    }
+}
+
+priv fn push_line(mut out: std.bytes.Bytes, line: [u8]) {
+    if line.len() > 0 { out.push_byte(' ') }
+    // A tab has no fixed width, which would push the marker below out of place.
+    for byte in line { out.push_byte(if byte == '\t' { ' ' } else { byte }) }
+    out.push_byte('\n')
+}
+
+priv fn render_marker(
+    mut out: std.bytes.Bytes, palette: Palette, source: [u8], window: u64, span: clok.syntax.Span, gutter: u64,
+    tone: Colour,
+) {
+    let start = std.num.min(span.start.to_u64(), source.len())
+    let line_end = std.bytes.find_byte(source, start, source.len(), '\n')
+    let end = std.num.max(start, std.num.min(span.end.to_u64(), std.num.min(line_end, window + LINE_BYTES_MAX)))
+    for _ in 0..gutter + 5 { out.push_byte(' ') }
+    palette.paint(mut out, .Dim, "│ ")
+    for _ in 0..clok.pretty.measure(source[window..start]).width_last { out.push_byte(' ') }
+    let marks = std.bytes.Bytes.new()
+    let width = std.num.max(1, clok.pretty.measure(source[start..end]).width_last)
+    for _ in 0..width { marks.push_byte('^') }
+    palette.paint(mut out, tone, marks.view_of())
+    out.push_byte('\n')
+}
+
+priv fn push_number(mut out: std.bytes.Bytes, palette: Palette, number: u64, gutter: u64) {
+    for _ in decimal_width(number)..gutter { out.push_byte(' ') }
+    palette.paint(mut out, .Dim, "$number │")
+}
+
+priv fn line_start_of(source: [u8], offset: u64) -> u64 {
+    let at = offset
+    while at > 0 && source[at - 1] != '\n' { at -= 1 }
+    at
+}
+
+priv fn decimal_width(number: u64) -> u64 {
+    let width: u64 = 1
+    let rest = number / 10
+    while rest > 0 {
+        width += 1
+        rest /= 10
+    }
+    width
+}

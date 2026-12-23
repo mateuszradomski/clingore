@@ -1,0 +1,361 @@
+/// Hand written scanner. Every function is pure: bytes and an offset in, a token out. clingo's
+/// lexical rules depend on where the parser is, so the parser passes the mode for each token.
+namespace clok.syntax
+
+@derive(Copy, Eq)
+pub enum LexMode {
+    Normal
+    /// Inside `&atom { .. }`: any run of operator characters is one operator.
+    Theory
+    /// Inside `#theory name { .. }`, outside operator tables.
+    Definition
+}
+
+@derive(Copy, Eq)
+pub enum LexFault {
+    None
+    UnexpectedCharacter
+    UnterminatedString
+    InvalidEscape
+    UnknownKeyword
+}
+
+@derive(Copy)
+pub struct Scanned {
+    pub kind: TokenKind
+    pub end: u64
+    pub fault: LexFault = .None
+}
+
+@derive(Copy)
+pub struct Trivia {
+    /// Where the next token starts.
+    pub end: u64
+    /// Start of a block comment that never closes.
+    pub unterminated: Option<u64>
+}
+
+@inline
+pub fn is_word_byte(byte: u8) -> bool {
+    if byte >= 'a' && byte <= 'z' { return true }
+    if byte >= 'A' && byte <= 'Z' { return true }
+    if byte >= '0' && byte <= '9' { return true }
+    byte == '_' || byte == '\''
+}
+
+@inline
+priv fn is_space(byte: u8) -> bool {
+    byte == ' ' || byte == '\n' || byte == '\t' || byte == '\r'
+}
+
+priv fn is_theory_operator_byte(byte: u8) -> bool {
+    match byte {
+        '/' | '!' | '<' | '=' | '>' | '+' | '-' | '*' | '\\' => true
+        '?' | '&' | '@' | '|' | ':' | ';' | '~' | '^' | '.' => true
+        _ => false
+    }
+}
+
+/// The byte at `at`, or 0 past the end. NUL is not a clingo character, so 0 never matches.
+@inline
+priv fn byte_at(source: [u8], at: u64) -> u8 {
+    if at < source.len() { source[at] } else { 0 }
+}
+
+/// Skips whitespace and records every comment before the next token.
+pub fn scan_trivia(source: [u8], from: u64, mut comments: Vec<Comment>) -> Trivia {
+    let at = from
+    while at < source.len() {
+        let byte = source[at]
+        if is_space(byte) {
+            at += 1
+            continue
+        }
+        let next = byte_at(source, at + 1)
+        if byte == '%' && next == '*' {
+            let end = block_comment_end(source, at)
+            if end is .Some(closed) {
+                comments.push(Comment { kind: .Block, span: span_of(at, closed) })
+                at = closed
+                continue
+            }
+            return Trivia { end: source.len(), unterminated: .Some(at) }
+        }
+        if byte == '%' || (byte == '#' && next == '!') {
+            let end = line_end(source, at)
+            comments.push(Comment { kind: .Line, span: span_of(at, trimmed_end(source, at, end)) })
+            at = end
+            continue
+        }
+        break
+    }
+    Trivia { end: at, unterminated: .None }
+}
+
+pub fn span_of(start: u64, end: u64) -> Span {
+    assert start <= end
+    assert end < NONE.to_u64()
+    Span { start: start.to_u32(), end: end.to_u32() }
+}
+
+priv fn line_end(source: [u8], from: u64) -> u64 {
+    let at = from
+    while at < source.len() && source[at] != '\n' { at += 1 }
+    at
+}
+
+priv fn trimmed_end(source: [u8], start: u64, end: u64) -> u64 {
+    let at = end
+    while at > start && is_space(source[at - 1]) { at -= 1 }
+    at
+}
+
+/// Block comments nest. A plain `%` inside one hides the rest of its line, closers included;
+/// that is how clingo reads it, so `%* 100% *%` does not close on that line.
+priv fn block_comment_end(source: [u8], start: u64) -> Option<u64> {
+    assert source[start] == '%'
+    let depth: u64 = 0
+    let at = start
+    while at < source.len() {
+        let byte = source[at]
+        let next = byte_at(source, at + 1)
+        if byte == '%' && next == '*' {
+            depth += 1
+            at += 2
+        } else if byte == '*' && next == '%' {
+            depth -= 1
+            at += 2
+            if depth == 0 { return .Some(at) }
+        } else if byte == '%' {
+            at = line_end(source, at)
+        } else {
+            at += 1
+        }
+    }
+    .None
+}
+
+pub fn scan_token(source: [u8], at: u64, mode: LexMode) -> Scanned {
+    if at >= source.len() { return Scanned { kind: .EndOfFile, end: at } }
+    let byte = source[at]
+    if byte == '"' { return scan_string(source, at) }
+    if byte == '#' { return scan_keyword(source, at) }
+    if byte >= '0' && byte <= '9' {
+        return Scanned { kind: .Number, end: number_end(source, at) }
+    }
+    if is_word_byte(byte) { return scan_word(source, at) }
+    if mode is .Theory && is_theory_operator_byte(byte) { return scan_theory_operator(source, at) }
+    scan_punctuation(source, at)
+}
+
+/// `[_']*[a-z]..` is a name, `[_']*[A-Z]..` a variable and a lone `_` the anonymous variable.
+priv fn scan_word(source: [u8], start: u64) -> Scanned {
+    let at = start
+    while byte_at(source, at) == '_' || byte_at(source, at) == '\'' { at += 1 }
+    let first = byte_at(source, at)
+    let is_name = first >= 'a' && first <= 'z'
+    let is_variable = first >= 'A' && first <= 'Z'
+    if !is_name && !is_variable {
+        if source[start] == '_' { return Scanned { kind: .Anonymous, end: start + 1 } }
+        return Scanned { kind: .Unknown, end: start + 1, fault: .UnexpectedCharacter }
+    }
+    while is_word_byte(byte_at(source, at)) { at += 1 }
+    if is_variable { return Scanned { kind: .Variable, end: at } }
+    if std.bytes.eq(source[start..at], b"not") { return Scanned { kind: .Not, end: at } }
+    Scanned { kind: .Identifier, end: at }
+}
+
+priv fn number_end(source: [u8], start: u64) -> u64 {
+    if source[start] != '0' {
+        let at = start
+        while is_digit_below(byte_at(source, at), 10) { at += 1 }
+        return at
+    }
+    let radix: u8 = match byte_at(source, start + 1) {
+        'x' => 16
+        'o' => 8
+        'b' => 2
+        _ => 0
+    }
+    if radix == 0 { return start + 1 }
+    let at = start + 2
+    while is_digit_below(byte_at(source, at), radix) { at += 1 }
+    if at == start + 2 { start + 1 } else { at }
+}
+
+priv fn is_digit_below(byte: u8, radix: u8) -> bool {
+    if byte >= '0' && byte <= '9' { return byte - '0' < radix }
+    if radix != 16 { return false }
+    if byte >= 'a' && byte <= 'f' { return true }
+    byte >= 'A' && byte <= 'F'
+}
+
+priv fn scan_string(source: [u8], start: u64) -> Scanned {
+    let at = start + 1
+    let fault: LexFault = .None
+    while at < source.len() && source[at] != '\n' {
+        let byte = source[at]
+        if byte == '"' {
+            let kind: TokenKind = if fault is .None { .String } else { .Unknown }
+            return Scanned { kind, end: at + 1, fault }
+        }
+        if byte == '\\' {
+            let escaped = byte_at(source, at + 1)
+            if escaped != '"' && escaped != '\\' && escaped != 'n' { fault = .InvalidEscape }
+            at += if escaped == '\n' { 1 } else { 2 }
+        } else {
+            at += 1
+        }
+    }
+    let end = std.num.min(at, source.len())
+    Scanned { kind: .Unknown, end, fault: .UnterminatedString }
+}
+
+priv fn scan_keyword(source: [u8], start: u64) -> Scanned {
+    let at = start + 1
+    while is_word_byte(byte_at(source, at)) && source[at] != '\'' { at += 1 }
+    let kind = keyword_kind(source[start + 1..at])
+    if kind is .Unknown { return Scanned { kind, end: at, fault: .UnknownKeyword } }
+    if kind is .KeywordSum && byte_at(source, at) == '+' {
+        return Scanned { kind: .KeywordSumPlus, end: at + 1 }
+    }
+    Scanned { kind, end: at }
+}
+
+priv fn keyword_kind(name: [u8]) -> TokenKind {
+    if name.eq("show") { return .KeywordShow }
+    if name.eq("count") { return .KeywordCount }
+    if name.eq("sum") { return .KeywordSum }
+    if name.eq("min") { return .KeywordMin }
+    if name.eq("max") { return .KeywordMax }
+    if name.eq("true") { return .KeywordTrue }
+    if name.eq("false") { return .KeywordFalse }
+    if name.eq("inf") || name.eq("infimum") { return .KeywordInfimum }
+    if name.eq("sup") || name.eq("supremum") { return .KeywordSupremum }
+    if name.eq("const") { return .KeywordConst }
+    if name.eq("program") { return .KeywordProgram }
+    if name.eq("external") { return .KeywordExternal }
+    if name.eq("defined") { return .KeywordDefined }
+    if name.eq("include") { return .KeywordInclude }
+    if name.eq("minimize") || name.eq("minimise") { return .KeywordMinimize }
+    if name.eq("maximize") || name.eq("maximise") { return .KeywordMaximize }
+    if name.eq("project") { return .KeywordProject }
+    if name.eq("heuristic") { return .KeywordHeuristic }
+    if name.eq("edge") { return .KeywordEdge }
+    if name.eq("theory") { return .KeywordTheory }
+    if name.eq("script") { return .KeywordScript }
+    if name.eq("end") { return .KeywordEnd }
+    .Unknown
+}
+
+priv fn scan_theory_operator(source: [u8], start: u64) -> Scanned {
+    let at = start
+    while is_theory_operator_byte(byte_at(source, at)) { at += 1 }
+    let run = source[start..at]
+    if run.eq(".") { return Scanned { kind: .Dot, end: at } }
+    if run.eq(";") { return Scanned { kind: .Semicolon, end: at } }
+    if run.eq(":") { return Scanned { kind: .Colon, end: at } }
+    if run.eq(":-") { return Scanned { kind: .If, end: at } }
+    Scanned { kind: .TheoryOperator, end: at }
+}
+
+priv fn scan_punctuation(source: [u8], at: u64) -> Scanned {
+    let next = byte_at(source, at + 1)
+    let double: TokenKind = match source[at] {
+        '.' => if next == '.' { .DotDot } else { .Unknown }
+        ':' => if next == '-' { .If } else if next == '~' { .WeakIf } else { .Unknown }
+        '*' => if next == '*' { .StarStar } else { .Unknown }
+        '<' => if next == '=' { .LessEqual } else if next == '>' { .NotEqual } else { .Unknown }
+        '>' => if next == '=' { .GreaterEqual } else { .Unknown }
+        '=' => if next == '=' { .Equal } else { .Unknown }
+        '!' => if next == '=' { .NotEqual } else { .Unknown }
+        _ => .Unknown
+    }
+    if !(double is .Unknown) { return Scanned { kind: double, end: at + 2 } }
+    let single = single_punctuation(source[at])
+    if single is .Unknown {
+        return Scanned { kind: .Unknown, end: character_end(source, at), fault: .UnexpectedCharacter }
+    }
+    Scanned { kind: single, end: at + 1 }
+}
+
+priv fn single_punctuation(byte: u8) -> TokenKind {
+    match byte {
+        '.' => .Dot
+        ',' => .Comma
+        ';' => .Semicolon
+        ':' => .Colon
+        '|' => .Pipe
+        '(' => .LeftParen
+        ')' => .RightParen
+        '{' => .LeftBrace
+        '}' => .RightBrace
+        '[' => .LeftBracket
+        ']' => .RightBracket
+        '+' => .Plus
+        '-' => .Minus
+        '*' => .Star
+        '/' => .Slash
+        '\\' => .Backslash
+        '^' => .Caret
+        '?' => .Question
+        '&' => .Ampersand
+        '~' => .Tilde
+        '@' => .At
+        '<' => .Less
+        '>' => .Greater
+        '=' => .Equal
+        _ => .Unknown
+    }
+}
+
+/// End of the UTF-8 character at `at`, so an error never points into the middle of one.
+priv fn character_end(source: [u8], at: u64) -> u64 {
+    let end = at + 1
+    while end < source.len() && (source[end] & 0xC0) == 0x80 { end += 1 }
+    end
+}
+
+/// `&key`, `&$.path.to.key`, then any of `:raw`, `|lower`, `|quote`, `|orNil`. A dot only
+/// belongs to the key when a key character follows, so the statement's own dot is left alone.
+pub fn placeholder_end(source: [u8], start: u64) -> Option<u64> {
+    assert source[start] == '&'
+    let at = start + 1
+    while true {
+        let byte = byte_at(source, at)
+        if is_placeholder_byte(byte) {
+            at += 1
+        } else if byte == '.' && at > start + 1 && is_placeholder_byte(byte_at(source, at + 1)) {
+            at += 1
+        } else {
+            break
+        }
+    }
+    if at == start + 1 { return .None }
+    at = skip_literal(source, at, ":raw")
+    at = skip_literal(source, at, "|lower")
+    at = skip_literal(source, at, "|quote")
+    .Some(skip_literal(source, at, "|orNil"))
+}
+
+priv fn is_placeholder_byte(byte: u8) -> bool {
+    byte == '$' || (is_word_byte(byte) && byte != '\'')
+}
+
+priv fn skip_literal(source: [u8], at: u64, literal: [u8]) -> u64 {
+    let end = at + literal.len()
+    if end > source.len() { return at }
+    if !std.bytes.eq(source[at..end], literal) { return at }
+    if is_word_byte(byte_at(source, end)) { return at }
+    end
+}
+
+/// Script code runs, uninterpreted, to the first `#end`.
+pub fn script_code_end(source: [u8], from: u64) -> Option<u64> {
+    let at = from
+    while at + 4 <= source.len() {
+        if source[at] == '#' && std.bytes.eq(source[at..at + 4], b"#end") { return .Some(at) }
+        at += 1
+    }
+    .None
+}

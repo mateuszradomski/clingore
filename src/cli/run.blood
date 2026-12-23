@@ -1,0 +1,146 @@
+/// `clok format`: reads, formats, and reports or writes.
+namespace clok.cli
+
+/// Everything is as it should be.
+pub const EXIT_OK: u8 = 0
+/// Some file needs formatting, does not parse, or cannot be read.
+pub const EXIT_FOUND: u8 = 1
+/// The command line or the configuration is wrong.
+pub const EXIT_USAGE: u8 = 2
+
+priv const STDIN_BYTES_MAX: u64 = 1 << 30
+
+@derive(Copy)
+priv struct Totals {
+    checked: u64 = 0
+    changed: u64 = 0
+    failed: u64 = 0
+}
+
+pub fn run(arguments: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        let options = parse_options(arguments)?
+        match options.input {
+            .Stdin(name) => format_stdin(name, options)?
+            .Paths(paths) => format_files(paths, options)?
+        }
+    } catch {
+        OptionError.Message(text) => {
+            let is_written = try { std.sys.Stdio.write_out_or_broken_pipe(text)? } catch { std.sys.IoError { .. } => false }
+            if is_written { EXIT_OK } else { EXIT_FOUND }
+        }
+        OptionError.Usage(text) => {
+            std.sys.Stdio.eprintln(text.trim())
+            EXIT_USAGE
+        }
+        std.sys.IoError { kind, path } => {
+            if kind is .BrokenPipe { return EXIT_OK }
+            std.sys.Stdio.eprintln("clok: $path: $kind")
+            EXIT_FOUND
+        }
+    }
+}
+
+priv fn format_stdin(name: str, options: FormatOptions) -> u8
+    needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(STDIN_BYTES_MAX)?
+    let source = clok.format.normalize(input.view_of())
+    let formatted = try { clok.format.format(source.view_of(), options.style)? } catch {
+        error => {
+            report_failure(name, source.view_of(), error, options.color)
+            return EXIT_FOUND
+        }
+    }
+    std.sys.Stdio.write_out(formatted.view_of())?
+    EXIT_OK
+}
+
+priv fn format_files(paths: Vec<str>, options: FormatOptions) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let totals = Totals {}
+    for path in collect_files(paths)? {
+        totals.checked += 1
+        try {
+            if format_file(path, options)? { totals.changed += 1 }
+        } catch {
+            // One unreadable file should not keep the others from being formatted.
+            std.sys.IoError { kind, path: culprit } => {
+                if kind is .BrokenPipe { fail std.sys.IoError { kind, path: culprit } }
+                std.sys.Stdio.eprintln("clok: $path: $kind")
+                totals.failed += 1
+            }
+            Unformatted => totals.failed += 1
+        }
+    }
+    std.sys.Stdio.write_out(summary_of(totals, options.should_write))?
+    if totals.failed > 0 { return EXIT_FOUND }
+    if totals.changed > 0 && !options.should_write { EXIT_FOUND } else { EXIT_OK }
+}
+
+/// The file was left alone, and why has been reported.
+@derive(Copy)
+priv struct Unformatted {}
+
+/// Answers whether the file differs from its formatted form.
+priv fn format_file(path: str, options: FormatOptions) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, Unformatted } {
+    let input = std.sys.Fs.read(path)?
+    let source = clok.format.normalize(input)
+    let formatted = try { clok.format.format(source.view_of(), options.style)? } catch {
+        error => {
+            report_failure(path, source.view_of(), error, options.color)
+            fail Unformatted {}
+        }
+    }
+    if std.bytes.eq(input, formatted.view_of()) { return false }
+    if options.should_write {
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move formatted))?
+        return true
+    }
+    let out = std.bytes.Bytes.new()
+    push_diff(mut out, palette_for(options.color, 1), path, input, formatted.view_of())
+    out.push_byte('\n')
+    std.sys.Stdio.write_out(out.view_of())?
+    true
+}
+
+priv fn summary_of(totals: Totals, should_write: bool) -> str {
+    let checked = files_text(totals.checked)
+    if totals.checked == 0 { return "No .lp files found.\n" }
+    let changed = if totals.changed == 0 {
+        "nothing to change"
+    } else if should_write {
+        "formatted ${files_text(totals.changed)}"
+    } else {
+        "${files_text(totals.changed)} would change (run with --write to apply)"
+    }
+    let failed = if totals.failed == 0 { "" } else { ", ${files_text(totals.failed)} with errors" }
+    "Checked $checked: $changed$failed.\n"
+}
+
+priv fn files_text(count: u64) -> str { if count == 1 { "1 file" } else { "$count files" } }
+
+priv fn report_failure(path: str, source: [u8], error: clok.format.FormatError, color: Option<bool>)
+    needs { std.sys.Stdio, std.sys.Env } {
+    let palette = palette_for(color, 2)
+    let out = std.bytes.Bytes.new()
+    match error {
+        .Syntax(diagnostics) => {
+            for diagnostic in diagnostics { clok.diagnostic.render(mut out, palette, path, source, diagnostic) }
+        }
+        .Unfaithful(offset) => {
+            let line = clok.syntax.line_number_of(source, offset)
+            out.push_str("clok: $path: internal error: formatting would change the program near line $line, so the file was left alone. Please report this.\n")
+        }
+    }
+    std.sys.Stdio.eprintln(std.text.from_utf8_lossy(out.view_of()).trim_end())
+}
+
+/// `descriptor` is 1 for stdout and 2 for stderr.
+priv fn palette_for(color: Option<bool>, descriptor: i32) -> clok.diagnostic.Palette
+    needs { std.sys.Stdio, std.sys.Env } {
+    if color is .Some(is_enabled) { return clok.diagnostic.Palette { is_enabled } }
+    // https://no-color.org
+    let is_refused = std.sys.Env.var_non_empty("NO_COLOR") is .Some(_)
+    clok.diagnostic.Palette { is_enabled: !is_refused && std.sys.Stdio.is_tty(descriptor) }
+}

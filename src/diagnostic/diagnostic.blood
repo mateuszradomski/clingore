@@ -1,0 +1,15 @@
+/// What any stage (parser today, lint rules later) reports about a source file.
+namespace clok.diagnostic
+
+@derive(Copy, Eq)
+pub enum Severity { Error, Warning }
+
+pub struct Diagnostic {
+    pub severity: Severity = .Error
+    /// Stable identifier such as `parse` or, later, `lint/unusedVariable`.
+    pub category: str
+    pub message: str
+    pub span: clok.syntax.Span
+    /// An extra sentence that says how to fix the problem.
+    pub hint: Option<str> = .None
+}

@@ -1,0 +1,206 @@
+/// Where comments go. Three cases cover every position a comment can have:
+///
+/// - trailing: last on the line of the token before it; stays at the end of that line
+/// - leading: on its own line where a line may start; keeps its own line
+/// - glued: anywhere else (before a comma, after `not`); waits for the next line break
+///
+/// A `%` comment swallows the rest of its line, so nothing here may print text after one without
+/// a newline in between; `line_suffix` and `line_text` see to that. A `%* *%` comment within a
+/// line is as harmless as a word and is laid out like one.
+namespace clok.format
+
+/// True when the whitespace right before `offset` holds at least `wanted` newlines.
+priv fn has_newlines_before(source: [u8], offset: u32, wanted: u64) -> bool {
+    let count: u64 = 0
+    let at = offset.to_u64()
+    while at > 0 {
+        at -= 1
+        match source[at] {
+            '\n' => {
+                count += 1
+                if count == wanted { return true }
+            }
+            ' ' | '\t' | '\r' => ()
+            _ => return false
+        }
+    }
+    false
+}
+
+priv fn has_newline_after(source: [u8], offset: u32) -> bool {
+    let at = offset.to_u64()
+    while at < source.len() {
+        match source[at] {
+            '\n' => return true
+            ' ' | '\t' | '\r' => at += 1
+            _ => return false
+        }
+    }
+    true
+}
+
+/// Whether the source leaves an empty line before the next token or its first comment.
+pub fn Formatter.has_blank_before_next(f: Formatter, source: [u8], tree: clok.syntax.Tree) -> bool {
+    let token = tree.token(f.next_token)
+    let start = if f.next_comment < token.comment_end {
+        tree.comments[f.next_comment.to_u64()].span.start
+    } else {
+        token.span.start
+    }
+    has_newlines_before(source, start, 2)
+}
+
+/// Emits the comments that share a line with the token just emitted. A line takes one such run:
+/// when tokens pulled up from below bring another, or an earlier comment is still deferred, the
+/// newcomers are deferred too. Comments never merge and never overtake each other.
+pub fn Formatter.trailing_comments(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) {
+    let run_end = f.trailing_run_end(source, tree)
+    if run_end == f.next_comment { return }
+    let must_wait = f.deferred_start < f.next_comment || f.document.is_line_taken()
+    if !must_wait {
+        for index in f.next_comment..run_end {
+            let comment = tree.comments[index.to_u64()]
+            if comment.kind is .Line {
+                f.document.line_suffix(comment.span.start, comment.span.end)
+                continue
+            }
+            f.inline_comment(tree, index)
+        }
+        f.deferred_start = run_end
+    }
+    f.next_comment = run_end
+}
+
+priv fn Formatter.inline_comment(mut f: Formatter, tree: clok.syntax.Tree, index: u32) {
+    let is_first = index == tree.comment_start(f.next_token)
+    if !is_first || !f.follows_bracket(tree) { f.document.space() }
+    let span = tree.comments[index.to_u64()].span
+    f.document.text(span.start, span.end)
+}
+
+/// Right behind `(` or `[` an inline comment needs no space.
+priv fn Formatter.follows_bracket(f: Formatter, tree: clok.syntax.Tree) -> bool {
+    f.next_token > 0 && tree.token(f.next_token - 1).kind is .LeftParen | .LeftBracket
+}
+
+/// The end of the run of comments that finishes the current source line, if they do finish it.
+priv fn Formatter.trailing_run_end(f: Formatter, source: [u8], tree: clok.syntax.Tree) -> u32 {
+    if f.next_token == 0 { return f.next_comment }
+    let end = f.next_comment
+    let limit = tree.token(f.next_token).comment_end
+    while end < limit && !has_newlines_before(source, tree.comments[end.to_u64()].span.start, 1) { end += 1 }
+    if end == f.next_comment { return end }
+    if has_newline_after(source, tree.comments[end.to_u64() - 1].span.end) { end } else { f.next_comment }
+}
+
+/// Emits the comments before the next token, each on its own line, where a line may start.
+pub fn Formatter.leading_comments(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) {
+    assert f.deferred_start == f.next_comment
+    let token = tree.token(f.next_token)
+    if f.next_comment == token.comment_end { return }
+    let follows_opener = f.next_token > 0 && tree.token(f.next_token - 1).kind.opens_scope()
+    let is_first = true
+    while f.next_comment < token.comment_end {
+        let comment = tree.comments[f.next_comment.to_u64()]
+        let is_inline = is_first && !has_newlines_before(source, comment.span.start, 1)
+        // The line that led here already separates an inline comment from what is before it.
+        if !is_inline { f.line_before(source, comment.span.start, !(is_first && follows_opener)) }
+        f.comment_text(comment)
+        f.next_comment += 1
+        is_first = false
+    }
+    f.line_before(source, token.span.start, true)
+    f.deferred_start = f.next_comment
+}
+
+priv fn Formatter.comment_text(mut f: Formatter, comment: clok.syntax.Comment) {
+    if comment.kind is .Line {
+        f.document.line_text(comment.span.start, comment.span.end)
+    } else {
+        f.document.text(comment.span.start, comment.span.end)
+    }
+}
+
+/// Separates a comment from its neighbour the way the source does.
+priv fn Formatter.line_before(mut f: Formatter, source: [u8], offset: u32, may_be_blank: bool) {
+    if may_be_blank && has_newlines_before(source, offset, 2) {
+        f.document.line(.Blank)
+    } else if has_newlines_before(source, offset, 1) || f.document.is_line_taken() {
+        f.document.line(.Hard)
+    } else {
+        f.document.space()
+    }
+}
+
+/// Handles the comments before a token that has to stay on the current line.
+pub fn Formatter.glued_comments(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) {
+    let end = tree.token(f.next_token).comment_end
+    if f.next_comment == end { return }
+    let is_spaced = f.document.ends_with_space()
+    f.trailing_comments(source, tree)
+    while f.next_comment < end {
+        let comment = tree.comments[f.next_comment.to_u64()]
+        let is_deferred = f.deferred_start < f.next_comment
+        let is_inline = comment.kind is .Block && !has_newlines_before(source, comment.span.start, 1)
+        // An inline comment would also overtake one that waits for the end of this line.
+        if !is_deferred && is_inline && !f.document.is_line_taken() {
+            f.inline_comment(tree, f.next_comment)
+            f.deferred_start = f.next_comment + 1
+        }
+        f.next_comment += 1
+    }
+    let first = tree.comment_start(f.next_token)
+    let hugs_bracket = f.follows_bracket(tree) && first < f.deferred_start && tree.comments[first.to_u64()].kind is .Block
+    if is_spaced || hugs_bracket { f.document.space() }
+}
+
+/// Emits what `glued_comments` held back, at the first place a line may end.
+pub fn Formatter.deferred_comments(mut f: Formatter, tree: clok.syntax.Tree) {
+    while f.deferred_start < f.next_comment {
+        f.document.line(.Hard)
+        f.comment_text(tree.comments[f.deferred_start.to_u64()])
+        f.document.end_line_here()
+        f.deferred_start += 1
+    }
+}
+
+/// Comments before a closing bracket belong inside it, indented like its contents.
+pub fn Formatter.comments_before_closer(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) {
+    f.trailing_comments(source, tree)
+    f.deferred_comments(tree)
+    let end = tree.token(f.next_token).comment_end
+    while f.next_comment < end {
+        let comment = tree.comments[f.next_comment.to_u64()]
+        let is_first = f.next_comment == tree.comment_start(f.next_token)
+        let is_inline = !has_newlines_before(source, comment.span.start, 1) && !f.document.is_line_taken()
+        let hugs_bracket = is_first && is_inline && f.follows_bracket(tree)
+        let follows_opener = is_first && tree.token(f.next_token - 1).kind.opens_scope()
+        if !hugs_bracket { f.line_before(source, comment.span.start, !follows_opener) }
+        f.comment_text(comment)
+        f.next_comment += 1
+    }
+    f.deferred_start = f.next_comment
+}
+
+/// A place where the line may end: comments first, then the line, then what leads the next line.
+pub fn Formatter.line(mut f: Formatter, source: [u8], tree: clok.syntax.Tree, kind: clok.pretty.LineKind) {
+    f.comments_before_line(source, tree)
+    f.document.line(kind)
+    f.leading_comments(source, tree)
+}
+
+priv fn Formatter.comments_before_line(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) {
+    f.trailing_comments(source, tree)
+    f.deferred_comments(tree)
+    // A comment that ended its line in the source keeps ending it.
+    if f.next_comment > tree.comment_start(f.next_token) { f.document.end_line_here() }
+}
+
+/// Like `line`, but breaks only when the next item does not fit: many items share a line.
+pub fn Formatter.fill_line(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) {
+    f.comments_before_line(source, tree)
+    f.document.open_group()
+    f.document.line(.Space)
+    f.document.close_group()
+    f.leading_comments(source, tree)
+}

@@ -1,0 +1,200 @@
+/// What surrounds each token: spaces, and the places a line may break.
+namespace clok.format
+
+pub fn visit_token(
+    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, index: u32, parent: clok.syntax.Node,
+) {
+    let token = tree.token(index)
+    let layout = f.layouts[f.layouts.len() - 1]
+    match token.kind {
+        .Comma | .Semicolon => {
+            f.emit(source, tree)
+            f.separate(source, tree, layout, token.kind)
+        }
+        .LeftParen | .LeftBrace | .LeftBracket => open_bracket(mut f, source, tree, parent, layout)
+        .RightParen | .RightBrace | .RightBracket => close_bracket(mut f, source, tree, parent, layout)
+        .Pipe => {
+            if !(parent.kind is .Disjunction) { return f.emit(source, tree) }
+            f.document.space()
+            f.emit(source, tree)
+            f.line(source, tree, .Space)
+        }
+        .Dot | .DotDot => {
+            if keeps_dot_apart(source, tree, index) { f.document.space() }
+            f.emit(source, tree)
+        }
+        .If => {
+            if index > parent.token_start { f.document.space() }
+            f.emit(source, tree)
+        }
+        .Plus | .Minus | .Star | .StarStar | .Slash | .Backslash | .Caret | .Question | .Ampersand | .Tilde => {
+            visit_operator(mut f, source, tree, parent, layout)
+        }
+        .TheoryOperator => visit_theory_operator(mut f, source, tree, index, parent, layout)
+        .Not => {
+            if parent.kind is .TheoryOperation | .TheoryAtom && index > parent.token_start {
+                return visit_theory_operator(mut f, source, tree, index, parent, layout)
+            }
+            f.emit(source, tree)
+            f.document.space()
+        }
+        .ScriptCode => {
+            if !starts_with_newline(source, token.span) { f.document.space() }
+            f.emit(source, tree)
+            if !ends_with_newline(source, token.span) { f.document.space() }
+        }
+        .KeywordEnd | .KeywordTrue | .KeywordFalse | .KeywordInfimum | .KeywordSupremum => f.emit(source, tree)
+        _ => visit_spaced(mut f, source, tree, index, parent)
+    }
+}
+
+/// Tokens whose spaces never turn into line breaks.
+priv fn visit_spaced(
+    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, index: u32, parent: clok.syntax.Node,
+) {
+    let kind = tree.token(index).kind
+    if kind.is_comparison() && !(parent.kind is .IncludeStatement) || kind is .Colon {
+        f.document.space()
+        f.emit(source, tree)
+        return f.document.space()
+    }
+    if kind.is_aggregate_function() {
+        if index > parent.token_start { f.document.space() }
+        return f.emit(source, tree)
+    }
+    let is_word = kind is .Identifier | .Variable | .Anonymous | .Number | .String | .Placeholder
+    f.emit(source, tree)
+    let is_directive = index == parent.token_start && !is_word && !(kind is .WeakIf | .At)
+    if is_directive && !(tree.token(f.next_token).kind is .Dot) { f.document.space() }
+}
+
+/// Emits the next token itself, with any comments stuck between it and the one before.
+priv fn Formatter.emit(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) {
+    f.glued_comments(source, tree)
+    let span = tree.token(f.next_token).span
+    f.document.text(span.start, span.end)
+    f.next_token += 1
+}
+
+/// What follows a `,` or `;`. Nothing does when the next item is missing, as in `(a,)`.
+priv fn Formatter.separate(
+    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, layout: Layout, kind: clok.syntax.TokenKind,
+) {
+    let next = tree.token(f.next_token).kind
+    if next is .RightParen || (kind is .Comma && next is .Semicolon) { return }
+    match layout.separator {
+        .Space => f.document.space()
+        .Fill => f.fill_line(source, tree)
+        .Line => f.line(source, tree, .Space)
+        .LineOrBlank => {
+            // The blank line has to be looked for behind the comments that end this line.
+            f.trailing_comments(source, tree)
+            let is_blank = f.has_blank_before_next(source, tree)
+            f.line(source, tree, if is_blank { .SpaceOrBlank } else { .Space })
+        }
+    }
+}
+
+priv fn bracket_line(parent: clok.syntax.Node) -> clok.pretty.LineKind {
+    if parent.kind is .BracedSet { .Space } else { .Soft }
+}
+
+priv fn open_bracket(
+    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, parent: clok.syntax.Node, layout: Layout,
+) {
+    if parent.kind is .Annotation | .ScriptStatement | .TheoryOperatorList { f.document.space() }
+    f.emit(source, tree)
+    if !layout.is_block { return }
+    f.document.indent()
+    let next = tree.token(f.next_token).kind
+    let has_content = !(next is .RightParen | .RightBrace | .RightBracket)
+    if has_content { f.line(source, tree, bracket_line(parent)) }
+}
+
+priv fn close_bracket(
+    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, parent: clok.syntax.Node, layout: Layout,
+) {
+    if layout.is_block {
+        f.comments_before_closer(source, tree)
+        f.document.dedent()
+        f.document.line(bracket_line(parent))
+    }
+    f.emit(source, tree)
+}
+
+priv fn visit_operator(
+    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, parent: clok.syntax.Node, layout: Layout,
+) {
+    if !(parent.kind is .BinaryTerm) || layout.is_tight { return f.emit(source, tree) }
+    f.document.space()
+    f.emit(source, tree)
+    f.line(source, tree, .Space)
+}
+
+/// Two operators next to each other would read as one, so they always keep a space between them.
+priv fn visit_theory_operator(
+    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, index: u32, parent: clok.syntax.Node, layout: Layout,
+) {
+    if parent.kind is .TheoryAtom {
+        f.document.space()
+        f.emit(source, tree)
+        return f.document.space()
+    }
+    if !(parent.kind is .TheoryOperation) { return f.emit(source, tree) }
+
+    let is_prefix = index == parent.token_start || is_theory_operator(tree, index - 1)
+    let precedes_operator = is_theory_operator(tree, index + 1)
+    if is_prefix {
+        f.emit(source, tree)
+        if precedes_operator || !hugs_operand(source, tree.token(index)) { f.document.space() }
+        return
+    }
+    let is_word = tree.token(index).kind is .Not
+    if layout.is_tight && !is_word {
+        f.emit(source, tree)
+        if precedes_operator { f.document.space() }
+        return
+    }
+    f.document.space()
+    f.emit(source, tree)
+    f.line(source, tree, .Space)
+}
+
+priv fn is_theory_operator(tree: clok.syntax.Tree, index: u32) -> bool {
+    tree.token(index).kind is .TheoryOperator | .Not
+}
+
+/// Arithmetic and logical signs hug their operand (`-x`, `~p`); arrows and temporal operators,
+/// like telingo's `>?` and `<*`, do not.
+priv fn hugs_operand(source: [u8], operator: clok.syntax.Token) -> bool {
+    if operator.span.end - operator.span.start != 1 { return false }
+    let byte = source[operator.span.start.to_u64()]
+    byte != '<' && byte != '>'
+}
+
+/// clingo reads `:-.` behind a theory atom as one operator, so an empty body is always `:- .`.
+priv fn keeps_dot_apart(source: [u8], tree: clok.syntax.Tree, index: u32) -> bool {
+    if index == 0 { return false }
+    if tree.token(index - 1).kind is .If | .WeakIf { return true }
+    ends_with_open_placeholder(source, tree, index)
+}
+
+/// L2BEAT's template engine reads dots as part of a placeholder's key, so `&key .` must not
+/// become `&key.`. A modifier such as `|orNil` ends the key and makes the space unnecessary.
+priv fn ends_with_open_placeholder(source: [u8], tree: clok.syntax.Tree, index: u32) -> bool {
+    assert index > 0
+    let previous = tree.token(index - 1)
+    if !(previous.kind is .Placeholder) { return false }
+    for byte in clok.syntax.text_of(source, previous.span) {
+        if byte == '|' || byte == ':' { return false }
+    }
+    true
+}
+
+priv fn starts_with_newline(source: [u8], span: clok.syntax.Span) -> bool {
+    span.start == span.end || source[span.start.to_u64()] == '\n'
+}
+
+priv fn ends_with_newline(source: [u8], span: clok.syntax.Span) -> bool {
+    span.start < span.end && source[span.end.to_u64() - 1] == '\n'
+}

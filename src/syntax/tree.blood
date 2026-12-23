@@ -1,0 +1,130 @@
+/// A lossless syntax tree. Tokens, comments and nodes live in three flat arrays, so walking,
+/// linting and formatting are loops over indices. Whitespace is never stored: it is what lies
+/// between two spans.
+namespace clok.syntax
+
+/// "No node": a parent of the root, or the end of a child list.
+pub const NONE: u32 = 0xFFFF_FFFF
+
+@derive(Copy, Eq)
+pub struct Span {
+    pub start: u32
+    pub end: u32
+}
+
+@derive(Copy, Eq)
+pub enum CommentKind { Line, Block }
+
+@derive(Copy)
+pub struct Comment {
+    pub kind: CommentKind
+    pub span: Span
+}
+
+@derive(Copy)
+pub struct Token {
+    pub kind: TokenKind
+    pub span: Span
+    /// Comments between the previous token and this one end here, exclusive.
+    pub comment_end: u32
+}
+
+/// Children come before their parent in `Tree.nodes`, so a plain loop visits bottom-up.
+@derive(Copy)
+pub struct Node {
+    pub kind: NodeKind
+    pub token_start: u32
+    pub token_end: u32
+    pub parent: u32
+    pub first_child: u32
+    pub next_sibling: u32
+}
+
+pub struct Tree {
+    pub tokens: Vec<Token>
+    pub comments: Vec<Comment>
+    pub nodes: Vec<Node>
+}
+
+pub fn Tree.root(tree: Tree) -> u32 {
+    assert tree.nodes.len() > 0
+    let root = (tree.nodes.len() - 1).to_u32()
+    assert tree.nodes[root.to_u64()].kind is .Root
+    root
+}
+
+pub fn Tree.node(tree: Tree, index: u32) -> Node {
+    assert index != NONE
+    tree.nodes[index.to_u64()]
+}
+
+pub fn Tree.token(tree: Tree, index: u32) -> Token {
+    tree.tokens[index.to_u64()]
+}
+
+/// Index of the first comment that sits between token `index - 1` and token `index`.
+pub fn Tree.comment_start(tree: Tree, index: u32) -> u32 {
+    if index == 0 { 0 } else { tree.tokens[index.to_u64() - 1].comment_end }
+}
+
+pub fn Tree.child_count(tree: Tree, index: u32) -> u64 {
+    let count: u64 = 0
+    let child = tree.node(index).first_child
+    while child != NONE {
+        count += 1
+        child = tree.node(child).next_sibling
+    }
+    count
+}
+
+pub fn text_of(source: [u8], span: Span) -> [u8] from { source } {
+    assert span.start <= span.end
+    source[span.start.to_u64()..span.end.to_u64()]
+}
+
+@derive(Copy)
+pub enum WalkEvent {
+    Enter(u32)
+    /// The node that directly owns the token is `Walk.node`.
+    Token(u32)
+    Leave(u32)
+    Done
+}
+
+/// Visits nodes and tokens in source order without recursion. Both the formatter and any future
+/// lint rule that needs source order can be written as one loop over `next`.
+pub struct Walk {
+    pub node: u32
+    priv token: u32
+    priv child: u32
+    priv started: bool = false
+}
+
+pub fn Walk.from_node(tree: Tree, node: u32) -> Walk {
+    let start = tree.node(node)
+    Walk { node, token: start.token_start, child: start.first_child }
+}
+
+pub fn Walk.next(mut walk: Walk, tree: Tree) -> WalkEvent {
+    if walk.node == NONE { return .Done }
+    if !walk.started {
+        walk.started = true
+        return .Enter(walk.node)
+    }
+    let node = tree.node(walk.node)
+    if walk.child != NONE && tree.node(walk.child).token_start == walk.token {
+        walk.node = walk.child
+        walk.child = tree.node(walk.child).first_child
+        return .Enter(walk.node)
+    }
+    if walk.token < node.token_end {
+        let token = walk.token
+        walk.token += 1
+        return .Token(token)
+    }
+    assert walk.child == NONE
+    let left = walk.node
+    walk.child = node.next_sibling
+    walk.node = node.parent
+    .Leave(left)
+}

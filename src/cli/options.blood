@@ -1,0 +1,162 @@
+/// The command line and `clok.json`, parsed into one trusted `FormatOptions`.
+namespace clok.cli
+
+pub const VERSION: str = "clok 0.1.0"
+priv const CONFIG_NAME: str = "clok.json"
+priv const LINE_WIDTH_MAX: u64 = 320
+priv const INDENT_WIDTH_MAX: u64 = 16
+
+@derive(cli.Command)
+priv enum Command {
+    @cli.Command(help: "Format clingo programs (.lp files)")
+    Format {
+        @cli.Command(help: "Write the formatted files instead of showing a diff")
+        write: bool,
+        @cli.Command(long: "stdin-file-path", value_name: "PATH", help: "Format stdin to stdout; PATH names it in messages")
+        stdin_file_path: Option<str>,
+        @cli.Command(long: "line-width", value_name: "COLUMNS", help: "Longest line to aim for (default: 80)")
+        line_width: Option<u64>,
+        @cli.Command(long: "indent-width", value_name: "COLUMNS", help: "Columns per indentation level (default: 2)")
+        indent_width: Option<u64>,
+        @cli.Command(long: "indent-style", value_name: "STYLE", help: "space or tab (default: space)")
+        indent_style: Option<str>,
+        @cli.Command(long: "config-path", value_name: "FILE", help: "Read this file instead of looking for clok.json")
+        config_path: Option<str>,
+        @cli.Command(value_name: "WHEN", help: "auto, always or never (default: auto)")
+        color: Option<str>,
+        @cli.Command(positional: true, value_name: "PATH", help: "Files and directories; - is stdin (default: .)")
+        paths: Vec<str>,
+    }
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct ConfigFile {
+    @std.Json(rename: "$$schema")
+    schema: Option<str> = .None
+    formatter: Option<ConfigFormatter> = .None
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct ConfigFormatter {
+    @std.Json(rename: "lineWidth")
+    line_width: Option<u64> = .None
+    @std.Json(rename: "indentWidth")
+    indent_width: Option<u64> = .None
+    @std.Json(rename: "indentStyle")
+    indent_style: Option<str> = .None
+}
+
+pub enum Input {
+    /// Format standard input to standard output, under this name.
+    Stdin { name: str }
+    Paths { paths: Vec<str> }
+}
+
+pub struct FormatOptions {
+    pub input: Input
+    pub should_write: bool
+    pub style: clok.pretty.Style
+    /// `None` lets the terminal decide.
+    pub color: Option<bool>
+}
+
+pub enum OptionError {
+    /// `--help` or `--version`: not a mistake, just nothing left to do.
+    Message { text: str }
+    Usage { text: str }
+}
+
+pub fn parse_options(arguments: Vec<str>) -> FormatOptions
+    needs { std.sys.Fs } fails { OptionError } {
+    let command = try {
+        let spec = cli.with_version(cli.describe<Command>("clok"), VERSION)
+        let matches = cli.matches(move spec, arguments)?
+        cli.Command.decode<Command>(matches, cli.ROOT_CMD)?
+    } catch {
+        cli.Usage { message, kind, .. } => {
+            if kind is .Error(_) { fail OptionError.Usage(message) }
+            fail OptionError.Message(message)
+        }
+    }
+    match move command {
+        .Format { write, stdin_file_path, line_width, indent_width, indent_style, config_path, color, paths } => {
+            let config = load_config(config_path)?
+            let style = resolve_style(ConfigFormatter { line_width, indent_width, indent_style }, config)?
+            let input = resolve_input(stdin_file_path, move paths, write)?
+            FormatOptions { input, should_write: write, style, color: parse_color(color)? }
+        }
+    }
+}
+
+priv fn resolve_input(stdin_name: Option<str>, move paths: Vec<str>, should_write: bool) -> Input fails { OptionError } {
+    let has_dash = paths.contains("-")
+    if stdin_name is .None && !has_dash {
+        if paths.len() == 0 { paths.push(".") }
+        return .Paths(move paths)
+    }
+    if should_write { fail OptionError.Usage("clok: --write needs files; stdin is formatted to stdout.") }
+    if paths.len() > (if has_dash { 1 } else { 0 }) {
+        fail OptionError.Usage("clok: stdin and other paths cannot be formatted together.")
+    }
+    .Stdin(stdin_name.clone() ?? "<stdin>")
+}
+
+/// Flags win over the file, the file wins over the defaults.
+priv fn resolve_style(flags: ConfigFormatter, config: ConfigFormatter) -> clok.pretty.Style fails { OptionError } {
+    let line_width = flags.line_width ?? config.line_width ?? 80
+    let indent_width = flags.indent_width ?? config.indent_width ?? 2
+    let indent_style = flags.indent_style.clone() ?? config.indent_style.clone() ?? "space"
+    if line_width == 0 || line_width > LINE_WIDTH_MAX {
+        fail OptionError.Usage("clok: the line width must be between 1 and $LINE_WIDTH_MAX, not $line_width.")
+    }
+    if indent_width == 0 || indent_width > INDENT_WIDTH_MAX {
+        fail OptionError.Usage("clok: the indent width must be between 1 and $INDENT_WIDTH_MAX, not $indent_width.")
+    }
+    let style: clok.pretty.IndentStyle = if indent_style == "space" {
+        .Space
+    } else if indent_style == "tab" {
+        .Tab
+    } else {
+        fail OptionError.Usage("clok: the indent style must be `space` or `tab`, not `$indent_style`.")
+    }
+    clok.pretty.Style { line_width: line_width.to_u32(), indent_width: indent_width.to_u32(), indent_style: style }
+}
+
+priv fn parse_color(value: Option<str>) -> Option<bool> fails { OptionError } {
+    let when = value.clone() ?? "auto"
+    if when == "auto" { return .None }
+    if when == "always" { return .Some(true) }
+    if when == "never" { return .Some(false) }
+    fail OptionError.Usage("clok: --color must be `auto`, `always` or `never`, not `$when`.")
+}
+
+priv fn load_config(explicit: Option<str>) -> ConfigFormatter needs { std.sys.Fs } fails { OptionError } {
+    let path = if explicit is .Some(given) { given.clone() } else { find_config() ?? "" }
+    if path.is_empty() { return ConfigFormatter {} }
+    let config = try {
+        let text = std.sys.Fs.read_text(path)?
+        std.json.decode<ConfigFile>(text)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail OptionError.Usage("clok: cannot read $path: $kind")
+        std.Malformed { .. } => fail OptionError.Usage("clok: $path is not valid UTF-8.")
+        std.json.Bad { at, field, .. } => {
+            let place = if field is .Some(name) { "near `$name`" } else { "at byte $at" }
+            fail OptionError.Usage("clok: $path is not a valid configuration: unknown key or wrong value $place.")
+        }
+    }
+    move config.formatter ?? ConfigFormatter {}
+}
+
+/// The nearest `clok.json`, from the working directory upwards.
+priv fn find_config() -> Option<str> needs { std.sys.Fs } {
+    let directory = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => return .None }
+    while true {
+        let candidate = std.path.join(directory, CONFIG_NAME)
+        let exists = std.sys.Fs.exists(candidate) catch { std.sys.IoError { .. } => false }
+        if exists { return .Some(candidate) }
+        let parent = std.path.parent(directory) catch { std.NotFound { .. } => return .None }
+        if parent == directory || parent.is_empty() { return .None }
+        directory = parent
+    }
+    .None
+}

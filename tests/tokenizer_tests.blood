@@ -1,0 +1,64 @@
+/// Tokenizer tests: scan a string token by token in one mode and compare the kinds.
+namespace clok.syntax
+
+priv fn kinds_of(source: str, mode: LexMode) -> Vec<TokenKind> {
+    let kinds: Vec<TokenKind> = []
+    let comments: Vec<Comment> = []
+    let at: u64 = 0
+    while true {
+        at = scan_trivia(source, at, mut comments).end
+        let scanned = scan_token(source, at, mode)
+        if scanned.kind is .EndOfFile { break }
+        assert scanned.end > at
+        kinds.push(scanned.kind)
+        at = scanned.end
+    }
+    kinds
+}
+
+test "words split into names, variables and the anonymous variable" {
+    assert kinds_of("a _a 'b B _B' _ not nota", .Normal) == [
+        .Identifier, .Identifier, .Identifier, .Variable, .Variable, .Anonymous, .Not, .Identifier,
+    ]
+}
+
+test "numbers stop where clingo stops" {
+    assert kinds_of("0x1F 0b10 0o17 12", .Normal) == [.Number, .Number, .Number, .Number]
+    assert kinds_of("007", .Normal) == [.Number, .Number, .Number]
+    assert kinds_of("1..3", .Normal) == [.Number, .DotDot, .Number]
+}
+
+test "operator runs merge only inside theory atoms" {
+    assert kinds_of("a<=-b", .Normal) == [.Identifier, .LessEqual, .Minus, .Identifier]
+    assert kinds_of("a<=-b", .Theory) == [.Identifier, .TheoryOperator, .Identifier]
+    assert kinds_of("a;b.", .Theory) == [.Identifier, .Semicolon, .Identifier, .Dot]
+}
+
+test "sum and sum+ are different functions" {
+    assert kinds_of("#sum+{", .Normal) == [.KeywordSumPlus, .LeftBrace]
+    assert kinds_of("#sum {", .Normal) == [.KeywordSum, .LeftBrace]
+}
+
+test "block comments nest and a percent hides the closer" {
+    let comments: Vec<Comment> = []
+    let nested = scan_trivia("%* a %* b *% c *% x", 0, mut comments)
+    assert nested.end == 18
+    assert comments.len() == 1
+    let hidden = scan_trivia("%* 100% *%", 0, mut comments)
+    assert hidden.unterminated is .Some(_)
+}
+
+test "strings accept only clingo's escapes" {
+    assert scan_token("\"a\\\"b\\n\\\\\"", 0, .Normal).kind is .String
+    assert scan_token("\"a\\tb\"", 0, .Normal).fault is .InvalidEscape
+    assert scan_token("\"open", 0, .Normal).fault is .UnterminatedString
+    assert scan_token("\"open\\", 0, .Normal).fault is .UnterminatedString
+}
+
+test "a placeholder leaves the statement's dot alone" {
+    assert placeholder_end("&$$threshold|orNil).", 0) == .Some(17)
+    assert placeholder_end("&blocks.", 0) == .Some(7)
+    assert placeholder_end("&permission.to,", 0) == .Some(14)
+    assert placeholder_end("&a:raw|lower|quote|orNil", 0) == .Some(24)
+    assert placeholder_end("& a", 0) == .None
+}

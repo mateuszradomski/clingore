@@ -1,0 +1,111 @@
+/// Parser tests: tree shape as an indented outline, and the errors people actually make.
+namespace clok.syntax
+
+/// Every node as `Kind(children)`, in source order.
+priv fn outline(source: str) -> str {
+    let parsed = parse(source)
+    assert parsed.diagnostics.len() == 0
+    let output: str = ""
+    let walk = Walk.from_node(parsed.tree, parsed.tree.node(parsed.tree.root()).first_child)
+    let depth: u64 = 0
+    while true {
+        match walk.next(parsed.tree) {
+            .Enter(index) => {
+                output.push("(")
+                output.push(std.text.from_utf8_lossy(text_of(source, node_span(parsed.tree, index))))
+                depth += 1
+            }
+            .Leave(_) => {
+                output.push(")")
+                depth -= 1
+                if depth == 0 { break }
+            }
+            .Token(_) => ()
+            .Done => break
+        }
+    }
+    output
+}
+
+priv fn node_span(tree: Tree, index: u32) -> Span {
+    let node = tree.node(index)
+    Span { start: tree.token(node.token_start).span.start, end: tree.token(node.token_end - 1).span.end }
+}
+
+priv fn first_error(source: str) -> str {
+    let parsed = parse(source)
+    if parsed.diagnostics.len() == 0 { return "" }
+    let span = parsed.diagnostics[0].span
+    "${span.start}: ${parsed.diagnostics[0].message}"
+}
+
+test "operators group by clingo's precedence" {
+    assert outline("p(a+b*c).").contains("(a)(b*c(b)(c))")
+    assert outline("p(a-b-c).").contains("(a-b(a)(b))(c)")
+    assert outline("p(a**b**c).").contains("(a)(b**c(b)(c))")
+    assert outline("p(-a**b).").contains("(-a(a))(b)")
+    assert outline("p(1..n-1).").contains("(1)(n-1(n)(1))")
+}
+
+test "every token belongs to exactly one place in the walk" {
+    let source = "{ a(X;Y) : b, not c } = 1 :- X = #sum { 1,(2,) : d }, &t { - a : b } <= [3]."
+    let parsed = parse(source)
+    assert parsed.diagnostics.len() == 0
+    let walk = Walk.from_node(parsed.tree, parsed.tree.root())
+    let next_token: u32 = 0
+    while true {
+        match walk.next(parsed.tree) {
+            .Token(index) => {
+                assert index == next_token
+                next_token += 1
+            }
+            .Enter(_) | .Leave(_) => ()
+            .Done => break
+        }
+    }
+    assert next_token.to_u64() == parsed.tree.tokens.len()
+}
+
+test "parents know their children and the other way round" {
+    let parsed = parse("a(X, f(Y)) :- b, c : d.")
+    let child_count: u64 = 0
+    for index in 0..parsed.tree.nodes.len() {
+        let child = parsed.tree.nodes[index].first_child
+        while child != NONE {
+            assert child.to_u64() < index
+            assert parsed.tree.node(child).parent.to_u64() == index
+            child_count += 1
+            child = parsed.tree.node(child).next_sibling
+        }
+    }
+    assert child_count == parsed.tree.nodes.len() - 1
+}
+
+test "errors point at the problem" {
+    assert first_error("a :- b") == "6: Expected `,`, `;` or `.` but found the end of the file."
+    assert first_error("a :- b\nc.") == "5: This statement is not finished: expected `,`, `;` or `.` after it."
+    assert first_error("a :- b,.") == "7: Expected a literal but found `.`."
+    assert first_error("a :- X.") == "5: A term cannot stand alone here."
+    assert first_error("p(a,).") == "4: Expected a term but found `)`."
+    assert first_error("#shw a/1.") == "0: `#shw` is not a clingo directive."
+    assert first_error("p(\"x).") == "2: This string is never closed."
+    assert first_error("%* open") == "0: This block comment is never closed."
+    assert first_error("#script (lua) x") == "0: This script is never closed."
+    assert first_error("#const n = X.") == "11: `X` cannot appear in a constant."
+}
+
+test "one bad statement does not hide the next" {
+    let parsed = parse("a :- .b. ok. c :- X. fine :- ok. #nope.")
+    assert parsed.diagnostics.len() == 2
+    assert parsed.tree.root() + 1 == parsed.tree.nodes.len().to_u32()
+}
+
+test "nesting is bounded and never touches the call stack" {
+    let deep: str = "a("
+    for _ in 0..100_000 { deep.push("f(") }
+    assert first_error(deep).ends_with("nested too deeply (more than 256 levels).")
+    let long: str = "a(1"
+    for _ in 0..100_000 { long.push("+1") }
+    long.push(").")
+    assert first_error(long) == ""
+}

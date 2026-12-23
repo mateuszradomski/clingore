@@ -1,0 +1,64 @@
+/// Comments that switch the formatter off:
+///
+///     % clok-ignore format: reason          the next statement
+///     % clok-ignore-start format: reason    every statement up to `% clok-ignore-end format`
+///     % clok-ignore-all format: reason      the whole file
+///
+/// `format` names the tool, so lint rules can use the same comments later.
+namespace clok.format
+
+@derive(Copy, Eq)
+priv enum Directive { None, Statement, Start, End, File }
+
+priv const DIRECTIVE_PREFIX: str = "clok-ignore"
+
+priv fn directive_of(source: [u8], comment: clok.syntax.Comment) -> Directive {
+    let text = clok.syntax.text_of(source, comment.span)
+    let at: u64 = 0
+    while at < text.len() && (text[at] == '%' || text[at] == '*' || text[at] == ' ') { at += 1 }
+    if !starts_with_word(text[at..], DIRECTIVE_PREFIX) { return .None }
+    let rest = text[at + DIRECTIVE_PREFIX.len()..]
+    if starts_with_word(rest, " format") { return .Statement }
+    if starts_with_word(rest, "-start format") { return .Start }
+    if starts_with_word(rest, "-end format") { return .End }
+    if starts_with_word(rest, "-all format") { return .File }
+    .None
+}
+
+priv fn starts_with_word(text: [u8], word: [u8]) -> bool {
+    if text.len() < word.len() { return false }
+    if !std.bytes.eq(text[..word.len()], word) { return false }
+    text.len() == word.len() || !clok.syntax.is_word_byte(text[word.len()])
+}
+
+/// The last directive that applies to the token at `token`.
+priv fn directive_before(source: [u8], tree: clok.syntax.Tree, token: u32) -> Directive {
+    let directive: Directive = .None
+    for index in tree.comment_start(token)..tree.token(token).comment_end {
+        let found = directive_of(source, tree.comments[index.to_u64()])
+        if !(found is .None) { directive = found }
+    }
+    directive
+}
+
+pub fn has_file_directive(source: [u8], tree: clok.syntax.Tree) -> bool {
+    for index in 0..tree.token(0).comment_end {
+        if directive_of(source, tree.comments[index.to_u64()]) is .File { return true }
+    }
+    false
+}
+
+/// When a directive covers `statement`, the last statement it covers.
+pub fn last_verbatim_statement(source: [u8], tree: clok.syntax.Tree, statement: u32) -> Option<u32> {
+    let directive = directive_before(source, tree, tree.node(statement).token_start)
+    if directive is .Statement { return .Some(statement) }
+    if !(directive is .Start) { return .None }
+    let last = statement
+    let next = tree.node(statement).next_sibling
+    while next != clok.syntax.NONE {
+        if directive_before(source, tree, tree.node(next).token_start) is .End { break }
+        last = next
+        next = tree.node(next).next_sibling
+    }
+    .Some(last)
+}

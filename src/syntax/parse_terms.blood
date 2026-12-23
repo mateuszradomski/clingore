@@ -1,0 +1,260 @@
+/// Terms: operator precedence parsing over an explicit stack. Brackets and operators share the
+/// stack, so arbitrarily deep nesting costs heap, never call stack.
+namespace clok.syntax
+
+@derive(Copy, Eq)
+pub enum FrameKind { Unary, Binary, Arguments, Tuple, Absolute, TheoryArguments, TheoryTuple, TheoryList, TheorySet }
+
+@derive(Copy)
+pub struct TermFrame {
+    pub kind: FrameKind
+    pub start: Mark
+    /// For brackets: where the current comma separated list began.
+    pub list: Mark
+    /// For operators: binding strength, higher binds tighter.
+    pub precedence: u8
+}
+
+@derive(Copy, Eq)
+priv enum Expect { Operand, Operator, Nothing }
+
+priv const PRECEDENCE_INTERVAL: u8 = 1
+priv const PRECEDENCE_POWER: u8 = 7
+priv const PRECEDENCE_UNARY: u8 = 8
+
+priv fn binary_precedence(kind: TokenKind) -> u8 {
+    match kind {
+        .DotDot => PRECEDENCE_INTERVAL
+        .Caret => 2
+        .Question => 3
+        .Ampersand => 4
+        .Plus | .Minus => 5
+        .Star | .Slash | .Backslash => 6
+        .StarStar => PRECEDENCE_POWER
+        _ => 0
+    }
+}
+
+pub fn parse_term(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    assert p.frames.len() == 0
+    let pending_before = p.pending.len()
+    let expect: Expect = .Operand
+    while !(expect is .Nothing) {
+        expect = if expect is .Operand {
+            parse_operand(mut p, source)?
+        } else {
+            parse_after_operand(mut p, source)?
+        }
+    }
+    assert p.frames.len() == 0
+    assert p.pending.len() == pending_before + 1
+}
+
+priv fn parse_operand(mut p: Parser, source: [u8]) -> Expect fails { SyntaxError } {
+    if p.kind is .Ampersand { p.rescan_placeholder(source) }
+    match p.kind {
+        .Minus | .Tilde => {
+            open_frame(mut p, source, .Unary, p.mark(), PRECEDENCE_UNARY)?
+            return .Operand
+        }
+        .LeftParen => {
+            open_frame(mut p, source, .Tuple, p.mark(), 0)?
+            return .Operand
+        }
+        .Pipe => {
+            open_frame(mut p, source, .Absolute, p.mark(), 0)?
+            return .Operand
+        }
+        .Identifier | .At => return parse_name_or_call(mut p, source)?
+        .Variable => p.leaf(source, .VariableTerm)
+        .Anonymous => p.leaf(source, .AnonymousTerm)
+        .Placeholder => p.leaf(source, .PlaceholderTerm)
+        .Number | .String | .KeywordInfimum | .KeywordSupremum => p.leaf(source, .ConstantTerm)
+        _ => {
+            if !may_omit_operand(p) { fail p.unexpected(source, "a term") }
+        }
+    }
+    .Operator
+}
+
+/// `&name` where only a term can stand is a template hole, not a theory atom.
+priv fn Parser.rescan_placeholder(mut p: Parser, source: [u8]) {
+    let start = p.span.start.to_u64()
+    if placeholder_end(source, start) is .Some(end) {
+        p.kind = .Placeholder
+        p.span = span_of(start, end)
+    }
+}
+
+/// Far beyond any real program, and keeps indentation, which grows with depth, within bounds.
+priv const NESTING_MAX: u64 = 256
+
+priv fn open_frame(
+    mut p: Parser, source: [u8], kind: FrameKind, start: Mark, precedence: u8,
+) fails { SyntaxError } {
+    if p.frames.len() == NESTING_MAX {
+        fail SyntaxError { message: "This term is nested too deeply (more than $NESTING_MAX levels).", span: p.span }
+    }
+    p.bump(source)
+    let list = p.mark()
+    p.frames.push(TermFrame { kind, start, list, precedence })
+}
+
+priv fn parse_name_or_call(mut p: Parser, source: [u8]) -> Expect fails { SyntaxError } {
+    let start = p.mark()
+    let _ = p.eat(source, .At)
+    p.expect(source, .Identifier)?
+    if p.kind is .LeftParen {
+        open_frame(mut p, source, .Arguments, start, 0)?
+        return .Operand
+    }
+    p.finish(.NameTerm, start)
+    .Operator
+}
+
+/// Empty alternatives: `f()`, `f(;a)`, `()`, `(,)` and the one-element tuple `(a,)`.
+priv fn may_omit_operand(p: Parser) -> bool {
+    if p.frames.len() == 0 { return false }
+    let frame = p.frames[p.frames.len() - 1]
+    let previous = p.tree.tokens[p.tree.tokens.len() - 1].kind
+    if !(frame.kind is .Arguments | .Tuple) { return false }
+    if !(p.kind is .RightParen | .Semicolon | .Comma) { return false }
+    if previous is .Comma { return frame.kind is .Tuple && !(p.kind is .Comma) }
+    if !(previous is .LeftParen | .Semicolon) { return false }
+    frame.kind is .Tuple || !(p.kind is .Comma)
+}
+
+priv fn parse_after_operand(mut p: Parser, source: [u8]) -> Expect fails { SyntaxError } {
+    let precedence = binary_precedence(p.kind)
+    if precedence > 0 {
+        reduce_operators(mut p, precedence)
+        let start = p.mark_before_last()
+        open_frame(mut p, source, .Binary, start, precedence)?
+        return .Operand
+    }
+    reduce_operators(mut p, 0)
+    if p.frames.len() == 0 { return .Nothing }
+
+    let top = p.frames.len() - 1
+    let frame = p.frames[top]
+    let is_absolute = frame.kind is .Absolute
+    if p.kind is .Comma && !is_absolute {
+        let is_empty = p.tree.tokens.len() == frame.list.token.to_u64()
+        p.bump(source)
+        if is_empty && !(p.kind is .RightParen | .Semicolon) { fail p.unexpected(source, "`)`") }
+        return .Operand
+    }
+    if p.kind is .Semicolon {
+        finish_term_list(mut p, frame.list)
+        p.bump(source)
+        p.frames[top].list = p.mark()
+        return .Operand
+    }
+    let closer: TokenKind = if is_absolute { .Pipe } else { .RightParen }
+    if p.kind != closer { fail unclosed_bracket(p, source, frame) }
+    finish_term_list(mut p, frame.list)
+    p.bump(source)
+    finish_bracket(mut p, frame)
+    p.frames.truncate(top)
+    .Operator
+}
+
+priv fn finish_bracket(mut p: Parser, frame: TermFrame) {
+    match frame.kind {
+        .Absolute => p.finish(.AbsoluteTerm, frame.start)
+        .Tuple => p.finish(.TupleTerm, frame.start)
+        _ => {
+            assert frame.kind is .Arguments | .TheoryArguments
+            p.finish(.ArgumentList, Mark { token: frame.list_opener(p), pending: frame.start.pending })
+            p.finish(.FunctionTerm, Mark { token: frame.start.token, pending: frame.start.pending })
+        }
+    }
+}
+
+/// The `(` of a call: after the name, and after the `@` if there is one.
+priv fn TermFrame.list_opener(frame: TermFrame, p: Parser) -> u32 {
+    let index = frame.start.token
+    while !(p.tree.token(index).kind is .LeftParen) { index += 1 }
+    assert index <= frame.start.token + 2
+    index
+}
+
+pub fn finish_term_list(mut p: Parser, start: Mark) {
+    if p.tree.tokens.len() > start.token.to_u64() { p.finish(.TermList, start) }
+}
+
+/// Applies stacked operators that bind at least as tightly as `precedence`, down to a bracket.
+priv fn reduce_operators(mut p: Parser, precedence: u8) {
+    while p.frames.len() > 0 {
+        let top = p.frames.len() - 1
+        let frame = p.frames[top]
+        if !(frame.kind is .Unary | .Binary) { break }
+        if frame.precedence < precedence { break }
+        // `**` groups to the right, so an equal one waits for its right side.
+        if frame.precedence == precedence && precedence == PRECEDENCE_POWER { break }
+        let kind: NodeKind = if frame.kind is .Unary {
+            .UnaryTerm
+        } else if frame.precedence == PRECEDENCE_INTERVAL {
+            .IntervalTerm
+        } else {
+            .BinaryTerm
+        }
+        p.finish(kind, frame.start)
+        p.frames.truncate(top)
+    }
+}
+
+pub fn unclosed_bracket(p: Parser, source: [u8], frame: TermFrame) -> SyntaxError {
+    let opener = if frame.kind is .Arguments | .TheoryArguments { frame.list_opener(p) } else { frame.start.token }
+    assert opener.to_u64() < p.tree.tokens.len()
+    let error = p.unexpected(source, "`,` or a closing bracket")
+    if p.fault is .None {
+        let line = line_number_of(source, p.tree.token(opener).span.start)
+        error.hint = .Some("The bracket opened on line $line is still open here.")
+    }
+    error
+}
+
+pub fn line_number_of(source: [u8], offset: u32) -> u64 {
+    let line: u64 = 1
+    for byte in source[..offset.to_u64()] {
+        if byte == '\n' { line += 1 }
+    }
+    line
+}
+
+/// `term, term, ..` as one list.
+pub fn parse_term_list(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    parse_term(mut p, source)?
+    while p.eat(source, .Comma) { parse_term(mut p, source)? }
+    p.finish(.TermList, start)
+}
+
+/// `weight@priority, term, ..`: optimization elements, weak constraints and heuristics.
+pub fn parse_weighted_list(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.mark()
+    parse_term(mut p, source)?
+    if p.eat(source, .At) {
+        parse_term(mut p, source)?
+        p.finish(.PriorityTerm, start)
+    }
+    while p.eat(source, .Comma) { parse_term(mut p, source)? }
+    p.finish(.TermList, start)
+}
+
+/// `name` or `name(..)`, for places that accept no other term.
+pub fn parse_callable(mut p: Parser, source: [u8]) fails { SyntaxError } {
+    let start = p.span
+    parse_term(mut p, source)?
+    let node = p.tree.node(p.pending[p.pending.len() - 1])
+    if !is_callable(p.tree, node) {
+        fail SyntaxError { message: "Expected a name here, not a compound term.", span: start }
+    }
+}
+
+/// True for `name` and `name(..)`, false for `@name(..)` and every other term.
+pub fn is_callable(tree: Tree, node: Node) -> bool {
+    if !(node.kind is .NameTerm | .FunctionTerm) { return false }
+    tree.token(node.token_start).kind is .Identifier
+}
