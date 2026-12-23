@@ -76,12 +76,36 @@ cost(bcd, 20).
 ## What it promises
 
 - **Only whitespace changes.** Every token and comment is kept, in order. `;` stays `;`, `==` stays `==`.
-  Each result is parsed again and compared before it is written; on a mismatch the file is left alone.
+  Each result is compared with its source before it is written; on a mismatch the file is left alone.
 - **Formatting twice changes nothing more.**
 - **Syntax errors are reported, never guessed around.** A file that does not parse is not touched.
 
 Two differences from clingo's own grammar: terms nest at most 256 levels deep, and L2BEAT template
 placeholders (`&key`, `&$key:raw|quote|orNil`) are accepted wherever a term may start.
+
+## Speed
+
+On one core of a Ryzen 5 5600H, from stdin to `/dev/null`, process start and the comparison with
+the source included:
+
+| Input | Throughput |
+| --- | --- |
+| Real programs, three quarters of them generated facts | 105 MB/s |
+| The same, already formatted | 116 MB/s |
+| Only rule-heavy encodings | 65 MB/s |
+
+Files are formatted in parallel, one thread per hardware thread; `BLOOD_THREADS=1` turns that
+off. Reports still come in the order of the paths. `--write` waits until each file is safely on the disk, which takes
+longer than formatting it.
+
+What makes the difference:
+
+- One statement at a time. Tokens are scanned in runs of 64 and forgotten once they are compared,
+  so memory does not grow with the tree of the whole file.
+- Spaces between tokens come from a table. Statements that fit on a line, and rules whose literals
+  each fit on one, are written without building a document. A test checks that a document agrees.
+- The comparison reads source and output 16 bytes at a time and steps over blanks. Only where that
+  cannot tell for sure is the output parsed again.
 
 ## Develop
 
@@ -100,9 +124,10 @@ Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test
 | `src/syntax` | Tokenizer, parser and the syntax tree. Knows nothing about formatting |
 | `src/diagnostic` | Diagnostics with severity, category, hint and code frame |
 | `src/pretty` | Wadler-style documents and the printer. Knows nothing about clingo |
-| `src/format` | Turns the tree into a document, places comments, checks the result |
+| `src/format` | Lays statements out in lines or as a document, places comments, checks the result |
 | `src/cli` | Options, configuration, files, diffs |
 
-The tree keeps every token and comment with its position. A lint rule is one loop over
+`Parser.next_statement` adds one statement to the tree, which keeps every token and comment with its
+position; `clok.syntax.parse` reads a whole program. A lint rule is one loop over
 `clok.syntax.Walk`, which visits nodes and tokens in source order, and reports a `Diagnostic`.
 `% clok-ignore` comments already name what they silence, so rules can use the same syntax.

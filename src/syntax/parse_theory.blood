@@ -10,13 +10,13 @@ pub fn parse_theory_atom(mut p: Parser, source: [u8], start: Mark) fails { Synta
     if !(p.kind is .Identifier) { fail p.unexpected(source, "the name of a theory atom") }
     parse_callable(mut p, source)?
     if p.kind is .LeftBrace {
-        p.mode = .Theory
+        p.set_mode(.Theory)
         parse_theory_elements(mut p, source)?
         if p.kind is .TheoryOperator | .Not {
             p.bump(source)
             parse_theory_term(mut p, source)?
         }
-        p.mode = .Normal
+        p.set_mode(.Normal)
     }
     p.finish(.TheoryAtom, start)
 }
@@ -27,12 +27,12 @@ priv fn parse_theory_elements(mut p: Parser, source: [u8]) fails { SyntaxError }
     if !(p.kind is .RightBrace) {
         parse_theory_element(mut p, source)?
         while p.kind is .Semicolon {
-            p.mode = .Theory
+            p.set_mode(.Theory)
             p.bump(source)
             parse_theory_element(mut p, source)?
         }
     }
-    p.mode = .Theory
+    p.set_mode(.Theory)
     p.expect(source, .RightBrace)?
     p.finish(.BracedSet, start)
 }
@@ -44,7 +44,7 @@ priv fn parse_theory_element(mut p: Parser, source: [u8]) fails { SyntaxError } 
         while p.eat(source, .Comma) { parse_theory_term(mut p, source)? }
         p.finish(.TermList, start)
     }
-    p.mode = .Normal
+    p.set_mode(.Normal)
     if p.eat(source, .Colon) { parse_condition(mut p, source)? }
     p.finish(.TheoryElement, start)
 }
@@ -104,8 +104,8 @@ priv fn close_theory_levels(mut p: Parser, source: [u8], mut operations: Vec<Mar
         let last = operations.len() - 1
         let operation = operations[last]
         operations.truncate(last)
-        let is_single = p.pending.len() == operation.pending.to_u64() + 1
-            && p.mark_before_last().token == operation.token
+        let last_start = p.mark_before_last()
+        let is_single = last_start.node == operation.node && last_start.token == operation.token
         if !is_single { p.finish(.TheoryOperation, operation) }
         if p.frames.len() == 0 { return }
 
@@ -150,14 +150,14 @@ pub fn parse_theory_statement(mut p: Parser, source: [u8]) fails { SyntaxError }
     let start = p.mark()
     p.bump(source)
     p.expect(source, .Identifier)?
-    p.mode = .Definition
+    p.set_mode(.Definition)
     let set = p.mark()
     p.expect(source, .LeftBrace)?
     if !(p.kind is .RightBrace) {
         parse_theory_definition(mut p, source)?
         while p.eat(source, .Semicolon) { parse_theory_definition(mut p, source)? }
     }
-    p.mode = .Normal
+    p.set_mode(.Normal)
     p.expect(source, .RightBrace)?
     p.finish(.BracedSet, set)
     p.expect(source, .Dot)?
@@ -169,17 +169,17 @@ priv fn parse_theory_definition(mut p: Parser, source: [u8]) fails { SyntaxError
     let start = p.mark()
     p.expect(source, .Identifier)?
     let set = p.mark()
-    p.mode = .Theory
+    p.set_mode(.Theory)
     p.expect(source, .LeftBrace)?
     if !(p.kind is .RightBrace) {
         parse_operator_definition(mut p, source)?
         while p.kind is .Semicolon {
-            p.mode = .Theory
+            p.set_mode(.Theory)
             p.bump(source)
             parse_operator_definition(mut p, source)?
         }
     }
-    p.mode = .Definition
+    p.set_mode(.Definition)
     p.expect(source, .RightBrace)?
     p.finish(.BracedSet, set)
     p.finish(.TheoryTermDefinition, start)
@@ -190,7 +190,7 @@ priv fn parse_operator_definition(mut p: Parser, source: [u8]) fails { SyntaxErr
     let start = p.mark()
     if !(p.kind is .TheoryOperator | .Not) { fail p.unexpected(source, "a theory operator") }
     p.bump(source)
-    p.mode = .Definition
+    p.set_mode(.Definition)
     p.expect(source, .Colon)?
     p.expect(source, .Number)?
     p.expect(source, .Comma)?
@@ -215,7 +215,7 @@ priv fn parse_theory_atom_definition(mut p: Parser, source: [u8]) fails { Syntax
     p.finish(.Signature, signature)
     p.expect(source, .Colon)?
     p.expect(source, .Identifier)?
-    if p.kind is .Comma { p.mode = .Definition }
+    if p.kind is .Comma { p.set_mode(.Definition) }
     p.expect(source, .Comma)?
     if p.kind is .LeftBrace {
         parse_guard_operators(mut p, source)?
@@ -229,7 +229,7 @@ priv fn parse_theory_atom_definition(mut p: Parser, source: [u8]) fails { Syntax
 
 priv fn parse_guard_operators(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let start = p.mark()
-    p.mode = .Theory
+    p.set_mode(.Theory)
     p.expect(source, .LeftBrace)?
     while p.kind is .TheoryOperator | .Not {
         p.bump(source)
@@ -237,7 +237,7 @@ priv fn parse_guard_operators(mut p: Parser, source: [u8]) fails { SyntaxError }
         p.bump(source)
         if !(p.kind is .TheoryOperator | .Not) { fail p.unexpected(source, "a theory operator") }
     }
-    p.mode = .Definition
+    p.set_mode(.Definition)
     p.expect(source, .RightBrace)?
     p.finish(.TheoryOperatorList, start)
 }

@@ -1,6 +1,6 @@
-/// Parser state and the primitives every grammar rule is built from. Finished nodes wait on
-/// `pending` until their parent finishes and adopts them; that makes wrapping an existing node
-/// (`a` becoming the left side of `a + b`) free, and keeps the parser free of recursion.
+/// Parser state and the primitives every grammar rule is built from. A node finishes after its
+/// children and spans every node since its `Mark`. That makes wrapping an existing node (`a`
+/// becoming the left side of `a + b`) free, and keeps the parser free of recursion.
 namespace clok.syntax
 
 pub struct SyntaxError {
@@ -9,24 +9,23 @@ pub struct SyntaxError {
     pub hint: Option<str> = .None
 }
 
-/// Remembers where a node begins: its first token, and the first pending child it will adopt.
+/// Remembers where a node begins: its first token, and the first node that will be part of it.
 @derive(Copy)
 pub struct Mark {
     pub token: u32
-    pub pending: u32
+    pub node: u32
 }
 
 pub struct Parser {
     pub tree: Tree
     pub diagnostics: Vec<clok.diagnostic.Diagnostic>
-    /// Finished nodes without a parent yet, oldest first.
-    pub pending: Vec<u32>
     pub frames: Vec<TermFrame>
-    /// The next token, not yet part of the tree.
+    /// How many tokens are parsed. The one behind them is the lookahead token.
+    pub next: u64 = 0
+    /// The lookahead token's kind, and what is wrong with it.
     pub kind: TokenKind = .EndOfFile
-    pub span: Span
     pub fault: LexFault = .None
-    pub mode: LexMode = .Normal
+    priv mode: LexMode = .Normal
 }
 
 pub struct Parsed {
@@ -34,21 +33,60 @@ pub struct Parsed {
     pub diagnostics: Vec<clok.diagnostic.Diagnostic>
 }
 
+/// The whole file as one tree.
 pub fn parse(source: [u8]) -> Parsed {
-    assert source.len() < NONE.to_u64()
-    let tree = Tree { tokens: Vec.with_capacity(source.len() / 4 + 1), comments: [], nodes: Vec.with_capacity(source.len() / 3 + 1) }
-    let parser = Parser { tree: move tree, diagnostics: [], pending: [], frames: [], span: span_of(0, 0) }
-    parser.scan(source, 0)
+    let parser = Parser.open(source)
     let root = parser.mark()
-    while !(parser.kind is .EndOfFile) {
-        parse_statement_or_recover(mut parser, source)
-    }
-    parser.bump(source)
+    while parser.next_statement(source) {}
+    parser.next += 1
     parser.finish(.Root, root)
-    assert parser.pending.len() == 1
+    parser.tree.link()
     Parsed { tree: move parser.tree, diagnostics: move parser.diagnostics }
 }
 
+/// For callers that take one statement at a time. Clearing the nodes and releasing the tokens now
+/// and then keeps the tree small enough to stay in the CPU's nearest cache.
+pub fn Parser.open(source: [u8]) -> Parser {
+    assert source.len() < NONE.to_u64()
+    let tree = Tree { tokens: [], comments: [], extents: [], nodes: [] }
+    let parser = Parser { tree: move tree, diagnostics: [], frames: [] }
+    parser.scan_ahead(source)
+    parser
+}
+
+/// Adds the next statement to the tree. False when the file has no more.
+@inline(always)
+pub fn Parser.next_statement(mut p: Parser, source: [u8]) -> bool {
+    if p.kind is .EndOfFile { return false }
+    parse_statement_or_recover(mut p, source)
+    true
+}
+
+@inline(always)
+pub fn Parser.span(p: Parser) -> Span { p.tree.tokens[p.next].span }
+
+/// The last token that was parsed.
+@inline(always)
+pub fn Parser.previous(p: Parser) -> Token { p.tree.tokens[p.next - 1] }
+
+/// The comments between the last token that was parsed and the lookahead token.
+@inline(always)
+pub fn Parser.lookahead_comments(p: Parser) -> [Comment] from { p } {
+    let start: u32 = if p.next == 0 { 0 } else { p.previous().comment_end }
+    p.tree.comments.view_of()[start.to_u64()..p.tree.tokens[p.next].comment_end.to_u64()]
+}
+
+/// Drops all tokens that are parsed, and the first `comment_count` comments. The tokens and
+/// comments that stay are counted from 0 again.
+pub fn Parser.release(mut p: Parser, comment_count: u64) {
+    assert comment_count <= p.tree.tokens[p.next].comment_end.to_u64()
+    p.tree.tokens.drop_front(p.next)
+    p.tree.comments.drop_front(comment_count)
+    p.next = 0
+    for token in mut p.tree.tokens { token.comment_end -= comment_count.to_u32() }
+}
+
+@inline(always)
 priv fn parse_statement_or_recover(mut p: Parser, source: [u8]) {
     let start = p.mark()
     try {
@@ -60,32 +98,131 @@ priv fn parse_statement_or_recover(mut p: Parser, source: [u8]) {
             p.finish(.InvalidStatement, start)
         }
     }
-    assert p.pending.len() == start.pending.to_u64() + 1
+    assert p.last_node().first_descendant == start.node
     assert p.frames.len() == 0
 }
 
 /// Like clingo, resume after the next dot.
 priv fn skip_statement(mut p: Parser, source: [u8]) {
-    p.mode = .Normal
+    p.set_mode(.Normal)
     p.frames.clear()
     while !(p.kind is .Dot | .EndOfFile) { p.bump(source) }
     if p.kind is .Dot { p.bump(source) }
 }
 
+@inline(always)
 pub fn Parser.mark(p: Parser) -> Mark {
-    Mark { token: p.tree.tokens.len().to_u32(), pending: p.pending.len().to_u32() }
+    Mark { token: p.next.to_u32(), node: p.tree.extents.len().to_u32() }
 }
 
-/// Marks the start of a node whose first child is already finished.
+/// The node that finished last.
+@inline(always)
+pub fn Parser.last_node(p: Parser) -> Extent {
+    assert p.tree.extents.len() > 0
+    p.tree.extents[p.tree.extents.len() - 1]
+}
+
+/// Marks the start of a node whose first child is the one that finished last.
+@inline(always)
 pub fn Parser.mark_before_last(p: Parser) -> Mark {
-    assert p.pending.len() > 0
-    let index = p.pending.len() - 1
-    let node = p.tree.node(p.pending[index])
-    Mark { token: node.token_start, pending: index.to_u32() }
+    let node = p.last_node()
+    Mark { token: node.token_start, node: node.first_descendant }
 }
 
-/// Loads the token after `from` into the lookahead slot.
-pub fn Parser.scan(mut p: Parser, source: [u8], from: u64) {
+/// Moves on to the next token. The parser's mode decides how the one after it is read.
+@inline(always)
+@overflow(wrap)
+pub fn Parser.bump(mut p: Parser, source: [u8]) {
+    p.next += 1
+    if p.next < p.tree.tokens.len() {
+        p.kind = p.tree.tokens[p.next].kind
+    } else {
+        p.scan_ahead(source)
+    }
+}
+
+/// Every token the parser asks for is scanned under this mode from now on.
+pub fn Parser.set_mode(mut p: Parser, mode: LexMode) {
+    p.mode = mode
+    p.forget_ahead()
+}
+
+/// Lets go of the tokens behind the lookahead token, to have them scanned again.
+priv fn Parser.forget_ahead(mut p: Parser) { p.tree.tokens.truncate(p.next + 1) }
+
+/// For the few tokens that only the parser can recognize.
+pub fn Parser.replace_lookahead(mut p: Parser, kind: TokenKind, span: Span) {
+    p.forget_ahead()
+    p.tree.tokens[p.next].kind = kind
+    p.tree.tokens[p.next].span = span
+    p.kind = kind
+}
+
+/// Several statements' worth, and still few enough to scan again when the mode changes.
+priv const RUN_TOKENS_MAX: u64 = 64
+
+/// Scans the lookahead token, and as many of those behind it as come cheap.
+@inline(never)
+priv fn Parser.scan_ahead(mut p: Parser, source: [u8]) {
+    assert p.next == p.tree.tokens.len()
+    let at: u64 = if p.next == 0 { 0 } else { p.previous().span.end.to_u64() }
+    p.fault = .None
+    // Theory operators have rules of their own, and code that ends the theory changes the mode.
+    if !(p.mode is .Theory) { scan_run(mut p.tree.tokens, source, at, p.tree.comments.len().to_u32()) }
+    if p.next == p.tree.tokens.len() { p.scan_any(source, at) }
+    p.kind = p.tree.tokens[p.next].kind
+}
+
+/// Scans tokens of the kinds that make up nearly all of a program, up to a full run. Stops in
+/// front of anything else: comments, strings, keywords, errors.
+///
+/// Which kind comes next is hard to predict, so kinds share a path wherever they can.
+@inline(always)
+@overflow(wrap)
+priv fn scan_run(mut tokens: Vec<Token>, source: [u8], from: u64, comment_end: u32) {
+    tokens.reserve(RUN_TOKENS_MAX)
+    let at = from
+    for _ in 0..RUN_TOKENS_MAX {
+        let class = class_at(source, at)
+        while class is .Space {
+            at += 1
+            class = class_at(source, at)
+        }
+        let start = at
+        let kind: TokenKind = .Unknown
+        if class is .Lower | .Upper | .Digit {
+            kind = FIRST_KIND[source[start].to_u64()]
+            at = if source[start] == '0' { zero_prefixed_end(source, start) } else { run_end(source, start, class is .Digit) }
+            if is_not(source, start, at) { kind = .Not }
+        } else if class is .Single | .Operator {
+            kind = FIRST_KIND[source[start].to_u64()]
+            at = start + 1
+            if class is .Operator && class_at(source, at) is .Operator {
+                let scanned = scan_operator(source, start)
+                kind = scanned.kind
+                at = scanned.end
+            }
+            // `!` means nothing by itself.
+            if kind is .Unknown { return }
+        } else {
+            return
+        }
+        // `Parser.open` made sure that every offset fits.
+        tokens.push(Token { kind, span: Span { start: start.to_u32(), end: at.to_u32() }, comment_end })
+    }
+}
+
+/// Scans any one token.
+@inline(never)
+priv fn Parser.scan_any(mut p: Parser, source: [u8], from: u64) {
+    let start = p.scan_comments(source, from)
+    let scanned = scan_token(source, start, p.mode)
+    p.fault = scanned.fault
+    let comment_end = p.tree.comments.len().to_u32()
+    p.tree.tokens.push(Token { kind: scanned.kind, span: span_of(start, scanned.end), comment_end })
+}
+
+priv fn Parser.scan_comments(mut p: Parser, source: [u8], from: u64) -> u64 {
     let trivia = scan_trivia(source, from, mut p.tree.comments)
     if trivia.unterminated is .Some(at) {
         p.diagnostics.push(clok.diagnostic.Diagnostic {
@@ -95,28 +232,17 @@ pub fn Parser.scan(mut p: Parser, source: [u8], from: u64) {
             hint: .Some("A `%` inside a block comment hides everything up to the end of its line, including `*%`.")
         })
     }
-    let scanned = scan_token(source, trivia.end, p.mode)
-    p.kind = scanned.kind
-    p.fault = scanned.fault
-    p.span = span_of(trivia.end, scanned.end)
+    trivia.end
 }
 
-/// Moves the lookahead token into the tree. `p.mode` decides how the one after it is read.
-pub fn Parser.bump(mut p: Parser, source: [u8]) {
-    let comment_end = p.tree.comments.len().to_u32()
-    p.tree.tokens.push(Token { kind: p.kind, span: p.span, comment_end })
-    if !(p.kind is .EndOfFile) {
-        let end = p.span.end.to_u64()
-        p.scan(source, end)
-    }
-}
-
+@inline(always)
 pub fn Parser.eat(mut p: Parser, source: [u8], kind: TokenKind) -> bool {
     if p.kind != kind { return false }
     p.bump(source)
     true
 }
 
+@inline(always)
 pub fn Parser.expect(mut p: Parser, source: [u8], kind: TokenKind) fails { SyntaxError } {
     if p.kind == kind {
         p.bump(source)
@@ -127,50 +253,36 @@ pub fn Parser.expect(mut p: Parser, source: [u8], kind: TokenKind) fails { Synta
 
 /// Builds the error for the lookahead token; `wanted` completes "Expected ..".
 pub fn Parser.unexpected(p: Parser, source: [u8], wanted: str) -> SyntaxError {
-    let found = std.text.from_utf8_lossy(text_of(source, p.span))
+    let found = std.text.from_utf8_lossy(text_of(source, p.span()))
     match p.fault {
         .UnterminatedString => SyntaxError {
-            message: "This string is never closed.", span: p.span
+            message: "This string is never closed.", span: p.span()
             hint: .Some("Strings cannot span lines; write `\\n` for a line break.")
         }
         .InvalidEscape => SyntaxError {
-            message: "This string contains an unknown escape sequence.", span: p.span
+            message: "This string contains an unknown escape sequence.", span: p.span()
             hint: .Some("clingo only knows `\\n`, `\\\\` and `\\\"`.")
         }
-        .UnknownKeyword => SyntaxError { message: "`$found` is not a clingo directive.", span: p.span }
-        .UnexpectedCharacter => SyntaxError { message: "Unexpected character `$found`.", span: p.span }
+        .UnknownKeyword => SyntaxError { message: "`$found` is not a clingo directive.", span: p.span() }
+        .UnexpectedCharacter => SyntaxError { message: "Unexpected character `$found`.", span: p.span() }
         .None => {
             let name = if p.kind is .EndOfFile { p.kind.describe() } else { "`$found`" }
-            SyntaxError { message: "Expected $wanted but found $name.", span: p.span }
+            SyntaxError { message: "Expected $wanted but found $name.", span: p.span() }
         }
     }
 }
 
-/// Finishes a node over every token and pending node since `start`.
+/// Finishes a node over every token and node since `start`.
+@inline(always)
 pub fn Parser.finish(mut p: Parser, kind: NodeKind, start: Mark) {
-    let index = p.tree.nodes.len().to_u32()
-    let token_end = p.tree.tokens.len().to_u32()
-    let first = start.pending.to_u64()
+    let token_end = p.next.to_u32()
     assert start.token < token_end
-    assert first <= p.pending.len()
-
-    let next_sibling = NONE
-    let position = p.pending.len()
-    while position > first {
-        position -= 1
-        let child = p.pending[position]
-        p.tree.nodes[child.to_u64()].parent = index
-        p.tree.nodes[child.to_u64()].next_sibling = next_sibling
-        next_sibling = child
-    }
-    p.pending.truncate(first)
-    p.pending.push(index)
-    p.tree.nodes.push(Node {
-        kind, token_start: start.token, token_end, parent: NONE, first_child: next_sibling, next_sibling: NONE
-    })
+    p.tree.extents.push(Extent { kind, token_start: start.token, token_end, first_descendant: start.node })
+    if kind.gives_context() { p.tree.has_context = true }
 }
 
 /// A node made of the lookahead token alone.
+@inline(always)
 pub fn Parser.leaf(mut p: Parser, source: [u8], kind: NodeKind) {
     let start = p.mark()
     p.bump(source)
@@ -178,5 +290,5 @@ pub fn Parser.leaf(mut p: Parser, source: [u8], kind: NodeKind) {
 }
 
 pub fn Parser.at_word(p: Parser, source: [u8], word: str) -> bool {
-    p.kind is .Identifier && std.bytes.eq(text_of(source, p.span), word)
+    p.kind is .Identifier && std.bytes.eq(text_of(source, p.span()), word)
 }

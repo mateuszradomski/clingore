@@ -1,0 +1,68 @@
+/// One file from reading to writing. Runs on any thread, so it reports by its result only.
+namespace clok.cli
+
+@derive(Copy)
+pub struct FileSettings {
+    pub style: clok.pretty.Style
+    pub should_write: bool
+    pub diff_palette: clok.diagnostic.Palette
+    pub error_palette: clok.diagnostic.Palette
+}
+
+pub enum FileReport {
+    /// The file is formatted already.
+    Unchanged
+    Written
+    /// It needs formatting, but is only to be checked.
+    Changed { diff: std.bytes.Bytes }
+    /// The file was left alone.
+    Failed { message: str }
+}
+
+pub fn format_file(path: str, settings: FileSettings) -> FileReport needs { std.sys.Fs } {
+    try {
+        read_and_format(path, settings)?
+    } catch {
+        std.sys.IoError { kind, .. } => FileReport.Failed("clok: $path: $kind")
+    }
+}
+
+priv fn read_and_format(path: str, settings: FileSettings) -> FileReport
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let input = std.sys.Fs.read(path)?
+    let is_normal = clok.format.is_normal(input)
+    let normalized = std.bytes.Bytes.new()
+    if !is_normal {
+        normalized = clok.format.copy_of(input)
+        clok.format.normalize(mut normalized)
+    }
+    let source: [u8] = if is_normal { input } else { normalized.view_of() }
+    let formatted = try { clok.format.format(source, settings.style)? } catch {
+        error => return .Failed(describe_failure(path, source, error, settings.error_palette))
+    }
+    if std.bytes.eq(input, formatted.view_of()) { return .Unchanged }
+    if settings.should_write {
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move formatted))?
+        return .Written
+    }
+    let diff = std.bytes.Bytes.new()
+    push_diff(mut diff, settings.diff_palette, path, input, formatted.view_of())
+    diff.push_byte('\n')
+    .Changed(move diff)
+}
+
+pub fn describe_failure(
+    path: str, source: [u8], error: clok.format.FormatError, palette: clok.diagnostic.Palette,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    match error {
+        .Syntax(diagnostics) => {
+            for diagnostic in diagnostics { clok.diagnostic.render(mut out, palette, path, source, diagnostic) }
+        }
+        .Unfaithful(offset) => {
+            let line = clok.syntax.line_number_of(source, offset)
+            out.push_str("clok: $path: internal error: formatting would change the program near line $line, so the file was left alone. Please report this.\n")
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim_end()
+}

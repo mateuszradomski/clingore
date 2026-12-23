@@ -9,6 +9,8 @@ pub const EXIT_FOUND: u8 = 1
 pub const EXIT_USAGE: u8 = 2
 
 priv const STDIN_BYTES_MAX: u64 = 1 << 30
+/// Enough for nearly every program, and not worth the memory of a first page until it is used.
+priv const STDIN_BYTES_FIRST: u64 = 1 << 20
 
 @derive(Copy)
 priv struct Totals {
@@ -17,7 +19,7 @@ priv struct Totals {
     failed: u64 = 0
 }
 
-pub fn run(arguments: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+pub fn run(arguments: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
     try {
         let options = parse_options(arguments)?
         match options.input {
@@ -42,12 +44,13 @@ pub fn run(arguments: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
 }
 
 priv fn format_stdin(name: str, options: FormatOptions) -> u8
-    needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
-    let input = std.sys.Stdio.read_all_bytes(STDIN_BYTES_MAX)?
-    let source = clok.format.normalize(input.view_of())
-    let formatted = try { clok.format.format(source.view_of(), options.style)? } catch {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let input = read_stdin()?
+    clok.format.normalize(mut input)
+    let source = input.view_of()
+    let formatted = try { clok.format.format(source, options.style)? } catch {
         error => {
-            report_failure(name, source.view_of(), error, options.color)
+            std.sys.Stdio.eprintln(describe_failure(name, source, error, palette_for(options.color, 2)))
             return EXIT_FOUND
         }
     }
@@ -55,53 +58,61 @@ priv fn format_stdin(name: str, options: FormatOptions) -> u8
     EXIT_OK
 }
 
-priv fn format_files(paths: Vec<str>, options: FormatOptions) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
-    let totals = Totals {}
-    for path in collect_files(paths)? {
-        totals.checked += 1
-        try {
-            if format_file(path, options)? { totals.changed += 1 }
-        } catch {
-            // One unreadable file should not keep the others from being formatted.
-            std.sys.IoError { kind, path: culprit } => {
-                if kind is .BrokenPipe { fail std.sys.IoError { kind, path: culprit } }
-                std.sys.Stdio.eprintln("clok: $path: $kind")
-                totals.failed += 1
-            }
-            Unformatted => totals.failed += 1
-        }
+/// Asks for the size first, because growing the buffer means copying everything read so far.
+priv fn read_stdin() -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    // One more than the size leaves room to be told that this was the end.
+    let input = std.bytes.Bytes.with_capacity(std.num.max(std.sys.stdin_size() + 1, STDIN_BYTES_FIRST))
+    while true {
+        if input.len() > STDIN_BYTES_MAX { fail std.sys.io(.Invalid, "<stdin>") }
+        if input.len() == input.cap() { input.reserve(input.cap() * 3) }
+        if std.sys.Stdio.read_in_max(mut input, input.cap() - input.len())? == 0 { break }
     }
+    input
+}
+
+/// Reports wait in memory for their turn, so that they come out in the order of the paths. This
+/// many files at a time keeps that bounded. Fewer would cost speed: when a batch ends, all threads
+/// wait for the one that still has a large file.
+priv const BATCH_FILES_MAX: u64 = 4096
+
+/// Files do not depend on each other, so each is a task of its own. Only this function reports.
+priv fn format_files(paths: Vec<str>, options: FormatOptions) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
+    let settings = FileSettings {
+        style: options.style
+        should_write: options.should_write
+        diff_palette: palette_for(options.color, 1)
+        error_palette: palette_for(options.color, 2)
+    }
+    let files = collect_files(paths)?
+    let totals = Totals {}
+    let start: u64 = 0
+    while start < files.len() {
+        let end = std.num.min(start + BATCH_FILES_MAX, files.len())
+        // Sizes differ wildly, so a free thread takes one file at a time.
+        let reports = std.tasks.par_map_dynamic(files.view_of()[start..end], 1, |path| format_file(path, settings))
+        assert reports.len() == end - start
+        for report in reports {
+            totals.checked += 1
+            match report {
+                .Unchanged => ()
+                .Written => totals.changed += 1
+                .Changed { diff } => {
+                    totals.changed += 1
+                    std.sys.Stdio.write_out(diff.view_of())?
+                }
+                .Failed { message } => {
+                    totals.failed += 1
+                    std.sys.Stdio.eprintln(message)
+                }
+            }
+        }
+        start = end
+    }
+    assert totals.checked == files.len()
     std.sys.Stdio.write_out(summary_of(totals, options.should_write))?
     if totals.failed > 0 { return EXIT_FOUND }
     if totals.changed > 0 && !options.should_write { EXIT_FOUND } else { EXIT_OK }
-}
-
-/// The file was left alone, and why has been reported.
-@derive(Copy)
-priv struct Unformatted {}
-
-/// Answers whether the file differs from its formatted form.
-priv fn format_file(path: str, options: FormatOptions) -> bool
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, Unformatted } {
-    let input = std.sys.Fs.read(path)?
-    let source = clok.format.normalize(input)
-    let formatted = try { clok.format.format(source.view_of(), options.style)? } catch {
-        error => {
-            report_failure(path, source.view_of(), error, options.color)
-            fail Unformatted {}
-        }
-    }
-    if std.bytes.eq(input, formatted.view_of()) { return false }
-    if options.should_write {
-        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move formatted))?
-        return true
-    }
-    let out = std.bytes.Bytes.new()
-    push_diff(mut out, palette_for(options.color, 1), path, input, formatted.view_of())
-    out.push_byte('\n')
-    std.sys.Stdio.write_out(out.view_of())?
-    true
 }
 
 priv fn summary_of(totals: Totals, should_write: bool) -> str {
@@ -119,22 +130,6 @@ priv fn summary_of(totals: Totals, should_write: bool) -> str {
 }
 
 priv fn files_text(count: u64) -> str { if count == 1 { "1 file" } else { "$count files" } }
-
-priv fn report_failure(path: str, source: [u8], error: clok.format.FormatError, color: Option<bool>)
-    needs { std.sys.Stdio, std.sys.Env } {
-    let palette = palette_for(color, 2)
-    let out = std.bytes.Bytes.new()
-    match error {
-        .Syntax(diagnostics) => {
-            for diagnostic in diagnostics { clok.diagnostic.render(mut out, palette, path, source, diagnostic) }
-        }
-        .Unfaithful(offset) => {
-            let line = clok.syntax.line_number_of(source, offset)
-            out.push_str("clok: $path: internal error: formatting would change the program near line $line, so the file was left alone. Please report this.\n")
-        }
-    }
-    std.sys.Stdio.eprintln(std.text.from_utf8_lossy(out.view_of()).trim_end())
-}
 
 /// `descriptor` is 1 for stdout and 2 for stderr.
 priv fn palette_for(color: Option<bool>, descriptor: i32) -> clok.diagnostic.Palette

@@ -144,6 +144,17 @@ pub enum NodeKind {
     TheoryAtomDefinition
 }
 
+/// Nodes that give their tokens a meaning which the tokens alone do not show: the `-` in `a - x`
+/// and in `-x`, or the `{` of a set. The formatter only has to look at statements with one.
+@inline(always)
+pub fn NodeKind.gives_context(kind: NodeKind) -> bool {
+    match kind {
+        .BracedSet | .BinaryTerm | .Disjunction | .Annotation | .TheoryAtom | .TheoryOperation => true
+        .TheoryOperatorList | .ScriptStatement | .IncludeStatement | .PlaceholderTerm => true
+        _ => false
+    }
+}
+
 pub fn TokenKind.is_comparison(kind: TokenKind) -> bool {
     kind is .Less | .LessEqual | .Greater | .GreaterEqual | .Equal | .NotEqual
 }

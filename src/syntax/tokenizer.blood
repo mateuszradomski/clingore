@@ -35,20 +35,85 @@ pub struct Trivia {
     pub unterminated: Option<u64>
 }
 
+/// What a token's first byte says about the rest of it.
+@derive(Copy, Eq)
+pub enum ByteClass {
+    /// Past the last byte.
+    End
+    Invalid
+    Space
+    Lower
+    Upper
+    /// `_` and `'`, which may stand before the first letter of a name or variable.
+    WordPrefix
+    Digit
+    Quote
+    /// `#`: a keyword, or a `#!` comment.
+    Hash
+    Percent
+    /// A token of its own, whatever follows: brackets, commas.
+    Single
+    /// An operator that may be longer than one byte.
+    Operator
+}
+
+priv const BYTE_CLASS: [ByteClass; 256] = build_byte_classes()
+/// The kind of token that a byte is alone, or usually starts.
+pub const FIRST_KIND: [TokenKind; 256] = build_first_kinds()
+
+priv fn build_byte_classes() -> [ByteClass; 256] {
+    let classes: [ByteClass; 256] = [.Invalid; 256]
+    for index in 0..256 {
+        let byte = index.to_u8()
+        classes[index] = if byte >= 'a' && byte <= 'z' {
+            .Lower
+        } else if byte >= 'A' && byte <= 'Z' {
+            .Upper
+        } else if byte >= '0' && byte <= '9' {
+            .Digit
+        } else {
+            match byte {
+                ' ' | '\n' | '\t' | '\r' => .Space
+                '_' | '\'' => .WordPrefix
+                '"' => .Quote
+                '#' => .Hash
+                '%' => .Percent
+                '(' | ')' | '{' | '}' | '[' | ']' | ',' => .Single
+                _ => if single_punctuation(byte) is .Unknown && byte != '!' { .Invalid } else { .Operator }
+            }
+        }
+    }
+    classes
+}
+
+priv fn build_first_kinds() -> [TokenKind; 256] {
+    let kinds: [TokenKind; 256] = [.Unknown; 256]
+    for index in 0..256 {
+        kinds[index] = match BYTE_CLASS[index] {
+            .Lower => .Identifier
+            .Upper => .Variable
+            .Digit => .Number
+            _ => single_punctuation(index.to_u8())
+        }
+    }
+    kinds
+}
+
+@inline(always)
+pub fn class_at(source: [u8], at: u64) -> ByteClass {
+    if at < source.len() { BYTE_CLASS[source[at].to_u64()] } else { .End }
+}
+
 @inline
 pub fn is_word_byte(byte: u8) -> bool {
-    if byte >= 'a' && byte <= 'z' { return true }
-    if byte >= 'A' && byte <= 'Z' { return true }
-    if byte >= '0' && byte <= '9' { return true }
-    byte == '_' || byte == '\''
+    BYTE_CLASS[byte.to_u64()] is .Lower | .Upper | .Digit | .WordPrefix
 }
 
 @inline
-priv fn is_space(byte: u8) -> bool {
-    byte == ' ' || byte == '\n' || byte == '\t' || byte == '\r'
-}
+priv fn is_space(byte: u8) -> bool { BYTE_CLASS[byte.to_u64()] is .Space }
 
-priv fn is_theory_operator_byte(byte: u8) -> bool {
+/// The bytes a theory may build its own operators from.
+pub fn is_operator_byte(byte: u8) -> bool {
     match byte {
         '/' | '!' | '<' | '=' | '>' | '+' | '-' | '*' | '\\' => true
         '?' | '&' | '@' | '|' | ':' | ';' | '~' | '^' | '.' => true
@@ -57,7 +122,7 @@ priv fn is_theory_operator_byte(byte: u8) -> bool {
 }
 
 /// The byte at `at`, or 0 past the end. NUL is not a clingo character, so 0 never matches.
-@inline
+@inline(always)
 priv fn byte_at(source: [u8], at: u64) -> u8 {
     if at < source.len() { source[at] } else { 0 }
 }
@@ -92,17 +157,14 @@ pub fn scan_trivia(source: [u8], from: u64, mut comments: Vec<Comment>) -> Trivi
     Trivia { end: at, unterminated: .None }
 }
 
+@inline(always)
 pub fn span_of(start: u64, end: u64) -> Span {
     assert start <= end
     assert end < NONE.to_u64()
     Span { start: start.to_u32(), end: end.to_u32() }
 }
 
-priv fn line_end(source: [u8], from: u64) -> u64 {
-    let at = from
-    while at < source.len() && source[at] != '\n' { at += 1 }
-    at
-}
+priv fn line_end(source: [u8], from: u64) -> u64 { std.bytes.find_byte(source, from, source.len(), '\n') }
 
 priv fn trimmed_end(source: [u8], start: u64, end: u64) -> u64 {
     let at = end
@@ -135,49 +197,101 @@ priv fn block_comment_end(source: [u8], start: u64) -> Option<u64> {
     .None
 }
 
+/// Reads the token at `at`, which is not whitespace or a comment.
 pub fn scan_token(source: [u8], at: u64, mode: LexMode) -> Scanned {
-    if at >= source.len() { return Scanned { kind: .EndOfFile, end: at } }
-    let byte = source[at]
-    if byte == '"' { return scan_string(source, at) }
-    if byte == '#' { return scan_keyword(source, at) }
-    if byte >= '0' && byte <= '9' {
-        return Scanned { kind: .Number, end: number_end(source, at) }
+    match class_at(source, at) {
+        .End => Scanned { kind: .EndOfFile, end: at }
+        .Single => Scanned { kind: FIRST_KIND[source[at].to_u64()], end: at + 1 }
+        .Lower => {
+            let end = word_end(source, at + 1)
+            Scanned { kind: if is_not(source, at, end) { .Not } else { .Identifier }, end }
+        }
+        .Upper => Scanned { kind: .Variable, end: word_end(source, at + 1) }
+        .Digit => Scanned { kind: .Number, end: number_end(source, at) }
+        .Operator => {
+            if mode is .Theory && is_operator_byte(source[at]) { return scan_theory_operator(source, at) }
+            scan_operator(source, at)
+        }
+        .WordPrefix => scan_prefixed_word(source, at)
+        .Quote => scan_string(source, at)
+        .Hash => scan_keyword(source, at)
+        .Percent | .Space | .Invalid => unknown_character(source, at)
     }
-    if is_word_byte(byte) { return scan_word(source, at) }
-    if mode is .Theory && is_theory_operator_byte(byte) { return scan_theory_operator(source, at) }
-    scan_punctuation(source, at)
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn is_not(source: [u8], start: u64, end: u64) -> bool {
+    source[start] == 'n' && end - start == 3 && source[start + 1] == 'o' && source[start + 2] == 't'
+}
+
+/// How many bytes a vector holds; the longest common words fit in one.
+priv const VECTOR_BYTES: u64 = 16
+
+/// The end of the run of word bytes at `from`, or of digits only.
+@inline(always)
+pub fn word_end(source: [u8], from: u64) -> u64 { run_end(source, from, false) }
+
+@inline(always)
+priv fn digits_end(source: [u8], from: u64) -> u64 { run_end(source, from, true) }
+
+/// Compares a whole vector at once, because a loop that ends after an unpredictable few bytes
+/// costs more than the bytes themselves.
+@inline(always)
+@overflow(wrap)
+pub fn run_end(source: [u8], from: u64, is_number: bool) -> u64 {
+    let at = from
+    while at + VECTOR_BYTES <= source.len() {
+        let bytes = std.simd.u8x16.load_slice(source, at)
+        let letters = std.simd.u8x16.wrapping_sub(bytes | std.simd.u8x16.splat(0x20), std.simd.u8x16.splat('a')) < std.simd.u8x16.splat(26)
+        let digits = std.simd.u8x16.wrapping_sub(bytes, std.simd.u8x16.splat('0')) < std.simd.u8x16.splat(10)
+        let marks = (bytes == std.simd.u8x16.splat('_')) | (bytes == std.simd.u8x16.splat('\''))
+        let inside = if is_number { digits.bitmask() } else { (letters | digits | marks).bitmask() }
+        let others = inside ^ 0xFFFF
+        if others != 0 { return at + others.trailing_zeros().to_u64() }
+        at += VECTOR_BYTES
+    }
+    while at < source.len() && is_inside_run(source[at], is_number) { at += 1 }
+    at
+}
+
+@inline(always)
+priv fn is_inside_run(byte: u8, is_number: bool) -> bool {
+    if is_number { BYTE_CLASS[byte.to_u64()] is .Digit } else { is_word_byte(byte) }
+}
+
+priv fn unknown_character(source: [u8], at: u64) -> Scanned {
+    Scanned { kind: .Unknown, end: character_end(source, at), fault: .UnexpectedCharacter }
 }
 
 /// `[_']*[a-z]..` is a name, `[_']*[A-Z]..` a variable and a lone `_` the anonymous variable.
-priv fn scan_word(source: [u8], start: u64) -> Scanned {
+priv fn scan_prefixed_word(source: [u8], start: u64) -> Scanned {
     let at = start
     while byte_at(source, at) == '_' || byte_at(source, at) == '\'' { at += 1 }
-    let first = byte_at(source, at)
-    let is_name = first >= 'a' && first <= 'z'
-    let is_variable = first >= 'A' && first <= 'Z'
-    if !is_name && !is_variable {
-        if source[start] == '_' { return Scanned { kind: .Anonymous, end: start + 1 } }
-        return Scanned { kind: .Unknown, end: start + 1, fault: .UnexpectedCharacter }
+    match BYTE_CLASS[byte_at(source, at).to_u64()] {
+        .Lower => Scanned { kind: .Identifier, end: word_end(source, at) }
+        .Upper => Scanned { kind: .Variable, end: word_end(source, at) }
+        _ => {
+            if source[start] == '_' { return Scanned { kind: .Anonymous, end: start + 1 } }
+            Scanned { kind: .Unknown, end: start + 1, fault: .UnexpectedCharacter }
+        }
     }
-    while is_word_byte(byte_at(source, at)) { at += 1 }
-    if is_variable { return Scanned { kind: .Variable, end: at } }
-    if std.bytes.eq(source[start..at], b"not") { return Scanned { kind: .Not, end: at } }
-    Scanned { kind: .Identifier, end: at }
 }
 
 priv fn number_end(source: [u8], start: u64) -> u64 {
-    if source[start] != '0' {
-        let at = start
-        while is_digit_below(byte_at(source, at), 10) { at += 1 }
-        return at
-    }
+    if source[start] == '0' { zero_prefixed_end(source, start) } else { digits_end(source, start + 1) }
+}
+
+/// `0`, `0x1F`, `0o17` or `0b11`. clingo reads `01` as two numbers.
+@inline(never)
+pub fn zero_prefixed_end(source: [u8], start: u64) -> u64 {
+    assert source[start] == '0'
     let radix: u8 = match byte_at(source, start + 1) {
         'x' => 16
         'o' => 8
         'b' => 2
-        _ => 0
+        _ => return start + 1
     }
-    if radix == 0 { return start + 1 }
     let at = start + 2
     while is_digit_below(byte_at(source, at), radix) { at += 1 }
     if at == start + 2 { start + 1 } else { at }
@@ -250,7 +364,7 @@ priv fn keyword_kind(name: [u8]) -> TokenKind {
 
 priv fn scan_theory_operator(source: [u8], start: u64) -> Scanned {
     let at = start
-    while is_theory_operator_byte(byte_at(source, at)) { at += 1 }
+    while is_operator_byte(byte_at(source, at)) { at += 1 }
     let run = source[start..at]
     if run.eq(".") { return Scanned { kind: .Dot, end: at } }
     if run.eq(";") { return Scanned { kind: .Semicolon, end: at } }
@@ -259,7 +373,8 @@ priv fn scan_theory_operator(source: [u8], start: u64) -> Scanned {
     Scanned { kind: .TheoryOperator, end: at }
 }
 
-priv fn scan_punctuation(source: [u8], at: u64) -> Scanned {
+@inline(always)
+pub fn scan_operator(source: [u8], at: u64) -> Scanned {
     let next = byte_at(source, at + 1)
     let double: TokenKind = match source[at] {
         '.' => if next == '.' { .DotDot } else { .Unknown }
@@ -272,10 +387,8 @@ priv fn scan_punctuation(source: [u8], at: u64) -> Scanned {
         _ => .Unknown
     }
     if !(double is .Unknown) { return Scanned { kind: double, end: at + 2 } }
-    let single = single_punctuation(source[at])
-    if single is .Unknown {
-        return Scanned { kind: .Unknown, end: character_end(source, at), fault: .UnexpectedCharacter }
-    }
+    let single = FIRST_KIND[source[at].to_u64()]
+    if single is .Unknown { return unknown_character(source, at) }
     Scanned { kind: single, end: at + 1 }
 }
 

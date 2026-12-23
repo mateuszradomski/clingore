@@ -22,6 +22,7 @@ priv const PRECEDENCE_INTERVAL: u8 = 1
 priv const PRECEDENCE_POWER: u8 = 7
 priv const PRECEDENCE_UNARY: u8 = 8
 
+@inline(always)
 priv fn binary_precedence(kind: TokenKind) -> u8 {
     match kind {
         .DotDot => PRECEDENCE_INTERVAL
@@ -37,86 +38,89 @@ priv fn binary_precedence(kind: TokenKind) -> u8 {
 
 pub fn parse_term(mut p: Parser, source: [u8]) fails { SyntaxError } {
     assert p.frames.len() == 0
-    let pending_before = p.pending.len()
+    let start = p.mark()
     let expect: Expect = .Operand
-    while !(expect is .Nothing) {
-        expect = if expect is .Operand {
-            parse_operand(mut p, source)?
-        } else {
-            parse_after_operand(mut p, source)?
-        }
+    while expect is .Operand {
+        while !parse_operand(mut p, source)? {}
+        expect = .Operator
+        while expect is .Operator { expect = parse_after_operand(mut p, source)? }
     }
     assert p.frames.len() == 0
-    assert p.pending.len() == pending_before + 1
+    assert p.last_node().first_descendant == start.node
 }
 
-priv fn parse_operand(mut p: Parser, source: [u8]) -> Expect fails { SyntaxError } {
-    if p.kind is .Ampersand { p.rescan_placeholder(source) }
+/// False after a sign or an opening bracket: the operand itself is yet to come.
+@inline(always)
+priv fn parse_operand(mut p: Parser, source: [u8]) -> bool fails { SyntaxError } {
     match p.kind {
         .Minus | .Tilde => {
             open_frame(mut p, source, .Unary, p.mark(), PRECEDENCE_UNARY)?
-            return .Operand
+            return false
         }
         .LeftParen => {
             open_frame(mut p, source, .Tuple, p.mark(), 0)?
-            return .Operand
+            return false
         }
         .Pipe => {
             open_frame(mut p, source, .Absolute, p.mark(), 0)?
-            return .Operand
+            return false
         }
         .Identifier | .At => return parse_name_or_call(mut p, source)?
         .Variable => p.leaf(source, .VariableTerm)
         .Anonymous => p.leaf(source, .AnonymousTerm)
-        .Placeholder => p.leaf(source, .PlaceholderTerm)
+        .Ampersand => {
+            if !p.rescan_placeholder(source) { fail p.unexpected(source, "a term") }
+            p.leaf(source, .PlaceholderTerm)
+        }
         .Number | .String | .KeywordInfimum | .KeywordSupremum => p.leaf(source, .ConstantTerm)
         _ => {
             if !may_omit_operand(p) { fail p.unexpected(source, "a term") }
         }
     }
-    .Operator
+    true
 }
 
 /// `&name` where only a term can stand is a template hole, not a theory atom.
-priv fn Parser.rescan_placeholder(mut p: Parser, source: [u8]) {
-    let start = p.span.start.to_u64()
-    if placeholder_end(source, start) is .Some(end) {
-        p.kind = .Placeholder
-        p.span = span_of(start, end)
-    }
+priv fn Parser.rescan_placeholder(mut p: Parser, source: [u8]) -> bool {
+    let start = p.span().start.to_u64()
+    let .Some(end) = placeholder_end(source, start) else { return false }
+    p.replace_lookahead(.Placeholder, span_of(start, end))
+    true
 }
 
 /// Far beyond any real program, and keeps indentation, which grows with depth, within bounds.
 priv const NESTING_MAX: u64 = 256
 
+@inline(always)
 priv fn open_frame(
     mut p: Parser, source: [u8], kind: FrameKind, start: Mark, precedence: u8,
 ) fails { SyntaxError } {
     if p.frames.len() == NESTING_MAX {
-        fail SyntaxError { message: "This term is nested too deeply (more than $NESTING_MAX levels).", span: p.span }
+        fail SyntaxError { message: "This term is nested too deeply (more than $NESTING_MAX levels).", span: p.span() }
     }
     p.bump(source)
     let list = p.mark()
     p.frames.push(TermFrame { kind, start, list, precedence })
 }
 
-priv fn parse_name_or_call(mut p: Parser, source: [u8]) -> Expect fails { SyntaxError } {
+@inline(always)
+priv fn parse_name_or_call(mut p: Parser, source: [u8]) -> bool fails { SyntaxError } {
     let start = p.mark()
     let _ = p.eat(source, .At)
     p.expect(source, .Identifier)?
     if p.kind is .LeftParen {
         open_frame(mut p, source, .Arguments, start, 0)?
-        return .Operand
+        return false
     }
     p.finish(.NameTerm, start)
-    .Operator
+    true
 }
 
 /// Empty alternatives: `f()`, `f(;a)`, `()`, `(,)` and the one-element tuple `(a,)`.
 priv fn may_omit_operand(p: Parser) -> bool {
     if p.frames.len() == 0 { return false }
     let frame = p.frames[p.frames.len() - 1]
-    let previous = p.tree.tokens[p.tree.tokens.len() - 1].kind
+    let previous = p.previous().kind
     if !(frame.kind is .Arguments | .Tuple) { return false }
     if !(p.kind is .RightParen | .Semicolon | .Comma) { return false }
     if previous is .Comma { return frame.kind is .Tuple && !(p.kind is .Comma) }
@@ -124,6 +128,7 @@ priv fn may_omit_operand(p: Parser) -> bool {
     frame.kind is .Tuple || !(p.kind is .Comma)
 }
 
+@inline(always)
 priv fn parse_after_operand(mut p: Parser, source: [u8]) -> Expect fails { SyntaxError } {
     let precedence = binary_precedence(p.kind)
     if precedence > 0 {
@@ -132,14 +137,17 @@ priv fn parse_after_operand(mut p: Parser, source: [u8]) -> Expect fails { Synta
         open_frame(mut p, source, .Binary, start, precedence)?
         return .Operand
     }
-    reduce_operators(mut p, 0)
     if p.frames.len() == 0 { return .Nothing }
+    if p.frames[p.frames.len() - 1].kind is .Unary | .Binary {
+        reduce_operators(mut p, 0)
+        if p.frames.len() == 0 { return .Nothing }
+    }
 
     let top = p.frames.len() - 1
     let frame = p.frames[top]
     let is_absolute = frame.kind is .Absolute
     if p.kind is .Comma && !is_absolute {
-        let is_empty = p.tree.tokens.len() == frame.list.token.to_u64()
+        let is_empty = p.next == frame.list.token.to_u64()
         p.bump(source)
         if is_empty && !(p.kind is .RightParen | .Semicolon) { fail p.unexpected(source, "`)`") }
         return .Operand
@@ -159,28 +167,31 @@ priv fn parse_after_operand(mut p: Parser, source: [u8]) -> Expect fails { Synta
     .Operator
 }
 
+@inline(always)
 priv fn finish_bracket(mut p: Parser, frame: TermFrame) {
     match frame.kind {
         .Absolute => p.finish(.AbsoluteTerm, frame.start)
         .Tuple => p.finish(.TupleTerm, frame.start)
         _ => {
             assert frame.kind is .Arguments | .TheoryArguments
-            p.finish(.ArgumentList, Mark { token: frame.list_opener(p), pending: frame.start.pending })
-            p.finish(.FunctionTerm, Mark { token: frame.start.token, pending: frame.start.pending })
+            p.finish(.ArgumentList, Mark { token: frame.list_opener(p), node: frame.start.node })
+            p.finish(.FunctionTerm, Mark { token: frame.start.token, node: frame.start.node })
         }
     }
 }
 
 /// The `(` of a call: after the name, and after the `@` if there is one.
+@inline(always)
 priv fn TermFrame.list_opener(frame: TermFrame, p: Parser) -> u32 {
-    let index = frame.start.token
-    while !(p.tree.token(index).kind is .LeftParen) { index += 1 }
-    assert index <= frame.start.token + 2
+    let has_at = p.tree.token(frame.start.token).kind is .At
+    let index = frame.start.token + if has_at { 2 } else { 1 }
+    assert p.tree.token(index).kind is .LeftParen
     index
 }
 
+@inline(always)
 pub fn finish_term_list(mut p: Parser, start: Mark) {
-    if p.tree.tokens.len() > start.token.to_u64() { p.finish(.TermList, start) }
+    if p.next > start.token.to_u64() { p.finish(.TermList, start) }
 }
 
 /// Applies stacked operators that bind at least as tightly as `precedence`, down to a bracket.
@@ -206,7 +217,7 @@ priv fn reduce_operators(mut p: Parser, precedence: u8) {
 
 pub fn unclosed_bracket(p: Parser, source: [u8], frame: TermFrame) -> SyntaxError {
     let opener = if frame.kind is .Arguments | .TheoryArguments { frame.list_opener(p) } else { frame.start.token }
-    assert opener.to_u64() < p.tree.tokens.len()
+    assert opener.to_u64() < p.next
     let error = p.unexpected(source, "`,` or a closing bracket")
     if p.fault is .None {
         let line = line_number_of(source, p.tree.token(opener).span.start)
@@ -245,16 +256,17 @@ pub fn parse_weighted_list(mut p: Parser, source: [u8]) fails { SyntaxError } {
 
 /// `name` or `name(..)`, for places that accept no other term.
 pub fn parse_callable(mut p: Parser, source: [u8]) fails { SyntaxError } {
-    let start = p.span
+    let start = p.span()
     parse_term(mut p, source)?
-    let node = p.tree.node(p.pending[p.pending.len() - 1])
+    let node = p.last_node()
     if !is_callable(p.tree, node) {
         fail SyntaxError { message: "Expected a name here, not a compound term.", span: start }
     }
 }
 
 /// True for `name` and `name(..)`, false for `@name(..)` and every other term.
-pub fn is_callable(tree: Tree, node: Node) -> bool {
+@inline(always)
+pub fn is_callable(tree: Tree, node: Extent) -> bool {
     if !(node.kind is .NameTerm | .FunctionTerm) { return false }
     tree.token(node.token_start).kind is .Identifier
 }

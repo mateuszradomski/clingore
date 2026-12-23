@@ -204,6 +204,7 @@ test "comments keep their place" {
     check_format("p(%* in *%X%* out *%,Y).", "p(%* in *% X %* out *%, Y).\n")
     check_format(":- % why\n a.", ":- % why\n   a.\n")
     check_format("a % one\n | % two\n b.", "a | % one\n% two\nb.\n")
+    check_format("a\n% own\n.\nb.", "a.\n% own\nb.\n")
 }
 
 test "an empty line inside a broken body survives" {
@@ -230,6 +231,13 @@ test "L2BEAT placeholders" {
     check_format("s(X):-X=&blocks .", "s(X) :- X = &blocks .\n")
 }
 
+test "the first statement is measured from the start of the line" {
+    // The head and the first literal fit, but the second literal does not and needs a document.
+    let narrow = clok.pretty.Style { line_width: 12 }
+    let expected = "q(X, Y) :-\n  p(X),\n  r(\n    Y, Long\n  ).\n"
+    assert formatted("q(X,Y):-p(X),r(Y,Long).", narrow) == expected
+}
+
 test "style options" {
     let narrow = clok.pretty.Style { line_width: 12, indent_width: 4, indent_style: .Space }
     assert formatted("head:-body,more.", narrow) == "head :-\n    body,\n    more.\n"
@@ -237,8 +245,18 @@ test "style options" {
     assert formatted("head:-body,more.", tabs) == "head :-\n\tbody,\n\tmore.\n"
 }
 
-test "normalize drops the byte order mark and carriage returns" {
-    assert std.bytes.eq(normalize(b"\xEF\xBB\xBFa.\r\nb.\r").view_of(), b"a.\nb.\r")
+priv fn normalized(text: [u8]) -> str {
+    let bytes = copy_of(text)
+    assert is_normal(text) == !(std.bytes.find_byte(text, 0, text.len(), '\r') < text.len() || text[0] == 0xEF)
+    normalize(mut bytes)
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+test "normalize drops the byte order mark and carriage returns that end a line" {
+    assert normalized(b"\xEF\xBB\xBFa.\r\nb.\r") == "a.\nb.\r"
+    assert normalized(b"\xEF\xBB\xBFa.") == "a."
+    assert normalized(b"a.\nb.") == "a.\nb."
+    assert normalized(b"\r\n\r\na\r.\r\n") == "\n\na\r.\n"
 }
 
 /// Comments and blanks a hostile author could put between any two tokens.
@@ -271,4 +289,123 @@ test "comments anywhere never change the program or its second formatting" (seed
             assert formatted(once, style) == once
         }
     }
+}
+
+/// One statement, always by way of a document.
+priv fn formatted_as_document(source: str, style: clok.pretty.Style) -> str {
+    let parser = clok.syntax.Parser.open(source)
+    let f = Formatter.new(source, style)
+    assert parser.next_statement(source)
+    f.spacing.read(source, mut parser.tree, 0)
+    parser.tree.link()
+    f.statement_as_document(source, parser.tree)
+    f.print(source)
+    f.printer.finish(source)
+    std.text.from_utf8_lossy(f.printer.output.view_of())
+}
+
+test "statements written line by line look as their documents do" (seed: u64) {
+    // The two ways to lay out a statement share no code, so each one checks the other.
+    let random = std.rand.seeded(seed)
+    for _ in 0..200 {
+        for program in PROGRAMS {
+            let style = clok.pretty.Style {
+                line_width: 1 + random.below(80).to_u32(),
+                indent_width: 1 + random.below(8).to_u32(),
+                indent_style: if random.below(2) == 0 { .Space } else { .Tab },
+            }
+            let expected = formatted_as_document(program, style)
+            assert formatted(program, style) == expected
+            // Further down there is a line break in front.
+            assert formatted("x. $program", style) == "x.\n$expected"
+        }
+    }
+}
+
+/// Everything that ends a run of quickly scanned tokens or changes how tokens are read.
+priv const STATEMENTS: [str; 10] = [
+    "edge(12,X,Y).", "a:-b,not c.", "s(\"x . y\",0x1F,0).", "&diff{a--b:c}<=3:-x.", "p(X):-X=&blocks*12.",
+    "#show p/1.", ":~a.[1@2,c]", "% own line\nq.", "r. % side", "#script (lua) x = 1 . #end.",
+]
+
+test "a statement looks the same alone and deep inside a long file" (seed: u64) {
+    // Long enough for tokens to be released many times, at different places for each seed.
+    let random = std.rand.seeded(seed)
+    let style = clok.pretty.Style {}
+    let source: str = ""
+    let expected: str = ""
+    for _ in 0..2_000 {
+        let statement = STATEMENTS[random.below(STATEMENTS.len())]
+        source.push(statement)
+        source.push("\n")
+        expected.push(formatted(statement, style))
+    }
+    assert formatted(source, style) == expected
+}
+
+@derive(Copy)
+priv enum Verdict { Faithful, Doubtful, Unfaithful }
+
+/// Compares `output` with `source` as if everything up to token `start` were plain statements.
+priv fn compared(source: str, output: str, start: u32) -> Verdict {
+    let tree = clok.syntax.parse(source).tree
+    let end = (tree.tokens.len() - 1).to_u32()
+    let text = clok.pretty.Output.with_capacity(output.len())
+    text.push_bytes(output)
+    let comparison = Comparison {}
+    try {
+        comparison.advance(source, tree, std.num.min(start, end), end, 0, tree.comments.len().to_u32(), text.view_with_margin())?
+        comparison.finish(text.view_of())?
+    } catch {
+        FormatError.Unfaithful(_) | FormatError.Syntax(_) => return .Unfaithful
+    }
+    if comparison.is_doubtful { .Doubtful } else { .Faithful }
+}
+
+priv fn is_really_faithful(source: str, output: str) -> bool {
+    try {
+        check_by_parsing(source, output)?
+        true
+    } catch {
+        FormatError.Unfaithful(_) | FormatError.Syntax(_) => false
+    }
+}
+
+/// Bytes that join, split, hide or replace tokens.
+priv const DAMAGE: [str; 12] = ["", " ", "\n", ".", "-", "a", "X", "0", "%", "&", "\"", ","]
+
+test "damage to the output never passes for faithful" (seed: u64) {
+    // Parsing the damaged output for real tells what the verdict on it may be.
+    let random = std.rand.seeded(seed)
+    for program in PROGRAMS {
+        let output = formatted(program, clok.pretty.Style { line_width: 30 })
+        assert !(compared(program, output, 0) is .Unfaithful)
+        assert !(compared(program, output, clok.syntax.NONE) is .Unfaithful)
+        for _ in 0..300 {
+            let at = random.below(output.len())
+            let resumed = at + random.below(2)
+            let damaged = "${output[..at]}${DAMAGE[random.below(DAMAGE.len())]}${output[resumed..]}"
+            if is_really_faithful(program, damaged) { continue }
+            assert !(compared(program, damaged, 0) is .Faithful)
+            assert !(compared(program, damaged, clok.syntax.NONE) is .Faithful)
+        }
+    }
+}
+
+test "what is behind the output does not count as output" {
+    let source = "abc(1). abc(2)."
+    let tree = clok.syntax.parse(source).tree
+    let text = clok.pretty.Output.with_capacity(64)
+    text.push_bytes("abc(1). ")
+    let room = text.room(24)
+    clok.pretty.copy_bytes(mut room, 0, "abc(2).", 0, 7)
+    let comparison = Comparison {}
+    let end = (tree.tokens.len() - 1).to_u32()
+    let is_accepted = try {
+        comparison.advance(source, tree, end, end, 0, 0, text.view_with_margin())?
+        true
+    } catch {
+        FormatError.Unfaithful(_) | FormatError.Syntax(_) => false
+    }
+    assert !is_accepted
 }

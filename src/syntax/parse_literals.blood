@@ -27,6 +27,7 @@ pub fn parse_body(mut p: Parser, source: [u8]) fails { SyntaxError } {
     p.finish(.Body, start)
 }
 
+@inline(always)
 pub fn parse_head(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let start = p.mark()
     if !(parse_conditional_literal(mut p, source, .Head)? is .Plain) { return }
@@ -39,6 +40,7 @@ pub fn parse_head(mut p: Parser, source: [u8]) fails { SyntaxError } {
 }
 
 /// A literal of any form, wrapped together with its condition when `:` follows.
+@inline(always)
 priv fn parse_conditional_literal(mut p: Parser, source: [u8], place: Place) -> LiteralForm fails { SyntaxError } {
     let start = p.mark()
     let form = parse_literal_start(mut p, source, start)?
@@ -46,7 +48,7 @@ priv fn parse_conditional_literal(mut p: Parser, source: [u8], place: Place) -> 
         parse_literal_condition(mut p, source, start)?
         return form
     }
-    let has_prefix = p.tree.tokens.len() > start.token.to_u64()
+    let has_prefix = p.next > start.token.to_u64()
     if place is .Head && has_prefix && p.tree.token(start.token).kind is .Not {
         fail SyntaxError {
             message: "Aggregates and theory atoms in a rule head cannot be negated."
@@ -74,6 +76,7 @@ priv fn parse_plain_conditional_literal(mut p: Parser, source: [u8]) fails { Syn
     parse_literal_condition(mut p, source, start)?
 }
 
+@inline(always)
 priv fn parse_literal_condition(mut p: Parser, source: [u8], start: Mark) fails { SyntaxError } {
     if !p.eat(source, .Colon) { return }
     parse_condition(mut p, source)?
@@ -98,7 +101,7 @@ priv fn parse_plain_literal(mut p: Parser, source: [u8]) fails { SyntaxError } {
 
 /// Parses a whole plain literal, or stops where a set or a theory atom turns out to begin.
 priv fn parse_literal_start(mut p: Parser, source: [u8], start: Mark) -> LiteralForm fails { SyntaxError } {
-    let first_span = p.span
+    let first_span = p.span()
     let _ = p.eat(source, .Not) && p.eat(source, .Not)
 
     if p.kind.starts_set() { return .Aggregate }
@@ -129,16 +132,18 @@ priv fn parse_literal_start(mut p: Parser, source: [u8], start: Mark) -> Literal
 }
 
 priv fn starts_dollar_placeholder(p: Parser, source: [u8]) -> bool {
-    let next = p.span.end.to_u64()
+    let next = p.span().end.to_u64()
     next < source.len() && source[next] == '$'
 }
 
 /// A term standing alone as a literal must be `name`, `name(..)` or their classical negation.
+@inline(always)
 priv fn check_predicate(p: Parser, span: Span) fails { SyntaxError } {
-    let node = p.tree.node(p.pending[p.pending.len() - 1])
+    let node = p.last_node()
     if node.kind is .PlaceholderTerm { return }
     if node.kind is .UnaryTerm && p.tree.token(node.token_start).kind is .Minus {
-        node = p.tree.node(node.first_child)
+        // The operand finished right before its sign.
+        node = p.tree.extents[p.tree.extents.len() - 2]
     }
     if is_callable(p.tree, node) { return }
     fail SyntaxError {

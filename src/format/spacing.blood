@@ -1,0 +1,259 @@
+/// Which tokens have a space before them when everything stays on one line. This is the only
+/// place that decides it: the flat writer uses it as is, and the document adds line breaks to it.
+///
+/// Most spaces follow from the two tokens around them (`blanks_of`). The rest depend on what a token
+/// is for, as in `-x` and `a - x`, and are marked per token by the nodes they belong to.
+namespace clok.format
+
+/// What a kind of token leaves behind it, as a bit for each reason a space could have, and which of
+/// those the next one accepts in front of it, shifted by a byte. There is a space where the two
+/// meet. With bits, the flat writer's loop needs no branches for this.
+@derive(Copy, Eq)
+pub struct Blanks { priv bits: u16 = 0 }
+
+priv const AFTER_ANY: u16 = 1
+priv const AFTER_COMMA: u16 = 2
+priv const AFTER_SEPARATOR: u16 = 4
+priv const AFTER_DIRECTIVE: u16 = 8
+priv const AFTER_ALWAYS: u16 = 16
+priv const ACCEPTS: u16 = 256
+
+/// No space, unless the token on the other side has a reason for one.
+priv const USUAL: u16 = AFTER_ANY + ACCEPTS * (AFTER_COMMA + AFTER_SEPARATOR + AFTER_DIRECTIVE + AFTER_ALWAYS)
+priv const SPACE_BEFORE: u16 = ACCEPTS * AFTER_ANY
+
+@inline(always)
+pub fn blanks_of(kind: clok.syntax.TokenKind) -> Blanks {
+    let bits: u16 = match kind {
+        .Comma => USUAL + AFTER_COMMA
+        // `(a,)` and `(a,;b)`: the item after the comma is missing.
+        .RightParen => USUAL - ACCEPTS * (AFTER_COMMA + AFTER_SEPARATOR)
+        .Semicolon => USUAL - ACCEPTS * AFTER_COMMA + AFTER_SEPARATOR
+        .Dot => USUAL - ACCEPTS * AFTER_DIRECTIVE
+        // clingo reads `:-.` behind a theory atom as one operator, so an empty body is `:- .`.
+        .If | .Colon | .Less | .LessEqual | .Greater | .GreaterEqual | .Equal | .NotEqual => {
+            USUAL + AFTER_ALWAYS + SPACE_BEFORE
+        }
+        .WeakIf | .Not => USUAL + AFTER_ALWAYS
+        .KeywordSum | .KeywordSumPlus | .KeywordMin | .KeywordMax | .KeywordCount => USUAL + SPACE_BEFORE
+        .KeywordShow | .KeywordDefined | .KeywordEdge | .KeywordHeuristic | .KeywordProject | .KeywordConst
+            | .KeywordMinimize | .KeywordMaximize | .KeywordProgram | .KeywordExternal | .KeywordInclude
+            | .KeywordTheory | .KeywordScript => USUAL + AFTER_DIRECTIVE
+        // Listed one by one, so that a new kind has to say what it wants.
+        .EndOfFile | .Unknown | .Identifier | .Variable | .Anonymous | .Number | .String | .Placeholder => USUAL
+        .DotDot | .Pipe | .LeftParen | .LeftBrace | .RightBrace | .LeftBracket | .RightBracket => USUAL
+        .Plus | .Minus | .Star | .StarStar | .Slash | .Backslash | .Caret | .Question | .Ampersand => USUAL
+        .Tilde | .At | .TheoryOperator | .KeywordTrue | .KeywordFalse | .KeywordInfimum => USUAL
+        .KeywordSupremum | .KeywordEnd | .ScriptCode => USUAL
+    }
+    Blanks { bits }
+}
+
+/// Whether two tokens with these blanks have a space between them. The first token of a statement
+/// follows `Blanks {}`, which leaves nothing.
+@inline(always)
+pub fn Blanks.meets(previous: Blanks, next: Blanks) -> bool {
+    (previous.bits & (next.bits >> 8)) != 0
+}
+
+@derive(Copy, Eq)
+pub enum SpaceMark { None, Space, Never }
+
+pub struct Spacing {
+    /// Per token of the statement, or empty when no node had anything to add.
+    priv marks: Vec<SpaceMark>
+    /// The token that `marks` begins with.
+    priv start: u32 = 0
+}
+
+pub fn Spacing.new() -> Spacing { Spacing { marks: [] } }
+
+/// Whether the token at `index` has a space before it. The first one of a statement never does.
+pub fn Spacing.has_space(s: Spacing, tree: clok.syntax.Tree, index: u32) -> bool {
+    if index == s.start { return false }
+    let previous = blanks_of(tree.token(index - 1).kind)
+    s.has_space_between(previous, blanks_of(tree.token(index).kind), (index - s.start).to_u64())
+}
+
+/// Whether nothing but `Blanks` decides about spaces in this statement.
+@inline(always)
+pub fn Spacing.is_plain(s: Spacing) -> bool { s.marks.len() == 0 }
+
+/// The same for a token's place in its statement, its blanks and those of the token before.
+@inline(always)
+pub fn Spacing.has_space_between(s: Spacing, previous: Blanks, next: Blanks, place: u64) -> bool {
+    if s.is_plain() { return previous.meets(next) }
+    match s.marks[place] {
+        .None => previous.meets(next)
+        .Space => true
+        .Never => false
+    }
+}
+
+/// Prepares the marks for the statement in `tree`, whose first token is `start`.
+@inline(always)
+pub fn Spacing.read(mut s: Spacing, source: [u8], mut tree: clok.syntax.Tree, start: u32) {
+    s.start = start
+    if s.marks.len() > 0 { s.marks.clear() }
+    if tree.has_context { s.read_nodes(source, mut tree) }
+}
+
+@inline(never)
+priv fn Spacing.read_nodes(mut s: Spacing, source: [u8], mut tree: clok.syntax.Tree) {
+    tree.link()
+    // One more, because a node may ask for a space behind its last token.
+    let token_end = tree.nodes[tree.nodes.len() - 1].token_end
+    for _ in s.start..token_end + 1 { s.marks.push(.None) }
+    // Parents come after their children, so backwards a node can rely on its parent's marks.
+    let index = tree.nodes.len()
+    while index > 0 {
+        index -= 1
+        if tree.nodes[index].kind.gives_context() { s.read_node(source, tree, tree.nodes[index]) }
+    }
+}
+
+@inline
+priv fn Spacing.mark(mut s: Spacing, index: u32) { s.marks[(index - s.start).to_u64()] = .Space }
+
+priv fn Spacing.read_node(mut s: Spacing, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) {
+    match node.kind {
+        .BracedSet => s.read_braced_set(tree, node)
+        .BinaryTerm => s.read_binary_term(tree, node)
+        .Disjunction => s.read_disjunction(tree, node)
+        .Annotation | .TheoryOperatorList => s.mark(node.token_start)
+        .TheoryAtom => s.read_theory_atom(tree, node)
+        .TheoryOperation => s.read_theory_operation(source, tree, node)
+        .ScriptStatement => s.read_script(source, tree, node)
+        .IncludeStatement => {
+            // `<` and `>` are brackets here.
+            for index in node.token_start + 2..node.token_end { s.marks[(index - s.start).to_u64()] = .Never }
+        }
+        .PlaceholderTerm => s.read_placeholder(source, tree, node)
+        _ => assert !node.kind.gives_context()
+    }
+}
+
+/// `f { a; b } 1`, but `{}` when there is nothing inside.
+priv fn Spacing.read_braced_set(mut s: Spacing, tree: clok.syntax.Tree, node: clok.syntax.Node) {
+    let parent = tree.node(node.parent)
+    if node.token_start > parent.token_start { s.mark(node.token_start) }
+    if !is_empty_bracket(tree, node) {
+        s.mark(node.token_start + 1)
+        s.mark(node.token_end - 1)
+    }
+    if parent.kind is .Aggregate && node.token_end < parent.token_end { s.mark(node.token_end) }
+}
+
+/// `a + b`, except in an interval or a priority, where `0..n-1` reads as one thing.
+priv fn Spacing.read_binary_term(mut s: Spacing, tree: clok.syntax.Tree, node: clok.syntax.Node) {
+    let parent = tree.node(node.parent)
+    while parent.kind is .UnaryTerm { parent = tree.node(parent.parent) }
+    if parent.kind is .IntervalTerm | .PriorityTerm { return }
+    if parent.kind is .BinaryTerm && s.marks[(operator_index(tree, parent) - s.start).to_u64()] is .None { return }
+    let operator = operator_index(tree, node)
+    s.mark(operator)
+    s.mark(operator + 1)
+}
+
+pub fn operator_index(tree: clok.syntax.Tree, node: clok.syntax.Node) -> u32 {
+    assert node.kind is .BinaryTerm
+    tree.node(node.first_child).token_end
+}
+
+priv fn Spacing.read_disjunction(mut s: Spacing, tree: clok.syntax.Tree, node: clok.syntax.Node) {
+    let child = tree.node(node.first_child)
+    while child.next_sibling != clok.syntax.NONE {
+        if tree.token(child.token_end).kind is .Pipe {
+            s.mark(child.token_end)
+            s.mark(child.token_end + 1)
+        }
+        child = tree.node(child.next_sibling)
+    }
+}
+
+/// `&sum { .. } <= 3`: the guard's operator.
+priv fn Spacing.read_theory_atom(mut s: Spacing, tree: clok.syntax.Tree, node: clok.syntax.Node) {
+    let child = node.first_child
+    while child != clok.syntax.NONE {
+        let set = tree.node(child)
+        if set.kind is .BracedSet && set.token_end < node.token_end {
+            s.mark(set.token_end)
+            s.mark(set.token_end + 1)
+        }
+        child = set.next_sibling
+    }
+}
+
+/// Two operators next to each other would read as one, so they always keep a space between them.
+priv fn Spacing.read_theory_operation(mut s: Spacing, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) {
+    let is_tight = has_interval_operator(source, tree, node)
+    let token = node.token_start
+    let child = node.first_child
+    while token < node.token_end {
+        if child != clok.syntax.NONE && tree.node(child).token_start == token {
+            token = tree.node(child).token_end
+            child = tree.node(child).next_sibling
+            continue
+        }
+        let is_prefix = token == node.token_start || is_theory_operator(tree, token - 1)
+        let precedes_operator = is_theory_operator(tree, token + 1)
+        if is_prefix {
+            if precedes_operator || !hugs_operand(source, tree.token(token)) { s.mark(token + 1) }
+        } else if is_tight && !(tree.token(token).kind is .Not) {
+            if precedes_operator { s.mark(token + 1) }
+        } else {
+            s.mark(token)
+            s.mark(token + 1)
+        }
+        token += 1
+    }
+}
+
+pub fn is_theory_operator(tree: clok.syntax.Tree, index: u32) -> bool {
+    tree.token(index).kind is .TheoryOperator | .Not
+}
+
+/// Arithmetic and logical signs hug their operand (`-x`, `~p`); arrows and temporal operators,
+/// like telingo's `>?` and `<*`, do not.
+priv fn hugs_operand(source: [u8], operator: clok.syntax.Token) -> bool {
+    if operator.span.end - operator.span.start != 1 { return false }
+    let byte = source[operator.span.start.to_u64()]
+    byte != '<' && byte != '>'
+}
+
+/// Theories define their own operators, but `..` means an interval wherever it is used.
+pub fn has_interval_operator(source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+    let token = node.token_start
+    let child = node.first_child
+    while token < node.token_end {
+        if child != clok.syntax.NONE && tree.node(child).token_start == token {
+            token = tree.node(child).token_end
+            child = tree.node(child).next_sibling
+            continue
+        }
+        if std.bytes.eq(clok.syntax.text_of(source, tree.token(token).span), b"..") { return true }
+        token += 1
+    }
+    false
+}
+
+/// `#script (lua) .. #end.` Newlines at either end of the code already separate it.
+priv fn Spacing.read_script(mut s: Spacing, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) {
+    s.mark(node.token_start + 1)
+    for index in node.token_start..node.token_end {
+        if !(tree.token(index).kind is .ScriptCode) { continue }
+        let code = clok.syntax.text_of(source, tree.token(index).span)
+        if code.len() > 0 && code[0] != '\n' { s.mark(index) }
+        if code.len() == 0 || code[code.len() - 1] != '\n' { s.mark(index + 1) }
+    }
+}
+
+/// L2BEAT's template engine reads dots as part of a placeholder's key, so `&key .` must not
+/// become `&key.`. A modifier such as `|orNil` ends the key and makes the space unnecessary.
+priv fn Spacing.read_placeholder(mut s: Spacing, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) {
+    if !(tree.token(node.token_end).kind is .Dot | .DotDot) { return }
+    for byte in clok.syntax.text_of(source, tree.token(node.token_start).span) {
+        if byte == '|' || byte == ':' { return }
+    }
+    s.mark(node.token_end)
+}

@@ -21,6 +21,7 @@ pub fn parse_statement(mut p: Parser, source: [u8]) fails { SyntaxError } {
     }
 }
 
+@inline(always)
 priv fn parse_rule(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let start = p.mark()
     parse_head(mut p, source)?
@@ -33,18 +34,23 @@ priv fn parse_rule(mut p: Parser, source: [u8]) fails { SyntaxError } {
     p.finish(.Rule, start)
 }
 
-/// The dot that ends a statement. When it is missing the next line usually parses as garbage, so
-/// the error points at the end of what was understood instead.
+@inline(always)
 priv fn expect_dot(mut p: Parser, source: [u8], wanted: str) fails { SyntaxError } {
-    if p.eat(source, .Dot) { return }
+    if p.kind is .Dot { p.bump(source) } else { fail p.missing_dot(source, wanted) }
+}
+
+/// When the dot that ends a statement is missing the next line usually parses as garbage, so the
+/// error points at the end of what was understood instead.
+@cold
+priv fn Parser.missing_dot(p: Parser, source: [u8], wanted: str) -> SyntaxError {
     let error = p.unexpected(source, wanted)
-    let previous = p.tree.tokens[p.tree.tokens.len() - 1].span
-    let starts_new_line = std.bytes.find_byte(source, previous.end.to_u64(), p.span.start.to_u64(), '\n') < p.span.start.to_u64()
+    let previous = p.previous().span
+    let starts_new_line = std.bytes.find_byte(source, previous.end.to_u64(), p.span().start.to_u64(), '\n') < p.span().start.to_u64()
     if p.fault is .None && starts_new_line {
         error.span = previous
         error.message = "This statement is not finished: expected $wanted after it."
     }
-    fail error
+    error
 }
 
 priv fn parse_constraint(mut p: Parser, source: [u8]) fails { SyntaxError } {
@@ -111,7 +117,7 @@ priv fn parse_signature(mut p: Parser, source: [u8]) fails { SyntaxError } {
 priv fn at_signature(p: Parser, source: [u8]) -> bool {
     let comments: Vec<Comment> = []
     let kind = p.kind
-    let end = p.span.end.to_u64()
+    let end = p.span().end.to_u64()
     let wanted: [TokenKind; 4] = [.Identifier, .Slash, .Number, .Dot]
     if kind is .Minus {
         let start = scan_trivia(source, end, mut comments).end
@@ -163,32 +169,32 @@ priv fn parse_edge(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let start = p.mark()
     p.bump(source)
     if !(p.kind is .LeftParen) { fail p.unexpected(source, "`(`") }
-    let arguments = p.span
+    let arguments = p.span()
     parse_term(mut p, source)?
-    let pairs = p.tree.node(p.pending[p.pending.len() - 1])
-    if !is_edge_list(p.tree, pairs) {
+    if !is_edge_list(p.tree, (p.tree.extents.len() - 1).to_u32()) {
         fail SyntaxError { message: "`#edge` takes pairs of nodes: `#edge (a, b; c, d).`", span: arguments }
     }
     parse_optional_body(mut p, source)?
     p.finish(.EdgeStatement, start)
 }
 
-priv fn is_edge_list(tree: Tree, node: Node) -> bool {
-    if !(node.kind is .TupleTerm) || node.first_child == NONE { return false }
-    let child = node.first_child
-    while child != NONE {
+priv fn is_edge_list(tree: Tree, index: u32) -> bool {
+    if !(tree.extents[index.to_u64()].kind is .TupleTerm) { return false }
+    let children = tree.children_backwards(index)
+    let has_pairs = false
+    while children.next(tree) is .Some(child) {
         if tree.child_count(child) != 2 { return false }
         // A trailing comma would make this a tuple rather than a pair.
-        let last = tree.node(child).token_end - 1
+        let last = tree.extents[child.to_u64()].token_end - 1
         if tree.token(last).kind is .Comma { return false }
-        child = tree.node(child).next_sibling
+        has_pairs = true
     }
-    true
+    has_pairs
 }
 
 priv fn parse_atom(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let start = p.mark()
-    let span = p.span
+    let span = p.span()
     if !p.kind.starts_term() { fail p.unexpected(source, "an atom") }
     parse_term(mut p, source)?
     check_predicate(p, span)?
@@ -203,9 +209,8 @@ priv fn parse_heuristic(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let annotation = p.mark()
     p.expect(source, .LeftBracket)?
     parse_weighted_list(mut p, source)?
-    let terms = p.pending[p.pending.len() - 1]
-    if p.tree.child_count(terms) != 2 {
-        fail SyntaxError { message: "A heuristic needs a value and a modifier: `[value@priority, modifier]`.", span: p.span }
+    if p.tree.child_count((p.tree.extents.len() - 1).to_u32()) != 2 {
+        fail SyntaxError { message: "A heuristic needs a value and a modifier: `[value@priority, modifier]`.", span: p.span() }
     }
     p.expect(source, .RightBracket)?
     p.finish(.Annotation, annotation)
@@ -246,7 +251,7 @@ priv fn parse_const(mut p: Parser, source: [u8]) fails { SyntaxError } {
 }
 
 priv fn check_constant(p: Parser, source: [u8], start: Mark) fails { SyntaxError } {
-    for index in start.token.to_u64()..p.tree.tokens.len() {
+    for index in start.token.to_u64()..p.next {
         let token = p.tree.tokens[index]
         if token.kind is .Variable | .Anonymous | .DotDot | .Semicolon {
             let found = std.text.from_utf8_lossy(text_of(source, token.span))
@@ -257,20 +262,18 @@ priv fn check_constant(p: Parser, source: [u8], start: Mark) fails { SyntaxError
 
 priv fn parse_script(mut p: Parser, source: [u8]) fails { SyntaxError } {
     let start = p.mark()
-    let keyword = p.span
+    let keyword = p.span()
     p.bump(source)
     p.expect(source, .LeftParen)?
     p.expect(source, .Identifier)?
     if !(p.kind is .RightParen) { fail p.unexpected(source, "`)`") }
 
-    let code_start = p.span.end.to_u64()
+    let code_start = p.span().end.to_u64()
     let .Some(code_end) = script_code_end(source, code_start) else {
         fail SyntaxError { message: "This script is never closed.", span: keyword, hint: .Some("Scripts end with `#end.`") }
     }
-    let comment_end = p.tree.comments.len().to_u32()
-    p.tree.tokens.push(Token { kind: .RightParen, span: p.span, comment_end })
-    p.kind = .ScriptCode
-    p.span = trimmed_code(source, code_start, code_end)
+    p.bump(source)
+    p.replace_lookahead(.ScriptCode, trimmed_code(source, code_start, code_end))
     p.bump(source)
 
     p.expect(source, .KeywordEnd)?

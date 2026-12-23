@@ -9,10 +9,15 @@ pub enum FormatError {
     Unfaithful { offset: u32 }
 }
 
-/// What a formatter needs to know while it walks one statement after another.
+/// Formats one statement after another.
 pub struct Formatter {
     pub document: clok.pretty.Document
     pub layouts: Vec<Layout>
+    pub spacing: Spacing
+    /// Only used by `body_in_lines`, and here to keep its memory.
+    pub literal_ends: Vec<u32>
+    pub printer: clok.pretty.Printer
+    priv comparison: Comparison = Comparison {}
     /// The first token not yet emitted.
     pub next_token: u32 = 0
     /// The first comment not yet emitted or deferred.
@@ -21,67 +26,166 @@ pub struct Formatter {
     pub deferred_start: u32 = 0
 }
 
-/// `source` must use `\n` line endings; see `normalize`.
+/// Releasing tokens takes time, so it waits until there are this many.
+priv const RELEASE_TOKENS_MIN: u64 = 512
+
+/// `source` has to be `is_normal`; `normalize` makes it so.
 pub fn format(source: [u8], style: clok.pretty.Style) -> std.bytes.Bytes fails { FormatError } {
-    let parsed = clok.syntax.parse(source)
-    if parsed.diagnostics.len() > 0 { fail FormatError.Syntax(move parsed.diagnostics) }
-    let formatted = format_tree(source, parsed.tree, style)
-    check_faithful(source, parsed.tree, formatted.view_of())?
-    formatted
+    let parser = clok.syntax.Parser.open(source)
+    let f = Formatter.new(source, style)
+    let is_ignored = has_file_directive(source, parser.tree.comments.view_of())
+    let directive = last_directive(source, parser.tree.comments.view_of())
+    while true {
+        let start = parser.next
+        if !parser.next_statement(source) { break }
+        let is_verbatim = directive is .Statement | .Start
+        if directive is .Start { read_to_end_directive(mut parser, source) }
+        directive = last_directive(source, parser.lookahead_comments())
+        // Errors are collected to the end, but there will be no output.
+        if !is_ignored && parser.diagnostics.len() == 0 {
+            f.statement(source, mut parser.tree, start, parser.next, is_verbatim)?
+        }
+        parser.tree.clear_nodes()
+        if parser.next >= RELEASE_TOKENS_MIN { parser.release(f.release(source, parser.tree)?) }
+    }
+    if parser.diagnostics.len() > 0 { fail FormatError.Syntax(move parser.diagnostics) }
+    if is_ignored { return copy_of(source) }
+    f.finish(source, parser.tree, parser.next)?
+    let output = move f.printer.output
+    if f.comparison.is_doubtful { check_by_parsing(source, output.view_of())? }
+    clok.pretty.Output.into_bytes(move output)
 }
 
-/// Line endings become `\n` and a byte order mark, which clingo rejects, goes away.
-pub fn normalize(source: [u8]) -> std.bytes.Bytes {
-    let output = std.bytes.Bytes.with_capacity(source.len())
-    let start: u64 = if source.len() >= 3 && std.bytes.eq(source[..3], b"\xEF\xBB\xBF") { 3 } else { 0 }
-    let at = start
-    while at < source.len() {
-        if source[at] == '\r' && at + 1 < source.len() && source[at + 1] == '\n' {
-            output.push_bytes(source[start..at])
+/// Adds the statements that `% clok-ignore-start` covers to the one already in the tree.
+priv fn read_to_end_directive(mut parser: clok.syntax.Parser, source: [u8]) {
+    while !(last_directive(source, parser.lookahead_comments()) is .End) {
+        if !parser.next_statement(source) { return }
+    }
+}
+
+/// Whether `source` is ready for `format`.
+pub fn is_normal(source: [u8]) -> bool {
+    !starts_with_mark(source) && std.bytes.find_byte(source, 0, source.len(), '\r') == source.len()
+}
+
+/// clingo rejects a byte order mark.
+priv fn starts_with_mark(source: [u8]) -> bool {
+    source.len() >= BYTE_ORDER_MARK.len() && std.bytes.eq(source[..BYTE_ORDER_MARK.len()], BYTE_ORDER_MARK)
+}
+
+priv const BYTE_ORDER_MARK: str = "\u{FEFF}"
+
+/// Line endings become `\n` and a byte order mark goes away. Works in place: the text only shrinks.
+pub fn normalize(mut source: std.bytes.Bytes) {
+    let length = source.len()
+    // From `start` on, everything is still to be moved to `end`.
+    let start: u64 = if starts_with_mark(source.view_of()) { BYTE_ORDER_MARK.len() } else { 0 }
+    let end: u64 = 0
+    let at = std.bytes.find_byte(source.view_of(), start, length, '\r')
+    if start == 0 && at == length { return }
+    while at < length {
+        if at + 1 < length && source.view_of()[at + 1] == '\n' {
+            source.copy_within(end, start, at - start)
+            end += at - start
             start = at + 1
         }
-        at += 1
+        at = std.bytes.find_byte(source.view_of(), at + 1, length, '\r')
     }
-    output.push_bytes(source[start..])
-    output
+    source.copy_within(end, start, length - start)
+    source.truncate(end + length - start)
 }
 
-priv fn format_tree(source: [u8], tree: clok.syntax.Tree, style: clok.pretty.Style) -> std.bytes.Bytes {
+pub fn copy_of(source: [u8]) -> std.bytes.Bytes {
+    let copy = std.bytes.Bytes.with_capacity(source.len())
+    copy.push_bytes(source)
+    copy
+}
+
+pub fn Formatter.new(source: [u8], style: clok.pretty.Style) -> Formatter {
     let printer = clok.pretty.Printer.new(style, source.len() + source.len() / 4)
-    let f = Formatter { document: clok.pretty.Document.new(), layouts: [] }
-    if has_file_directive(source, tree) {
-        printer.output.push_bytes(source)
-        return move printer.output
-    }
-    let statement = tree.node(tree.root()).first_child
-    while statement != clok.syntax.NONE {
-        f.document.clear()
+    Formatter { document: clok.pretty.Document.new(), layouts: [], spacing: Spacing.new(), literal_ends: [], printer: move printer }
+}
+
+/// Prints the tokens from `start` to `end`: one statement, or several that stay as they are when
+/// `is_verbatim`. There is a token at `end`, to look up the comments in between.
+priv fn Formatter.statement(
+    mut f: Formatter, source: [u8], mut tree: clok.syntax.Tree, start: u64, end: u64, is_verbatim: bool,
+) fails { FormatError } {
+    assert start < end
+    assert f.next_token.to_u64() == start
+    assert f.deferred_start == f.next_comment
+    let comment_start = f.next_comment
+    if tree.tokens[start].comment_end > comment_start {
         f.leading_comments(source, tree)
-        let last = last_verbatim_statement(source, tree, statement)
-        if last is .Some(end) {
-            f.verbatim(tree, statement, end)
-            statement = end
-        } else {
-            f.statement(source, tree, statement)
+        f.print(source)
+    }
+    if is_verbatim {
+        f.verbatim(tree, start, end)
+    } else {
+        f.spacing.read(source, mut tree, start.to_u32())
+        if !f.statement_in_lines(source, tree, start, end) {
+            tree.link()
+            f.statement_as_document(source, tree)
         }
+    }
+    assert f.next_token.to_u64() == end
+    // Counts from the deferred ones: a comment in front of the last token waits for this line's end.
+    if f.deferred_start < tree.tokens[end].comment_end {
         f.trailing_comments(source, tree)
         f.deferred_comments(tree)
-        printer.print(source, f.document)
-        printer.end_line(source, if f.has_blank_before_next(source, tree) { 2 } else { 1 })
-        statement = tree.node(statement).next_sibling
     }
-    f.document.clear()
-    f.leading_comments(source, tree)
-    printer.print(source, f.document)
-    printer.finish(source)
-    assert f.next_comment.to_u64() == tree.comments.len()
-    move printer.output
+    f.print(source)
+    f.printer.end_line(source, if f.has_blank_before_next(source, tree) { 2 } else { 1 })
+    // Without comments, and not being code, the statement can be compared together with others.
+    if f.next_comment > comment_start || tree.tokens[start].kind is .KeywordScript {
+        f.compare(source, tree, start.to_u32(), comment_start)?
+    }
 }
 
-priv fn Formatter.statement(mut f: Formatter, source: [u8], tree: clok.syntax.Tree, statement: u32) {
-    assert f.next_token == tree.node(statement).token_start
+/// Compares what has been printed: plain statements up to `start`, then all the rest.
+priv fn Formatter.compare(
+    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, start: u32, comment_start: u32,
+) fails { FormatError } {
+    let text = f.printer.output.view_with_margin()
+    f.comparison.advance(source, tree, start, f.next_token, comment_start, f.next_comment, text)?
+}
+
+/// Counts from 0 again. Answers how many comments are done with; as for tokens, all are.
+priv fn Formatter.release(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) -> u64 fails { FormatError } {
+    assert f.deferred_start == f.next_comment
+    f.compare(source, tree, f.next_token, f.next_comment)?
+    f.comparison.release(f.next_token)
+    let comment_count = f.next_comment.to_u64()
+    f.next_token = 0
+    f.next_comment = 0
+    f.deferred_start = 0
+    comment_count
+}
+
+priv fn Formatter.finish(mut f: Formatter, source: [u8], tree: clok.syntax.Tree, end: u64) fails { FormatError } {
+    assert f.next_token.to_u64() == end
+    let comment_start = f.next_comment
+    f.leading_comments(source, tree)
+    f.print(source)
+    f.printer.finish(source)
+    assert f.next_comment.to_u64() == tree.comments.len()
+    f.compare(source, tree, end.to_u32(), comment_start)?
+    f.comparison.finish(f.printer.output.view_of())?
+}
+
+/// Prints what the document holds so far and empties it.
+@inline(always)
+pub fn Formatter.print(mut f: Formatter, source: [u8]) {
+    if f.document.elements.len() > 0 {
+        f.printer.print(source, f.document)
+        f.document.clear()
+    }
+}
+
+@inline(never)
+pub fn Formatter.statement_as_document(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) {
     assert f.layouts.len() == 0
-    let walk = clok.syntax.Walk.from_node(tree, statement)
+    let walk = clok.syntax.Walk.from_node(tree, (tree.nodes.len() - 1).to_u32())
     while true {
         match walk.next(tree) {
             .Enter(node) => enter_node(mut f, source, tree, node)
@@ -89,24 +193,24 @@ priv fn Formatter.statement(mut f: Formatter, source: [u8], tree: clok.syntax.Tr
             .Leave(node) => leave_node(mut f, tree, node)
             .Done => break
         }
-        // The walk continues into the statement's siblings through the root, which is not ours.
-        if f.layouts.len() == 0 { break }
     }
-    assert f.next_token == tree.node(statement).token_end
+    assert f.layouts.len() == 0
 }
 
 /// Copies whole statements, and everything between them, as they are.
-priv fn Formatter.verbatim(mut f: Formatter, tree: clok.syntax.Tree, first: u32, last: u32) {
-    let start = tree.token(tree.node(first).token_start).span.start
-    let last_token = tree.node(last).token_end - 1
-    f.document.text(start, tree.token(last_token).span.end)
-    f.next_token = last_token + 1
-    f.next_comment = tree.token(last_token).comment_end
+@inline(never)
+priv fn Formatter.verbatim(mut f: Formatter, tree: clok.syntax.Tree, start: u64, end: u64) {
+    let last = tree.tokens[end - 1]
+    f.document.text(tree.tokens[start].span.start, last.span.end)
+    f.next_token = end.to_u32()
+    f.next_comment = last.comment_end
     f.deferred_start = f.next_comment
 }
 
 /// Reads the output back and compares it with the input, token by token and comment by comment.
-priv fn check_faithful(source: [u8], tree: clok.syntax.Tree, output: [u8]) fails { FormatError } {
+priv fn check_by_parsing(source: [u8], output: [u8]) fails { FormatError } {
+    let original = clok.syntax.parse(source)
+    let tree = original.tree
     let reparsed = clok.syntax.parse(output)
     let printed = reparsed.tree
     let common = std.num.min(tree.tokens.len(), printed.tokens.len())

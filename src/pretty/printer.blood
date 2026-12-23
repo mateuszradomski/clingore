@@ -26,8 +26,8 @@ priv struct Nesting {
 priv enum Mode { Flat, Broken }
 
 pub struct Printer {
-    pub output: std.bytes.Bytes
-    priv style: Style
+    pub output: Output
+    pub style: Style
     priv column: u32 = 0
     /// Requested but unwritten: 0 to 2 newlines, and the indentation after them.
     priv newlines: u32 = 0
@@ -41,7 +41,7 @@ pub struct Printer {
 pub fn Printer.new(style: Style, capacity: u64) -> Printer {
     assert style.line_width > 0
     assert style.indent_width > 0
-    let output = std.bytes.Bytes.with_capacity(capacity)
+    let output = Output.with_capacity(capacity)
     Printer { output: move output, style, suffixes: [], modes: [], nestings: [] }
 }
 
@@ -55,6 +55,7 @@ pub fn Printer.print(mut p: Printer, source: [u8], document: Document) {
     for index in 0..document.elements.len() {
         match document.elements[index] {
             .Text { start, end } => p.write_text(source, start, end)
+            .Word { start, end } => p.write_word(source, start, end)
             .Space => p.has_space = true
             .Line(kind) => p.print_line(source, kind)
             .Indent => {
@@ -81,8 +82,43 @@ pub fn Printer.print(mut p: Printer, source: [u8], document: Document) {
 }
 
 /// Ends the current line; `newlines` is 2 to leave an empty line.
+@inline(always)
 pub fn Printer.end_line(mut p: Printer, source: [u8], newlines: u32) {
     p.break_line(source, newlines, Nesting {})
+}
+
+/// Nothing is written or requested on the current line, not even indentation.
+@inline(always)
+pub fn Printer.is_at_line_start(p: Printer) -> bool {
+    if p.output.len() == 0 { return true }
+    p.newlines > 0 && p.indentation.levels == 0 && p.indentation.aligned == 0
+}
+
+/// How many requested line breaks come before text at the start of a line.
+@inline(always)
+pub fn Printer.margin(p: Printer) -> u64 {
+    assert p.newlines <= 2
+    if p.output.len() == 0 { 0 } else { p.newlines.to_u64() }
+}
+
+/// Accepts a line that was written behind the output directly, with the requested line breaks in
+/// front: `length` bytes altogether, and `column` columns wide.
+@inline(always)
+pub fn Printer.keep_line(mut p: Printer, length: u64, column: u64) {
+    p.output.commit(length)
+    p.newlines = 0
+    p.has_space = false
+    p.column = column.to_u32()
+}
+
+/// Undoes `keep_line`, back to where the output had `length` bytes and `margin` line breaks were
+/// requested.
+pub fn Printer.take_back(mut p: Printer, length: u64, margin: u64) {
+    p.output.truncate(length)
+    p.newlines = margin.to_u32()
+    // At the very start no line break is going to reset it.
+    p.column = 0
+    assert p.is_at_line_start()
 }
 
 /// Finishes the output: exactly one newline at the end, or nothing at all.
@@ -105,8 +141,9 @@ priv fn Printer.print_line(mut p: Printer, source: [u8], kind: LineKind) {
     p.break_line(source, newlines, nesting)
 }
 
+@inline(always)
 priv fn Printer.break_line(mut p: Printer, source: [u8], newlines: u32, indentation: Nesting) {
-    p.write_suffixes(source)
+    if p.suffixes.len() > 0 { p.write_suffixes(source) }
     p.has_space = false
     p.newlines = std.num.max(p.newlines, newlines)
     p.indentation = indentation
@@ -145,6 +182,13 @@ priv fn Printer.write_indentation(mut p: Printer) {
     p.column = columns + p.indentation.aligned
 }
 
+@inline(always)
+priv fn Printer.write_word(mut p: Printer, source: [u8], start: u32, end: u32) {
+    p.write_gap()
+    p.output.push_bytes(source[start.to_u64()..end.to_u64()])
+    p.column += end - start
+}
+
 priv fn Printer.write_text(mut p: Printer, source: [u8], start: u32, end: u32) {
     assert start < end
     p.write_gap()
@@ -171,7 +215,8 @@ priv fn Printer.fits(p: Printer, source: [u8], document: Document, opener: u64) 
     } else {
         p.column
     }
-    let has_space = p.has_space && p.newlines == 0
+    let is_line_empty = p.newlines > 0
+    let has_space = p.has_space
     let depth: u64 = 0
     // Everything behind the group is laid out broken, so there the next line always ends this one.
     let is_inside = true
@@ -188,9 +233,16 @@ priv fn Printer.fits(p: Printer, source: [u8], document: Document, opener: u64) 
                 if !is_inside || kind is .Hard | .Blank { return true }
                 if kind is .Space | .SpaceOrBlank { has_space = true }
             }
+            .Word { start, end } => {
+                column += end - start + if has_space && !is_line_empty { 1 } else { 0 }
+                is_line_empty = false
+                has_space = false
+                if column > p.style.line_width { return false }
+            }
             .Text { start, end } => {
                 let measured = measure(source[start.to_u64()..end.to_u64()])
-                column += measured.width_first + if has_space { 1 } else { 0 }
+                column += measured.width_first + if has_space && !is_line_empty { 1 } else { 0 }
+                is_line_empty = false
                 has_space = false
                 if column > p.style.line_width { return false }
                 if measured.has_newline { return true }

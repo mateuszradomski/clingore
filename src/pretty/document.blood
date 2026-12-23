@@ -5,7 +5,7 @@
 /// document is stored in the order it prints, with explicit open and close marks, so building and
 /// printing are plain loops over one array:
 ///
-///     text x      Text            nest i d    Indent .. Dedent
+///     text x      Text, Word      nest i d    Indent .. Dedent
 ///     line        Line(.Space)    align n d   Align(n) .. Dedent
 ///     softline    Line(.Soft)     group d     GroupOpen .. GroupClose
 ///
@@ -31,6 +31,8 @@ pub enum LineKind {
 pub enum Element {
     /// A slice of the source text.
     Text { start: u32, end: u32 }
+    /// The same for text with one column per byte and no line breaks, which saves measuring it.
+    Word { start: u32, end: u32 }
     /// A space, dropped at either end of a line.
     Space
     Line(LineKind)
@@ -68,6 +70,11 @@ pub fn Document.assert_balanced(d: Document) {
 pub fn Document.text(mut d: Document, start: u32, end: u32) {
     assert start <= end
     if start < end { d.elements.push(.Text { start, end }) }
+}
+
+pub fn Document.word(mut d: Document, start: u32, end: u32) {
+    assert start < end
+    d.elements.push(.Word { start, end })
 }
 
 pub fn Document.space(mut d: Document) { d.elements.push(.Space) }

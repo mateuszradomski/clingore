@@ -20,8 +20,6 @@ pub struct Layout {
     pub separator: Separator = .Space
     /// The node's brackets put their contents on separate, indented lines when broken.
     pub is_block: bool = false
-    /// Operators take no spaces: `0..n-1`.
-    pub is_tight: bool = false
     pub has_group: bool = false
     pub has_indent: bool = false
 }
@@ -47,14 +45,12 @@ pub fn enter_node(mut f: Formatter, source: [u8], tree: clok.syntax.Tree, index:
         .BracedSet => enter_braced_set(mut f, tree, node, parent)
         .ArgumentList | .TupleTerm | .TheoryList | .TheorySet => enter_brackets(mut f, tree, node)
         .TermList => enter_term_list(mut f, tree, parent, outer)
-        .BinaryTerm => enter_binary_term(mut f, tree, node, parent, outer)
+        .BinaryTerm => enter_binary_term(mut f, tree, node, parent)
         .TheoryOperation => {
             f.document.open_group()
             f.document.indent()
-            Layout { is_tight: has_interval_operator(source, tree, node), has_group: true, has_indent: true }
+            Layout { has_group: true, has_indent: true }
         }
-        .IntervalTerm | .PriorityTerm => Layout { is_tight: true }
-        .UnaryTerm => Layout { is_tight: outer.is_tight }
         .WeakConstraint | .ExternalStatement | .HeuristicStatement => {
             // The annotation shares a line with the last literal, so all of it breaks together.
             f.document.open_group()
@@ -63,7 +59,6 @@ pub fn enter_node(mut f: Formatter, source: [u8], tree: clok.syntax.Tree, index:
         _ => Layout {}
     }
     f.layouts.push(layout)
-    if follows_set(tree, node, parent) { f.document.space() }
 }
 
 pub fn leave_node(mut f: Formatter, tree: clok.syntax.Tree, _index: u32) {
@@ -75,12 +70,6 @@ pub fn leave_node(mut f: Formatter, tree: clok.syntax.Tree, _index: u32) {
     if layout.has_group { f.document.close_group() }
 }
 
-/// The right guard in `{ .. } 1`, written without a comparison.
-priv fn follows_set(tree: clok.syntax.Tree, node: clok.syntax.Node, parent: clok.syntax.Node) -> bool {
-    if !(parent.kind is .Aggregate) || node.token_start == parent.token_start { return false }
-    tree.token(node.token_start - 1).kind is .RightBrace
-}
-
 /// `head :-` puts the body on indented lines below. Integrity and weak constraints have nothing
 /// to stand under, so their literals line up behind the `:- ` instead.
 priv fn enter_body(
@@ -90,11 +79,8 @@ priv fn enter_body(
     if !shares_group { f.document.open_group() }
     if parent.kind is .Constraint | .WeakConstraint {
         f.document.align(3)
-        if tree.comment_start(node.token_start) < tree.token(node.token_start).comment_end {
-            f.line(source, tree, .Hard)
-        } else {
-            f.document.space()
-        }
+        let has_comment = tree.comment_start(node.token_start) < tree.token(node.token_start).comment_end
+        if has_comment { f.line(source, tree, .Hard) }
     } else {
         f.document.indent()
         f.line(source, tree, .Space)
@@ -105,7 +91,6 @@ priv fn enter_body(
 priv fn enter_braced_set(
     mut f: Formatter, tree: clok.syntax.Tree, node: clok.syntax.Node, parent: clok.syntax.Node,
 ) -> Layout {
-    if node.token_start > parent.token_start { f.document.space() }
     f.document.open_group()
     let is_block = !is_empty_bracket(tree, node)
     let is_definition = parent.kind is .TheoryStatement | .TheoryTermDefinition
@@ -121,7 +106,7 @@ priv fn enter_brackets(mut f: Formatter, tree: clok.syntax.Tree, node: clok.synt
 }
 
 /// Nothing between the brackets, not even a comment.
-priv fn is_empty_bracket(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+pub fn is_empty_bracket(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
     let closer = node.token_end - 1
     let has_comment = tree.comment_start(closer) < tree.token(closer).comment_end
     node.token_end - node.token_start == 2 && !has_comment
@@ -192,9 +177,9 @@ priv fn enter_term_list(mut f: Formatter, tree: clok.syntax.Tree, parent: clok.s
 
 /// `a + b - c` is one chain that breaks as a whole; an operand that binds tighter keeps together.
 priv fn enter_binary_term(
-    mut f: Formatter, tree: clok.syntax.Tree, node: clok.syntax.Node, parent: clok.syntax.Node, outer: Layout,
+    mut f: Formatter, tree: clok.syntax.Tree, node: clok.syntax.Node, parent: clok.syntax.Node,
 ) -> Layout {
-    if outer.is_tight { return Layout { is_tight: true } }
+    if !f.has_space_before(tree, operator_index(tree, node)) { return Layout {} }
     let extends_chain = parent.kind is .BinaryTerm
         && node.token_start == parent.token_start
         && operator_rank(tree, node) == operator_rank(tree, parent)
@@ -205,9 +190,7 @@ priv fn enter_binary_term(
 }
 
 priv fn operator_rank(tree: clok.syntax.Tree, node: clok.syntax.Node) -> u32 {
-    assert node.kind is .BinaryTerm
-    let left = tree.node(node.first_child)
-    match tree.token(left.token_end).kind {
+    match tree.token(operator_index(tree, node)).kind {
         .Plus | .Minus => 1
         .Star | .Slash | .Backslash => 2
         .StarStar => 3
@@ -216,20 +199,4 @@ priv fn operator_rank(tree: clok.syntax.Tree, node: clok.syntax.Node) -> u32 {
         .Caret => 6
         _ => 0
     }
-}
-
-/// Theories define their own operators, but `..` means an interval wherever it is used.
-priv fn has_interval_operator(source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
-    let token = node.token_start
-    let child = node.first_child
-    while token < node.token_end {
-        if child != clok.syntax.NONE && tree.node(child).token_start == token {
-            token = tree.node(child).token_end
-            child = tree.node(child).next_sibling
-            continue
-        }
-        if std.bytes.eq(clok.syntax.text_of(source, tree.token(token).span), b"..") { return true }
-        token += 1
-    }
-    false
 }

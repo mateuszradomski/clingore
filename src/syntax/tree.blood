@@ -29,35 +29,79 @@ pub struct Token {
     pub comment_end: u32
 }
 
-/// Children come before their parent in `Tree.nodes`, so a plain loop visits bottom-up.
+/// What the parser records about a node. A node with everything below it is the range
+/// `first_descendant..=index`.
+@derive(Copy)
+pub struct Extent {
+    pub kind: NodeKind
+    pub token_start: u32
+    pub token_end: u32
+    pub first_descendant: u32
+}
+
 @derive(Copy)
 pub struct Node {
     pub kind: NodeKind
     pub token_start: u32
     pub token_end: u32
-    pub parent: u32
-    pub first_child: u32
-    pub next_sibling: u32
+    pub parent: u32 = NONE
+    pub first_child: u32 = NONE
+    pub next_sibling: u32 = NONE
 }
 
+/// Children come before their parent in `extents` and `nodes`, so a plain loop visits bottom-up.
 pub struct Tree {
     pub tokens: Vec<Token>
     pub comments: Vec<Comment>
+    pub extents: Vec<Extent>
+    /// One for each of `extents`, or empty until `link` is called.
     pub nodes: Vec<Node>
+    /// Whether any node `gives_context`.
+    pub has_context: bool = false
 }
 
-pub fn Tree.root(tree: Tree) -> u32 {
-    assert tree.nodes.len() > 0
-    let root = (tree.nodes.len() - 1).to_u32()
-    assert tree.nodes[root.to_u64()].kind is .Root
-    root
+/// Lets nodes find each other. The parser leaves this out because it never needs it, and neither
+/// does formatting most statements.
+pub fn Tree.link(mut tree: Tree) {
+    if tree.nodes.len() == tree.extents.len() { return }
+    assert tree.nodes.len() == 0
+    tree.nodes.reserve(tree.extents.len())
+    for extent in tree.extents {
+        tree.nodes.push(Node { kind: extent.kind, token_start: extent.token_start, token_end: extent.token_end })
+    }
+    let index = tree.nodes.len()
+    while index > 0 {
+        index -= 1
+        let first_descendant = tree.extents[index].first_descendant.to_u64()
+        let next_sibling = NONE
+        // The last child stands right before its parent, and each child behind the one before it.
+        let children_end = index
+        while children_end > first_descendant {
+            let child = children_end - 1
+            tree.nodes[child].parent = index.to_u32()
+            tree.nodes[child].next_sibling = next_sibling
+            next_sibling = child.to_u32()
+            children_end = tree.extents[child].first_descendant.to_u64()
+        }
+        assert children_end == first_descendant
+        tree.nodes[index].first_child = next_sibling
+    }
 }
 
+@inline(always)
+pub fn Tree.clear_nodes(mut tree: Tree) {
+    tree.has_context = false
+    tree.extents.clear()
+    if tree.nodes.len() > 0 { tree.nodes.clear() }
+}
+
+@inline(always)
 pub fn Tree.node(tree: Tree, index: u32) -> Node {
     assert index != NONE
     tree.nodes[index.to_u64()]
 }
 
+@inline(always)
 pub fn Tree.token(tree: Tree, index: u32) -> Token {
     tree.tokens[index.to_u64()]
 }
@@ -67,13 +111,28 @@ pub fn Tree.comment_start(tree: Tree, index: u32) -> u32 {
     if index == 0 { 0 } else { tree.tokens[index.to_u64() - 1].comment_end }
 }
 
+/// The children of a node, last one first. Works before `link`.
+@derive(Copy)
+pub struct ChildrenBackwards {
+    priv start: u64
+    priv end: u64
+}
+
+pub fn Tree.children_backwards(tree: Tree, index: u32) -> ChildrenBackwards {
+    ChildrenBackwards { start: tree.extents[index.to_u64()].first_descendant.to_u64(), end: index.to_u64() }
+}
+
+pub fn ChildrenBackwards.next(mut c: ChildrenBackwards, tree: Tree) -> Option<u32> {
+    if c.end == c.start { return .None }
+    let child = c.end - 1
+    c.end = tree.extents[child].first_descendant.to_u64()
+    .Some(child.to_u32())
+}
+
 pub fn Tree.child_count(tree: Tree, index: u32) -> u64 {
     let count: u64 = 0
-    let child = tree.node(index).first_child
-    while child != NONE {
-        count += 1
-        child = tree.node(child).next_sibling
-    }
+    let children = tree.children_backwards(index)
+    while children.next(tree) is .Some(_) { count += 1 }
     count
 }
 
@@ -93,6 +152,7 @@ pub enum WalkEvent {
 
 /// Visits nodes and tokens in source order without recursion. Both the formatter and any future
 /// lint rule that needs source order can be written as one loop over `next`.
+@derive(Copy)
 pub struct Walk {
     pub node: u32
     priv token: u32

@@ -1,0 +1,105 @@
+/// The text printed so far. There is always initialized room behind it, so short pieces can be
+/// copied as one whole vector whatever their length: the surplus is overwritten by what follows.
+namespace clok.pretty
+
+pub const VECTOR_BYTES: u64 = 16
+/// How much room is initialized at a time: little enough to still be in the cache when used.
+priv const STEP_BYTES: u64 = 32 << 10
+
+pub struct Output {
+    /// Longer than the text; `length` says where the text ends.
+    priv bytes: std.bytes.Bytes
+    priv length: u64 = 0
+}
+
+pub fn Output.with_capacity(capacity: u64) -> Output {
+    Output { bytes: std.bytes.Bytes.with_capacity(capacity + VECTOR_BYTES) }
+}
+
+@inline(always)
+pub fn Output.len(o: Output) -> u64 { o.length }
+
+pub fn Output.view_of(o: Output) -> [u8] from { o } { o.bytes.view_range(0, o.length) }
+
+/// The text and a vector of whatever is behind it, for reading whole vectors up to the end.
+@inline(always)
+pub fn Output.view_with_margin(mut o: Output) -> [u8] from { o } {
+    o.ensure_room(VECTOR_BYTES)
+    o.bytes.view_range(0, o.length + VECTOR_BYTES)
+}
+
+pub fn Output.into_bytes(move o: Output) -> std.bytes.Bytes {
+    o.bytes.truncate(o.length)
+    move o.bytes
+}
+
+@inline(always)
+priv fn Output.ensure_room(mut o: Output, count: u64) {
+    if o.length + count > o.bytes.len() { o.grow(count) }
+}
+
+@cold
+priv fn Output.grow(mut o: Output, count: u64) {
+    let length = o.length + count + STEP_BYTES
+    if length > o.bytes.cap() { o.bytes.reserve(length * 2 - o.bytes.len()) }
+    o.bytes.resize(length, 0)
+}
+
+/// The next `count` bytes behind the text, to be filled and then kept with `commit`.
+@inline(always)
+pub fn Output.room(mut o: Output, count: u64) -> [u8] from { o } {
+    o.ensure_room(count)
+    o.bytes.slice_mut(o.length, o.length + count)
+}
+
+@inline(always)
+pub fn Output.commit(mut o: Output, count: u64) {
+    assert o.length + count <= o.bytes.len()
+    o.length += count
+}
+
+/// Takes back everything behind the first `length` bytes.
+pub fn Output.truncate(mut o: Output, length: u64) {
+    assert length <= o.length
+    o.length = length
+}
+
+@inline(always)
+pub fn Output.push_byte(mut o: Output, byte: u8) {
+    o.ensure_room(1)
+    o.bytes.set(o.length, byte)
+    o.length += 1
+}
+
+pub fn Output.push_bytes(mut o: Output, text: [u8]) {
+    let room = o.room(text.len())
+    copy_bytes(mut room, 0, text, 0, text.len())
+    o.commit(text.len())
+}
+
+/// Copies `source[start..start + length]` to `room[at..]`. May write up to a vector beyond the
+/// end of the piece when `room` has the space for it.
+@inline(always)
+@overflow(wrap)
+pub fn copy_bytes(mut room: [u8], at: u64, source: [u8], start: u64, length: u64) {
+    let is_short = length <= VECTOR_BYTES && has_vector_at(source, start) && has_vector_at(room, at)
+    if is_short {
+        std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(source, start), mut room, at)
+        return
+    }
+    copy_long(mut room, at, source, start, length)
+}
+
+/// Put the way `load_slice` checks it, so that the compiler drops one of the two.
+@inline(always)
+@overflow(wrap)
+pub fn has_vector_at(bytes: [u8], at: u64) -> bool {
+    if at > bytes.len() { return false }
+    bytes.len() - at >= VECTOR_BYTES
+}
+
+@inline(never)
+priv fn copy_long(mut room: [u8], at: u64, source: [u8], start: u64, length: u64) {
+    let piece = source[start..start + length]
+    for index in 0..length { room[at + index] = piece[index] }
+}

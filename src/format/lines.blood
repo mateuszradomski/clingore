@@ -1,0 +1,127 @@
+/// Statements that are only text and spaces once it is known where their lines end. That is nearly
+/// all of them: those that fit on one line, and rules whose literals fit on a line each. A
+/// document would come out the same, because when a whole line fits, so does every group in it.
+namespace clok.format
+
+/// What a line begins with.
+@derive(Copy)
+priv struct Indentation {
+    bytes: u64 = 0
+    byte: u8 = ' '
+    columns: u64 = 0
+}
+
+/// False, with nothing written, when some line does not fit or a comment has a say in the layout.
+@inline(always)
+pub fn Formatter.statement_in_lines(
+    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, start: u64, end: u64,
+) -> bool {
+    if !f.printer.is_at_line_start() { return false }
+    let tokens = tree.tokens.view_of()[start..end]
+    let comment_end = tokens[tokens.len() - 1].comment_end
+    if comment_end != tokens[0].comment_end { return false }
+    if comment_end < tree.tokens[end].comment_end {
+        // A block comment behind the statement takes part in its width.
+        let comment = tree.comments[comment_end.to_u64()]
+        if comment.kind is .Block && !has_newlines_before(source, comment.span.start, 1) { return false }
+    }
+    if tokens[0].kind is .KeywordTheory { return false }
+    let is_written = f.write_line(source, tokens, 0, f.printer.margin(), Indentation {})
+        || f.body_in_lines(source, tree, tokens, start)
+    if is_written { f.next_token = end.to_u32() }
+    is_written
+}
+
+/// Writes `tokens`, the first of which has the given place in the statement, as one line behind
+/// `newlines` line breaks. False, with nothing written, when they do not fit.
+@inline(always)
+priv fn Formatter.write_line(
+    mut f: Formatter, source: [u8], tokens: [clok.syntax.Token], place: u64, newlines: u64, indentation: Indentation,
+) -> bool {
+    let line_width = f.printer.style.line_width.to_u64()
+    if tokens.len() + indentation.columns > line_width { return false }
+    let columns_max = line_width - indentation.columns
+    let start = newlines + indentation.bytes
+    let room = f.printer.output.room(start + columns_max + clok.pretty.VECTOR_BYTES)
+    assert newlines <= 2
+    // What comes next goes on top of the line breaks that are too many.
+    room[0] = '\n'
+    room[1] = '\n'
+    for index in newlines..start { room[index] = indentation.byte }
+    let written = write_flat(mut room[start..], source, tokens, f.spacing, place, columns_max)
+    let .Some(length) = written else { return false }
+    f.printer.keep_line(start + length, indentation.columns + length)
+    true
+}
+
+/// Writes the statement with a line for each literal of its body: below the head, or lined up
+/// behind the arrow when there is no head. Whatever follows the body stays on the last line.
+@inline(never)
+priv fn Formatter.body_in_lines(
+    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, tokens: [clok.syntax.Token], start: u64,
+) -> bool {
+    let statement = tree.extents[tree.extents.len() - 1]
+    let is_below = statement.kind is .Rule
+    if !(is_below || statement.kind is .Constraint | .WeakConstraint) { return false }
+    let .Some(body) = f.read_literal_ends(tree) else { return false }
+
+    let output_start = f.printer.output.len()
+    let margin = f.printer.margin()
+    let newlines = margin
+    let indentation = if is_below { f.level_indentation() } else { Indentation { bytes: 3, columns: 3 } }
+    // The line under construction, as places in the statement.
+    let line_start: u64 = 0
+    if is_below {
+        let head_end = tree.extents[body.to_u64()].token_start.to_u64() - start
+        if !f.write_line(source, tokens[0..head_end], 0, newlines, Indentation {}) { return false }
+        line_start = head_end
+        newlines = 1
+    }
+    let index = f.literal_ends.len()
+    while index > 0 {
+        index -= 1
+        // The separator goes with the literal before it.
+        let line_end = if index == 0 { tokens.len() } else { f.literal_ends[index].to_u64() + 1 - start }
+        let is_indented = is_below || line_start > 0
+        let line = tokens[line_start..line_end]
+        if !f.write_line(source, line, line_start, newlines, if is_indented { indentation } else { Indentation {} }) {
+            f.printer.take_back(output_start, margin)
+            return false
+        }
+        if index > 0 { newlines = if is_blank_between(source, tokens[line_end - 1], tokens[line_end]) { 2 } else { 1 } }
+        line_start = line_end
+    }
+    true
+}
+
+/// Finds the statement's body, and where its literals end, last one first.
+priv fn Formatter.read_literal_ends(mut f: Formatter, tree: clok.syntax.Tree) -> Option<u32> {
+    let children = tree.children_backwards((tree.extents.len() - 1).to_u32())
+    while children.next(tree) is .Some(child) {
+        if !(tree.extents[child.to_u64()].kind is .Body) { continue }
+        f.literal_ends.clear()
+        let literals = tree.children_backwards(child)
+        while literals.next(tree) is .Some(literal) {
+            f.literal_ends.push(tree.extents[literal.to_u64()].token_end)
+        }
+        return .Some(child)
+    }
+    .None
+}
+
+priv fn Formatter.level_indentation(f: Formatter) -> Indentation {
+    let columns = f.printer.style.indent_width.to_u64()
+    if f.printer.style.indent_style is .Tab {
+        Indentation { bytes: 1, byte: '\t', columns }
+    } else {
+        Indentation { bytes: columns, columns }
+    }
+}
+
+/// Whether the source leaves an empty line between two tokens that have no comments in between.
+@inline(always)
+priv fn is_blank_between(source: [u8], token: clok.syntax.Token, next: clok.syntax.Token) -> bool {
+    // Nearly always there is just the one line break.
+    if next.span.start - token.span.end < 2 { return false }
+    has_newlines_before(source, next.span.start, 2)
+}

@@ -1,0 +1,229 @@
+/// The promise that formatting never changes a program, checked on the text that was written.
+///
+/// Reading the output back must give the same tokens and comments in the same order. For that it
+/// is enough that each of them is there, byte for byte, and ends where it ended in the source.
+/// Whitespace ends every token. Without any, a token can only run on into the next one when both
+/// are word-like or both are operators. The source settles that where it has the two side by side
+/// as well; anywhere else the pair is `doubtful` and the caller has to parse the output for real.
+namespace clok.format
+
+@derive(Copy)
+pub struct Comparison {
+    /// How much of the output is confirmed.
+    priv at: u64 = 0
+    /// Where the last confirmed token or comment ends in the source.
+    priv source_at: u32 = 0
+    /// The first token that is not confirmed yet.
+    priv next_token: u32 = 0
+    /// The last confirmed comment only ends with its line.
+    priv is_line_over: bool = false
+    pub is_doubtful: bool = false
+}
+
+priv const WORD: u8 = 1
+priv const OPERATOR: u8 = 2
+
+/// What a token that ends in this byte could swallow, and what one that starts with it is.
+priv const JOINS: [u8; 256] = build_joins()
+
+priv fn build_joins() -> [u8; 256] {
+    let joins: [u8; 256] = [0; 256]
+    for index in 0..256 {
+        let byte = index.to_u8()
+        if clok.syntax.is_word_byte(byte) || byte == '$' { joins[index] = WORD }
+        if clok.syntax.is_operator_byte(byte) { joins[index] = OPERATOR }
+        // `&key` is a template placeholder where `& key` is not.
+        if byte == '&' { joins[index] = WORD | OPERATOR }
+    }
+    joins
+}
+
+/// Confirms that `output` goes on with the tokens up to `start`, which have no comments among them,
+/// then with those up to `end` and the comments from `comment_start` to `comment_end`. `output`
+/// has a vector of other bytes behind the text.
+///
+/// Tokens that are not confirmed yet may wait: many at once take less time than few many times.
+@inline(never)
+pub fn Comparison.advance(
+    mut c: Comparison, source: [u8], tree: clok.syntax.Tree, start: u32, end: u32,
+    comment_start: u32, comment_end: u32, output: [u8],
+) fails { FormatError } {
+    let tokens = tree.tokens.view_of()[0..end.to_u64()]
+    let comments = tree.comments.view_of()[comment_start.to_u64()..comment_end.to_u64()]
+    if c.next_token < start {
+        c.advance_by_text(source, tokens[c.next_token.to_u64()..start.to_u64()], output)?
+    }
+    c.advance_by_token(source, tokens[start.to_u64()..], comments, output)?
+    c.next_token = end
+    // What is behind the text may look like it, being left over from an earlier attempt.
+    if c.at + clok.pretty.VECTOR_BYTES > output.len() { fail FormatError.Unfaithful(c.source_at) }
+}
+
+/// Counts tokens from 0 again. All of those before must be confirmed.
+pub fn Comparison.release(mut c: Comparison, token_count: u32) {
+    assert c.next_token == token_count
+    c.next_token = 0
+}
+
+/// Runs through both texts side by side. Where they differ the source has to be between two
+/// tokens, and the whitespace that follows on either side is skipped. Not for comments, which may
+/// change places with tokens, nor for script code, which may begin with line breaks of its own.
+@inline(never)
+@overflow(wrap)
+priv fn Comparison.advance_by_text(
+    mut c: Comparison, source: [u8], tokens: [clok.syntax.Token], output: [u8],
+) fails { FormatError } {
+    let at = c.start_of_next(output)?
+    let source_at = tokens[0].span.start.to_u64()
+    if at == c.at && at > 0 && c.source_at.to_u64() != source_at { c.is_doubtful = true }
+    let source_end = tokens[tokens.len() - 1].span.end.to_u64()
+    let index: u64 = 0
+    while true {
+        let length = equal_length(source, source_at, output, at, source_end - source_at)
+        source_at += length
+        at += length
+        if source_at == source_end { break }
+        while index < tokens.len() && tokens[index].span.start.to_u64() < source_at { index += 1 }
+        if index == 0 || index == tokens.len() { fail FormatError.Unfaithful(source_at.to_u32()) }
+        let previous = tokens[index - 1]
+        let start = tokens[index].span.start.to_u64()
+        let blanks_end = skip_blanks(output, at)
+        // Inside a token, or in front of one that is not there.
+        let is_inside = source_at < previous.span.end.to_u64()
+        if is_inside || (start == source_at && blanks_end == at) { fail FormatError.Unfaithful(source_at.to_u32()) }
+        let is_joined = source_at == previous.span.end.to_u64() && blanks_end == at
+        if is_joined && !ends_here(output, previous, at) { c.is_doubtful = true }
+        source_at = start
+        at = blanks_end
+    }
+    c.at = at
+    c.source_at = source_end.to_u32()
+}
+
+/// Looks for one token after the other, with comments wherever the output has them.
+@inline(never)
+priv fn Comparison.advance_by_token(
+    mut c: Comparison, source: [u8], tokens: [clok.syntax.Token], comments: [clok.syntax.Comment], output: [u8],
+) fails { FormatError } {
+    let comment_index: u64 = 0
+    for index in 0..tokens.len() {
+        let span = tokens[index].span
+        let start = c.start_of_next(output)?
+        while comment_index < comments.len() && starts_comment(output, start) {
+            c.confirm_comments(source, comments[comment_index..comment_index + 1], output)?
+            comment_index += 1
+            start = c.start_of_next(output)?
+        }
+        if start == c.at && c.source_at != span.start && start > 0 {
+            if index == 0 || !ends_here(output, tokens[index - 1], start) { c.is_doubtful = true }
+        }
+        if !is_same_text(source, span, output, start) {
+            start = skip_spaces(output, c.at)
+            let is_script = tokens[index].kind is .ScriptCode && is_same_text(source, span, output, start)
+            if !is_script { fail FormatError.Unfaithful(span.start) }
+        }
+        c.at = start + (span.end - span.start).to_u64()
+        c.source_at = span.end
+    }
+    c.confirm_comments(source, comments[comment_index..], output)?
+}
+
+@inline(never)
+priv fn Comparison.confirm_comments(
+    mut c: Comparison, source: [u8], comments: [clok.syntax.Comment], output: [u8],
+) fails { FormatError } {
+    for comment in comments {
+        let start = c.start_of_next(output)?
+        if !is_same_text(source, comment.span, output, start) { fail FormatError.Unfaithful(comment.span.start) }
+        c.at = start + (comment.span.end - comment.span.start).to_u64()
+        c.source_at = comment.span.end
+        c.is_line_over = comment.kind is .Line
+    }
+}
+
+/// Where the next token or comment begins. Anything on the line of a `%` comment is part of it.
+@inline(always)
+priv fn Comparison.start_of_next(mut c: Comparison, output: [u8]) -> u64 fails { FormatError } {
+    if c.is_line_over {
+        if output[c.at] != '\n' { fail FormatError.Unfaithful(c.source_at) }
+        c.is_line_over = false
+    }
+    skip_blanks(output, c.at)
+}
+
+/// Confirms that nothing but whitespace is left.
+pub fn Comparison.finish(c: Comparison, output: [u8]) fails { FormatError } {
+    if skip_blanks(output, c.at) != output.len() { fail FormatError.Unfaithful(c.source_at) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn skip_blanks(output: [u8], from: u64) -> u64 {
+    let at = from
+    while at < output.len() && (output[at] == ' ' || output[at] == '\n' || output[at] == '\t') { at += 1 }
+    at
+}
+
+priv fn skip_spaces(output: [u8], from: u64) -> u64 {
+    let at = from
+    while at < output.len() && output[at] == ' ' { at += 1 }
+    at
+}
+
+@inline(always)
+priv fn starts_comment(output: [u8], at: u64) -> bool {
+    if at >= output.len() { return false }
+    if output[at] == '%' { return true }
+    output[at] == '#' && at + 1 < output.len() && output[at + 1] == '!'
+}
+
+/// True when `token`, which ends at `at` in the output, provably does so when read back.
+priv fn ends_here(output: [u8], token: clok.syntax.Token, at: u64) -> bool {
+    // The keys of a template placeholder may contain dots.
+    if token.kind is .Placeholder { return false }
+    if at >= output.len() { return true }
+    if (JOINS[output[at - 1].to_u64()] & JOINS[output[at].to_u64()]) == 0 { return true }
+    // How these are read depends on whether the parser is inside a theory atom.
+    if token.kind is .TheoryOperator | .Dot | .Semicolon | .Colon | .If | .WeakIf | .Ampersand { return false }
+    let length = (token.span.end - token.span.start).to_u64()
+    let scanned = clok.syntax.scan_token(output, at - length, .Normal)
+    scanned.kind == token.kind && scanned.end == at
+}
+
+/// How many of the next `length_max` bytes are the same in both, before the first that is not.
+@inline(always)
+@overflow(wrap)
+priv fn equal_length(source: [u8], source_start: u64, output: [u8], start: u64, length_max: u64) -> u64 {
+    let length: u64 = 0
+    while length < length_max {
+        let source_at = source_start + length
+        let at = start + length
+        if !clok.pretty.has_vector_at(source, source_at) || !clok.pretty.has_vector_at(output, at) {
+            if source[source_at] != byte_or_zero(output, at) { return length }
+            length += 1
+            continue
+        }
+        let equal = std.simd.u8x16.load_slice(source, source_at) == std.simd.u8x16.load_slice(output, at)
+        let different = equal.bitmask() ^ 0xFFFF
+        if different != 0 { return std.num.min(length + different.trailing_zeros().to_u64(), length_max) }
+        length += clok.pretty.VECTOR_BYTES
+    }
+    length_max
+}
+
+@inline
+priv fn byte_or_zero(bytes: [u8], at: u64) -> u8 { if at < bytes.len() { bytes[at] } else { 0 } }
+
+@inline(always)
+@overflow(wrap)
+priv fn is_same_text(source: [u8], span: clok.syntax.Span, output: [u8], at: u64) -> bool {
+    let start = span.start.to_u64()
+    let length = span.end.to_u64() - start
+    let vector = clok.pretty.VECTOR_BYTES
+    if length > vector || start + vector > source.len() || at + vector > output.len() {
+        return at + length <= output.len() && std.bytes.eq(source[start..start + length], output[at..at + length])
+    }
+    let equal = std.simd.u8x16.load_slice(source, start) == std.simd.u8x16.load_slice(output, at)
+    // Everything behind the token counts as equal.
+    ((equal.bitmask() | (0xFFFFu32 << length.to_u32())) & 0xFFFF) == 0xFFFF
+}

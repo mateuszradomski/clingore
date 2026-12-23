@@ -8,7 +8,7 @@
 namespace clok.format
 
 @derive(Copy, Eq)
-priv enum Directive { None, Statement, Start, End, File }
+pub enum Directive { None, Statement, Start, End, File }
 
 priv const DIRECTIVE_PREFIX: str = "clok-ignore"
 
@@ -31,34 +31,26 @@ priv fn starts_with_word(text: [u8], word: [u8]) -> bool {
     text.len() == word.len() || !clok.syntax.is_word_byte(text[word.len()])
 }
 
-/// The last directive that applies to the token at `token`.
-priv fn directive_before(source: [u8], tree: clok.syntax.Tree, token: u32) -> Directive {
+/// The one that counts when several stand before the same statement.
+@inline(always)
+pub fn last_directive(source: [u8], comments: [clok.syntax.Comment]) -> Directive {
+    if comments.len() == 0 { return .None }
+    find_last_directive(source, comments)
+}
+
+@inline(never)
+priv fn find_last_directive(source: [u8], comments: [clok.syntax.Comment]) -> Directive {
     let directive: Directive = .None
-    for index in tree.comment_start(token)..tree.token(token).comment_end {
-        let found = directive_of(source, tree.comments[index.to_u64()])
+    for comment in comments {
+        let found = directive_of(source, comment)
         if !(found is .None) { directive = found }
     }
     directive
 }
 
-pub fn has_file_directive(source: [u8], tree: clok.syntax.Tree) -> bool {
-    for index in 0..tree.token(0).comment_end {
-        if directive_of(source, tree.comments[index.to_u64()]) is .File { return true }
+pub fn has_file_directive(source: [u8], comments: [clok.syntax.Comment]) -> bool {
+    for comment in comments {
+        if directive_of(source, comment) is .File { return true }
     }
     false
-}
-
-/// When a directive covers `statement`, the last statement it covers.
-pub fn last_verbatim_statement(source: [u8], tree: clok.syntax.Tree, statement: u32) -> Option<u32> {
-    let directive = directive_before(source, tree, tree.node(statement).token_start)
-    if directive is .Statement { return .Some(statement) }
-    if !(directive is .Start) { return .None }
-    let last = statement
-    let next = tree.node(statement).next_sibling
-    while next != clok.syntax.NONE {
-        if directive_before(source, tree, tree.node(next).token_start) is .End { break }
-        last = next
-        next = tree.node(next).next_sibling
-    }
-    .Some(last)
 }

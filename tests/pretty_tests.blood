@@ -99,3 +99,21 @@ test "text is measured in columns" {
     let two_lines = measure("abc\nde")
     assert two_lines.width_first == 3 && two_lines.width_last == 2
 }
+
+test "output keeps its text while it grows" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    let output = Output.with_capacity(random.below(100))
+    let expected = std.bytes.Bytes.new()
+    for _ in 0..3_000 {
+        let start = random.below(SOURCE.len())
+        let piece = SOURCE[start..]
+        output.push_bytes(piece)
+        expected.push_bytes(piece)
+        output.push_byte('\n')
+        expected.push_byte('\n')
+    }
+    assert output.len() == expected.len()
+    assert std.bytes.eq(output.view_of(), expected.view_of())
+    assert output.view_with_margin().len() == expected.len() + VECTOR_BYTES
+    assert std.bytes.eq(Output.into_bytes(move output).view_of(), expected.view_of())
+}

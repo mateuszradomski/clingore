@@ -8,7 +8,7 @@ priv struct Outcome {
 }
 
 priv fn run_captured(arguments: Vec<str>) -> Outcome
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { std.Malformed } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
     let code = run(arguments)
@@ -16,7 +16,7 @@ priv fn run_captured(arguments: Vec<str>) -> Outcome
 }
 
 test "checking reports, writing fixes, and a second run is quiet" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/p/.hidden")?
         std.sys.Fs.write("/p/a.lp", b"a:-b.\n")?
         std.sys.Fs.write("/p/notes.txt", b"a:-b.\n")?
@@ -40,7 +40,7 @@ test "checking reports, writing fixes, and a second run is quiet" {
 }
 
 test "a file with errors is reported and left alone, the others are formatted" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         std.sys.Fs.write("/bad.lp", b"a :- X.\n")?
         std.sys.Fs.write("/good.lp", b"a:-b.\n")?
         let outcome = run_captured(["format", "--write", "/bad.lp", "/good.lp"])?
@@ -51,8 +51,36 @@ test "a file with errors is reported and left alone, the others are formatted" {
     }
 }
 
+test "many files are reported in the order of their paths, whichever is done first" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
+        // The earlier a file the bigger, so that later ones overtake it.
+        for index in 0..60 {
+            let text: str = ""
+            for _ in 0..(60 - index) * 20 { text.push("a:-b.\n") }
+            if index % 7 == 0 { text.push("a :- X.\n") }
+            std.sys.Fs.write("/f${index + 100}.lp", std.bytes.Bytes.into_vec(clok.format.copy_of(text)))?
+        }
+        let outcome = run_captured(["format", "/"])?
+        assert outcome.code == EXIT_FOUND
+        assert outcome.out.ends_with("Checked 60 files: 51 files would change (run with --write to apply), 9 files with errors.\n")
+        let previous_changed: u64 = 0
+        let previous_failed: u64 = 0
+        for index in 0..60 {
+            if index % 7 == 0 {
+                let at = outcome.err.find("/f${index + 100}.lp:")?
+                assert at >= previous_failed
+                previous_failed = at
+            } else {
+                let at = outcome.out.find("--- /f${index + 100}.lp")?
+                assert at >= previous_changed
+                previous_changed = at
+            }
+        }
+    }
+}
+
 test "stdin goes to stdout" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         std.sys.Stdio.Capture.feed_text("a:-b.")
         let outcome = run_captured(["format", "--stdin-file-path", "x.lp"])?
         assert outcome.code == EXIT_OK
@@ -61,7 +89,7 @@ test "stdin goes to stdout" {
 }
 
 test "flags beat the configuration file" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         std.sys.Fs.write("/c.json", b"{\"formatter\":{\"lineWidth\":10,\"indentWidth\":4}}")?
         std.sys.Stdio.Capture.feed_text("head:-body,more.")
         let file = run_captured(["format", "--config-path", "/c.json", "-"])?
@@ -73,7 +101,7 @@ test "flags beat the configuration file" {
 }
 
 test "mistakes in options and configuration are usage errors" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         std.sys.Fs.write("/typo.json", b"{\"formatter\":{\"lineWidht\":10}}")?
         assert run_captured(["format", "--config-path", "/typo.json", "-"])?.code == EXIT_USAGE
         assert run_captured(["format", "--config-path", "/none.json", "-"])?.code == EXIT_USAGE

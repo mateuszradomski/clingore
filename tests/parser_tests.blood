@@ -6,7 +6,7 @@ priv fn outline(source: str) -> str {
     let parsed = parse(source)
     assert parsed.diagnostics.len() == 0
     let output: str = ""
-    let walk = Walk.from_node(parsed.tree, parsed.tree.node(parsed.tree.root()).first_child)
+    let walk = Walk.from_node(parsed.tree, parsed.tree.nodes[parsed.tree.nodes.len() - 1].first_child)
     let depth: u64 = 0
     while true {
         match walk.next(parsed.tree) {
@@ -51,7 +51,7 @@ test "every token belongs to exactly one place in the walk" {
     let source = "{ a(X;Y) : b, not c } = 1 :- X = #sum { 1,(2,) : d }, &t { - a : b } <= [3]."
     let parsed = parse(source)
     assert parsed.diagnostics.len() == 0
-    let walk = Walk.from_node(parsed.tree, parsed.tree.root())
+    let walk = Walk.from_node(parsed.tree, (parsed.tree.nodes.len() - 1).to_u32())
     let next_token: u32 = 0
     while true {
         match walk.next(parsed.tree) {
@@ -97,7 +97,7 @@ test "errors point at the problem" {
 test "one bad statement does not hide the next" {
     let parsed = parse("a :- .b. ok. c :- X. fine :- ok. #nope.")
     assert parsed.diagnostics.len() == 2
-    assert parsed.tree.root() + 1 == parsed.tree.nodes.len().to_u32()
+    assert parsed.tree.nodes[parsed.tree.nodes.len() - 1].kind is .Root
 }
 
 test "nesting is bounded and never touches the call stack" {
