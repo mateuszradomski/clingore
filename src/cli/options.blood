@@ -1,4 +1,4 @@
-/// The command line and `clok.json`, parsed into one trusted `FormatOptions`.
+/// The command line and `clok.json`, parsed into one trusted `Request`.
 namespace clok.cli
 
 pub const VERSION: str = "clok 0.1.0"
@@ -27,6 +27,17 @@ priv enum Command {
         @cli.Command(positional: true, value_name: "PATH", help: "Files and directories; - is stdin (default: .)")
         paths: Vec<str>,
     }
+    @cli.Command(help: "Look for mistakes in clingo programs (.lp files)")
+    Lint {
+        @cli.Command(long: "stdin-file-path", value_name: "PATH", help: "Lint stdin; PATH names it in messages")
+        stdin_file_path: Option<str>,
+        @cli.Command(long: "config-path", value_name: "FILE", help: "Read this file instead of looking for clok.json")
+        config_path: Option<str>,
+        @cli.Command(value_name: "WHEN", help: "auto, always or never (default: auto)")
+        color: Option<str>,
+        @cli.Command(positional: true, value_name: "PATH", help: "Files and directories; - is stdin (default: .)")
+        paths: Vec<str>,
+    }
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -34,6 +45,7 @@ priv struct ConfigFile {
     @std.Json(rename: "$$schema")
     schema: Option<str> = .None
     formatter: Option<ConfigFormatter> = .None
+    linter: Option<ConfigLinter> = .None
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -46,8 +58,25 @@ priv struct ConfigFormatter {
     indent_style: Option<str> = .None
 }
 
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct ConfigLinter {
+    rules: Option<ConfigRules> = .None
+}
+
+/// One field for each `clok.lint.Rule`.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct ConfigRules {
+    @std.Json(rename: "unusedVariable")
+    unused_variable: Option<str> = .None
+}
+
+pub enum Request {
+    Format { options: FormatOptions }
+    Lint { options: LintOptions }
+}
+
 pub enum Input {
-    /// Format standard input to standard output, under this name.
+    /// Standard input, under this name.
     Stdin { name: str }
     Paths { paths: Vec<str> }
 }
@@ -60,13 +89,20 @@ pub struct FormatOptions {
     pub color: Option<bool>
 }
 
+pub struct LintOptions {
+    pub input: Input
+    pub levels: clok.lint.Levels
+    /// `None` lets the terminal decide.
+    pub color: Option<bool>
+}
+
 pub enum OptionError {
     /// `--help` or `--version`: not a mistake, just nothing left to do.
     Message { text: str }
     Usage { text: str }
 }
 
-pub fn parse_options(arguments: Vec<str>) -> FormatOptions
+pub fn parse_options(arguments: Vec<str>) -> Request
     needs { std.sys.Fs } fails { OptionError } {
     let command = try {
         let spec = cli.with_version(cli.describe<Command>("clok"), VERSION)
@@ -81,24 +117,58 @@ pub fn parse_options(arguments: Vec<str>) -> FormatOptions
     match move command {
         .Format { write, stdin_file_path, line_width, indent_width, indent_style, config_path, color, paths } => {
             let config = load_config(config_path)?
-            let style = resolve_style(ConfigFormatter { line_width, indent_width, indent_style }, config)?
-            let input = resolve_input(stdin_file_path, move paths, write)?
-            FormatOptions { input, should_write: write, style, color: parse_color(color)? }
+            let flags = ConfigFormatter { line_width, indent_width, indent_style }
+            let formatter = move config.formatter ?? ConfigFormatter {}
+            let style = resolve_style(flags, formatter)?
+            if write && reads_stdin(stdin_file_path, paths) {
+                fail OptionError.Usage("clok: --write needs files; stdin is formatted to stdout.")
+            }
+            let input = resolve_input(stdin_file_path, move paths)?
+            Request.Format(FormatOptions { input, should_write: write, style, color: parse_color(color)? })
+        }
+        .Lint { stdin_file_path, config_path, color, paths } => {
+            let config = load_config(config_path)?
+            let linter = move config.linter ?? ConfigLinter {}
+            let rules = move linter.rules ?? ConfigRules {}
+            let levels = resolve_levels(rules)?
+            let input = resolve_input(stdin_file_path, move paths)?
+            Request.Lint(LintOptions { input, levels, color: parse_color(color)? })
         }
     }
 }
 
-priv fn resolve_input(stdin_name: Option<str>, move paths: Vec<str>, should_write: bool) -> Input fails { OptionError } {
-    let has_dash = paths.contains("-")
-    if stdin_name is .None && !has_dash {
+priv fn reads_stdin(stdin_name: Option<str>, paths: Vec<str>) -> bool {
+    stdin_name is .Some(_) || paths.contains("-")
+}
+
+priv fn resolve_input(stdin_name: Option<str>, move paths: Vec<str>) -> Input fails { OptionError } {
+    if !reads_stdin(stdin_name, paths) {
         if paths.len() == 0 { paths.push(".") }
         return .Paths(move paths)
     }
-    if should_write { fail OptionError.Usage("clok: --write needs files; stdin is formatted to stdout.") }
-    if paths.len() > (if has_dash { 1 } else { 0 }) {
-        fail OptionError.Usage("clok: stdin and other paths cannot be formatted together.")
+    if paths.len() > (if paths.contains("-") { 1 } else { 0 }) {
+        fail OptionError.Usage("clok: stdin and other paths cannot be read together.")
     }
     .Stdin(stdin_name.clone() ?? "<stdin>")
+}
+
+priv fn resolve_levels(rules: ConfigRules) -> clok.lint.Levels fails { OptionError } {
+    let levels = clok.lint.LEVELS_DEFAULT
+    set_level(mut levels, .UnusedVariable, rules.unused_variable)?
+    levels
+}
+
+priv fn set_level(mut levels: clok.lint.Levels, rule: clok.lint.Rule, value: Option<str>) fails { OptionError } {
+    let .Some(name) = value else { return }
+    levels.by_rule[rule.index()] = if name == "off" {
+        .Off
+    } else if name == "warn" {
+        .Warn
+    } else if name == "error" {
+        .Error
+    } else {
+        fail OptionError.Usage("clok: `${rule.category()}` must be `off`, `warn` or `error`, not `$name`.")
+    }
 }
 
 /// Flags win over the file, the file wins over the defaults.
@@ -130,10 +200,10 @@ priv fn parse_color(value: Option<str>) -> Option<bool> fails { OptionError } {
     fail OptionError.Usage("clok: --color must be `auto`, `always` or `never`, not `$when`.")
 }
 
-priv fn load_config(explicit: Option<str>) -> ConfigFormatter needs { std.sys.Fs } fails { OptionError } {
+priv fn load_config(explicit: Option<str>) -> ConfigFile needs { std.sys.Fs } fails { OptionError } {
     let path = if explicit is .Some(given) { given.clone() } else { find_config() ?? "" }
-    if path.is_empty() { return ConfigFormatter {} }
-    let config = try {
+    if path.is_empty() { return ConfigFile {} }
+    try {
         let text = std.sys.Fs.read_text(path)?
         std.json.decode<ConfigFile>(text)?
     } catch {
@@ -144,7 +214,6 @@ priv fn load_config(explicit: Option<str>) -> ConfigFormatter needs { std.sys.Fs
             fail OptionError.Usage("clok: $path is not a valid configuration: unknown key or wrong value $place.")
         }
     }
-    move config.formatter ?? ConfigFormatter {}
 }
 
 /// The nearest `clok.json`, from the working directory upwards.

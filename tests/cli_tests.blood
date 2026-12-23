@@ -113,6 +113,40 @@ test "mistakes in options and configuration are usage errors" {
     }
 }
 
+test "lint reports files in order and fails only for errors" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.Fs.write("/p/a.lp", b"a(X) :- b(X, Y).\n")?
+        std.sys.Fs.write("/p/b.lp", b"a(X) :- b(X, Z).\r\n")?
+        let warned = run_captured(["lint", "/p"])?
+        assert warned.code == EXIT_OK
+        assert warned.err == ""
+        assert warned.out.find("/p/a.lp:1:14 lint/unusedVariable")? < warned.out.find("/p/b.lp:1:14 lint/unusedVariable")?
+        assert warned.out.ends_with("Checked 2 files: 0 errors, 2 warnings.\n")
+
+        std.sys.Fs.write("/p/c.lp", b"a :- ,.\n")?
+        let failed = run_captured(["lint", "/p"])?
+        assert failed.code == EXIT_FOUND
+        assert failed.out.ends_with("Checked 3 files: 1 error, 2 warnings.\n")
+        assert run_captured(["lint", "/p/none.lp"])?.code == EXIT_FOUND
+    }
+}
+
+test "lint takes its levels from the configuration" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
+        for (level, code) in [("off", EXIT_OK), ("warn", EXIT_OK), ("error", EXIT_FOUND), ("loud", EXIT_USAGE)] {
+            std.sys.Fs.write("/c.json", std.bytes.of_str("{\"linter\":{\"rules\":{\"unusedVariable\":\"$level\"}}}"))?
+            std.sys.Stdio.Capture.feed_text("a(X) :- b(X, Y).")
+            let outcome = run_captured(["lint", "--config-path", "/c.json", "--stdin-file-path", "x.lp"])?
+            assert outcome.code == code
+            if level == "off" { assert outcome.out == "Checked 1 file: no problems.\n" }
+            if level == "error" { assert outcome.out.contains("x.lp:1:14 lint/unusedVariable") }
+        }
+        std.sys.Fs.write("/typo.json", b"{\"linter\":{\"rules\":{\"unusedVarible\":\"off\"}}}")?
+        assert run_captured(["lint", "--config-path", "/typo.json", "-"])?.code == EXIT_USAGE
+    }
+}
+
 test "an edit script accounts for every line of both texts, in order" (seed: u64) {
     let random = std.rand.seeded(seed)
     for _ in 0..200 {

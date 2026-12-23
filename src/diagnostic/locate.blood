@@ -1,0 +1,88 @@
+/// Finds lines and columns. Diagnostics come in the order of the source, so this remembers where it
+/// is and never reads a line twice, however many of them there are and however long the lines.
+namespace clok.diagnostic
+
+/// Lines shown before and after the one with the problem.
+priv const CONTEXT_LINES: u64 = 2
+priv const WINDOW_LINES: u64 = CONTEXT_LINES * 2 + 1
+
+@derive(Copy)
+pub struct Line {
+    pub start: u64
+    /// Where its line break is, or the end of the source.
+    pub end: u64
+}
+
+pub struct Locator {
+    /// The current line in the middle, with its neighbours. Those that do not exist are `None`.
+    priv window: [Option<Line>; 5]
+    pub line: u64
+    /// The columns before `measured_to` on the current line.
+    priv width: u64
+    priv measured_to: u64
+}
+
+pub fn Locator.new(source: [u8]) -> Locator {
+    let locator = Locator { window: [.None, .None, .None, .None, .None], line: 1, width: 0, measured_to: 0 }
+    locator.rewind(source)
+    locator
+}
+
+priv fn Locator.rewind(mut l: Locator, source: [u8]) {
+    l.window = [.None, .None, .None, .None, .None]
+    l.window[CONTEXT_LINES] = .Some(line_at(source, 0))
+    for index in CONTEXT_LINES + 1..WINDOW_LINES { l.window[index] = line_after(source, l.window[index - 1]) }
+    l.line = 1
+    l.width = 0
+    l.measured_to = 0
+}
+
+priv fn line_at(source: [u8], start: u64) -> Line {
+    Line { start, end: std.bytes.find_byte(source, start, source.len(), '\n') }
+}
+
+/// A line break that ends the source starts no other line.
+priv fn line_after(source: [u8], previous: Option<Line>) -> Option<Line> {
+    let .Some(line) = previous else { return .None }
+    if line.end + 1 >= source.len() { return .None }
+    .Some(line_at(source, line.end + 1))
+}
+
+/// Makes the line of `offset` the current one. Going back is fine, but starts over.
+pub fn Locator.move_to(mut l: Locator, source: [u8], offset: u64) {
+    assert offset <= source.len()
+    if offset < l.current().start { l.rewind(source) }
+    while offset > l.current().end {
+        // The text behind a final line break: an empty line of its own.
+        let next = l.window[CONTEXT_LINES + 1] ?? Line { start: source.len(), end: source.len() }
+        for index in 1..WINDOW_LINES { l.window[index - 1] = l.window[index] }
+        l.window[CONTEXT_LINES] = .Some(next)
+        l.window[WINDOW_LINES - 1] = line_after(source, l.window[WINDOW_LINES - 2])
+        l.line += 1
+        l.width = 0
+        l.measured_to = next.start
+    }
+    assert offset >= l.current().start
+}
+
+pub fn Locator.current(l: Locator) -> Line {
+    let .Some(line) = l.window[CONTEXT_LINES] else {
+        assert false
+        return Line { start: 0, end: 0 }
+    }
+    line
+}
+
+/// The line `index` of the window; `CONTEXT_LINES` is the current one.
+pub fn Locator.shown(l: Locator, index: u64) -> Option<Line> { l.window[index] }
+
+/// Counted from 1. `offset` has to be on the current line.
+pub fn Locator.column(mut l: Locator, source: [u8], offset: u64) -> u64 {
+    if offset < l.measured_to {
+        l.width = 0
+        l.measured_to = l.current().start
+    }
+    l.width += clok.pretty.measure(source[l.measured_to..offset]).width_last.to_u64()
+    l.measured_to = offset
+    l.width + 1
+}

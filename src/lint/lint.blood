@@ -1,0 +1,74 @@
+/// Lints one file: one statement after another, each forgotten before the next is read, so memory
+/// does not grow with the file.
+namespace clok.lint
+
+/// What a rule says about a place. The linter adds the rule and its severity.
+pub struct Finding {
+    pub message: str
+    pub span: clok.syntax.Span
+    pub hint: str
+}
+
+pub struct Linter {
+    pub levels: Levels
+    pub suppressions: Suppressions
+    pub diagnostics: Vec<clok.diagnostic.Diagnostic>
+    /// The variables of the current statement, and here to keep their memory.
+    pub names: Names
+    pub occurrences: Vec<Occurrences>
+}
+
+/// Releasing tokens takes time, so it waits until there are this many.
+priv const RELEASE_TOKENS_MIN: u64 = 512
+
+/// Everything there is to say about a file, in the order of its source.
+pub fn lint(source: [u8], levels: Levels) -> Vec<clok.diagnostic.Diagnostic> {
+    let linter = Linter { levels, suppressions: Suppressions.new(), diagnostics: [], names: Names.new(), occurrences: [] }
+    let parser = clok.syntax.Parser.open(source)
+    let place: CommentPlace = .FileTop
+    while true {
+        linter.suppressions.read(source, parser.lookahead_comments(), place, mut linter.diagnostics)
+        place = .BeforeStatement
+        let start = parser.next
+        let error_count = parser.diagnostics.len()
+        if !parser.next_statement(source) { break }
+        let is_valid = parser.diagnostics.len() == error_count
+        linter.statement(source, mut parser.tree, start, parser.next, is_valid)
+        linter.suppressions.end_statement()
+        parser.tree.clear_nodes()
+        if parser.next >= RELEASE_TOKENS_MIN { parser.release(parser.previous().comment_end.to_u64()) }
+    }
+    linter.suppressions.finish(levels, mut linter.diagnostics)
+    let diagnostics = move linter.diagnostics
+    diagnostics.append_move(move parser.diagnostics)
+    diagnostics.sort_by { a, b => a.span.start.cmp(b.span.start) }
+    diagnostics
+}
+
+/// The tokens from `start` to `end`.
+priv fn Linter.statement(
+    mut l: Linter, source: [u8], mut tree: clok.syntax.Tree, start: u64, end: u64, is_valid: bool,
+) {
+    assert start < end
+    let comments_start = tree.tokens[start].comment_end.to_u64()
+    let comments_end = tree.tokens[end - 1].comment_end.to_u64()
+    if comments_start < comments_end {
+        l.suppressions.read(
+            source, tree.comments.view_of()[comments_start..comments_end], .WithinStatement, mut l.diagnostics,
+        )
+    }
+    if !is_valid {
+        for rule in RULES { l.suppressions.leave_undecided(rule) }
+        return
+    }
+    if l.levels.is_on(.UnusedVariable) { l.unused_variables(source, mut tree, start, end) }
+}
+
+pub fn Linter.report(mut l: Linter, rule: Rule, move finding: Finding) {
+    assert l.levels.is_on(rule)
+    let severity: clok.diagnostic.Severity = if l.levels.of(rule) is .Error { .Error } else { .Warning }
+    l.diagnostics.push(clok.diagnostic.Diagnostic {
+        severity, category: rule.category(), message: move finding.message, span: finding.span
+        hint: .Some(move finding.hint)
+    })
+}

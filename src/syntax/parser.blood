@@ -26,6 +26,9 @@ pub struct Parser {
     pub kind: TokenKind = .EndOfFile
     pub fault: LexFault = .None
     priv mode: LexMode = .Normal
+    /// For error messages: `line_count` is the line of `line_counted_to`.
+    pub line_counted_to: u32 = 0
+    pub line_count: u64 = 1
 }
 
 pub struct Parsed {

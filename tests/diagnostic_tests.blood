@@ -1,0 +1,64 @@
+/// Diagnostics: where they point, and what they look like.
+namespace clok.diagnostic
+
+/// Line and column the slow and obvious way.
+priv fn place_of(source: str, offset: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let line_start: u64 = 0
+    for at in 0..offset {
+        if source.byte(at) == '\n' {
+            line += 1
+            line_start = at + 1
+        }
+    }
+    (line, offset - line_start + 1)
+}
+
+test "a locator agrees with counting from the start, forwards and backwards" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    let source: str = ""
+    for _ in 0..random.below(60) { source.push(if random.below(3) == 0 { "\n" } else { "ab" }) }
+    let locator = Locator.new(source)
+    let offset: u64 = 0
+    for _ in 0..100 {
+        let step = random.below(12)
+        offset = if random.below(4) == 0 { random.below(source.len() + 1) } else { std.num.min(offset + step, source.len()) }
+        locator.move_to(source, offset)
+        let expected = place_of(source, offset)
+        assert locator.line == expected.0
+        assert locator.column(source, offset) == expected.1
+    }
+}
+
+test "a diagnostic shows its line, the lines around it and a marker" {
+    let source = "one\ntwo\nthree\nfour\nfive\nsix\n"
+    let out = std.bytes.Bytes.new()
+    let diagnostic = Diagnostic {
+        category: "test", message: "Bad.", span: clok.syntax.Span { start: 9, end: 12 }, hint: .Some("Do better.")
+    }
+    render(mut out, Palette { is_enabled: false }, "f.lp", source, mut Locator.new(source), diagnostic)
+    assert std.text.from_utf8_lossy(out.view_of()) == """
+        f.lp:3:2 test
+
+          ✖ Bad.
+
+            1 │ one
+            2 │ two
+          > 3 │ three
+              │  ^^^
+            4 │ four
+            5 │ five
+
+          ℹ Do better.
+
+
+        """
+}
+
+test "the end of the source can be pointed at" {
+    let source = "a\n"
+    let out = std.bytes.Bytes.new()
+    let diagnostic = Diagnostic { category: "test", message: "Bad.", span: clok.syntax.Span { start: 2, end: 2 } }
+    render(mut out, Palette { is_enabled: false }, "f.lp", source, mut Locator.new(source), diagnostic)
+    assert std.text.from_utf8_lossy(out.view_of()).contains("    1 │ a\n  > 2 │\n      │ ^\n")
+}

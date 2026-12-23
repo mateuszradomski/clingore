@@ -159,7 +159,7 @@ priv fn parse_after_operand(mut p: Parser, source: [u8]) -> Expect fails { Synta
         return .Operand
     }
     let closer: TokenKind = if is_absolute { .Pipe } else { .RightParen }
-    if p.kind != closer { fail unclosed_bracket(p, source, frame) }
+    if p.kind != closer { fail unclosed_bracket(mut p, source, frame) }
     finish_term_list(mut p, frame.list)
     p.bump(source)
     finish_bracket(mut p, frame)
@@ -215,23 +215,35 @@ priv fn reduce_operators(mut p: Parser, precedence: u8) {
     }
 }
 
-pub fn unclosed_bracket(p: Parser, source: [u8], frame: TermFrame) -> SyntaxError {
+pub fn unclosed_bracket(mut p: Parser, source: [u8], frame: TermFrame) -> SyntaxError {
     let opener = if frame.kind is .Arguments | .TheoryArguments { frame.list_opener(p) } else { frame.start.token }
     assert opener.to_u64() < p.next
     let error = p.unexpected(source, "`,` or a closing bracket")
     if p.fault is .None {
-        let line = line_number_of(source, p.tree.token(opener).span.start)
+        let line = p.line_number_of(source, p.tree.token(opener).span.start)
         error.hint = .Some("The bracket opened on line $line is still open here.")
     }
     error
 }
 
-pub fn line_number_of(source: [u8], offset: u32) -> u64 {
-    let line: u64 = 1
-    for byte in source[..offset.to_u64()] {
-        if byte == '\n' { line += 1 }
+/// Counts on from where it stopped the last time, so that many errors do not mean many passes over
+/// the source.
+priv fn Parser.line_number_of(mut p: Parser, source: [u8], offset: u32) -> u64 {
+    if offset < p.line_counted_to { p.line_counted_to = 0 }
+    if p.line_counted_to == 0 { p.line_count = 1 }
+    p.line_count += line_breaks_in(source[p.line_counted_to.to_u64()..offset.to_u64()])
+    p.line_counted_to = offset
+    p.line_count
+}
+
+pub fn line_number_of(source: [u8], offset: u32) -> u64 { 1 + line_breaks_in(source[..offset.to_u64()]) }
+
+priv fn line_breaks_in(text: [u8]) -> u64 {
+    let count: u64 = 0
+    for byte in text {
+        if byte == '\n' { count += 1 }
     }
-    line
+    count
 }
 
 /// `term, term, ..` as one list.

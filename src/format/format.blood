@@ -38,8 +38,8 @@ pub fn format(source: [u8], style: clok.pretty.Style) -> std.bytes.Bytes fails {
     while true {
         let start = parser.next
         if !parser.next_statement(source) { break }
-        let is_verbatim = directive is .Statement | .Start
-        if directive is .Start { read_to_end_directive(mut parser, source) }
+        let is_verbatim = directive is .Some(.Statement | .Start)
+        if directive is .Some(.Start) { read_to_end_directive(mut parser, source) }
         directive = last_directive(source, parser.lookahead_comments())
         // Errors are collected to the end, but there will be no output.
         if !is_ignored && parser.diagnostics.len() == 0 {
@@ -58,7 +58,7 @@ pub fn format(source: [u8], style: clok.pretty.Style) -> std.bytes.Bytes fails {
 
 /// Adds the statements that `% clok-ignore-start` covers to the one already in the tree.
 priv fn read_to_end_directive(mut parser: clok.syntax.Parser, source: [u8]) {
-    while !(last_directive(source, parser.lookahead_comments()) is .End) {
+    while !(last_directive(source, parser.lookahead_comments()) is .Some(.End)) {
         if !parser.next_statement(source) { return }
     }
 }

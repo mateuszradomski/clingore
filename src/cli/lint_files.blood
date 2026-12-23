@@ -1,0 +1,104 @@
+/// `clok lint`: reads, lints and reports. Never writes.
+namespace clok.cli
+
+/// How one file did. Runs on any thread, so the result has all there is to print.
+priv enum LintReport {
+    Checked { text: std.bytes.Bytes, error_count: u64, warning_count: u64 }
+    /// The file could not be read.
+    Failed { message: str }
+}
+
+@derive(Copy)
+priv struct LintTotals {
+    checked: u64 = 0
+    errors: u64 = 0
+    warnings: u64 = 0
+    failed: u64 = 0
+}
+
+@derive(Copy)
+priv struct LintSettings {
+    levels: clok.lint.Levels
+    palette: clok.diagnostic.Palette
+}
+
+pub fn lint(options: LintOptions) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
+    let settings = LintSettings { levels: options.levels, palette: palette_for(options.color, 1) }
+    let totals = LintTotals {}
+    match options.input {
+        .Stdin(name) => {
+            let source = read_stdin()?
+            print_report(lint_source(name, source.view_of(), settings), mut totals)?
+        }
+        .Paths(paths) => lint_paths(paths, settings, mut totals)?
+    }
+    std.sys.Stdio.write_out(lint_summary_of(totals))?
+    if totals.errors + totals.failed > 0 { EXIT_FOUND } else { EXIT_OK }
+}
+
+priv fn lint_paths(paths: Vec<str>, settings: LintSettings, mut totals: LintTotals)
+    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let files = collect_files(paths)?
+    let start: u64 = 0
+    while start < files.len() {
+        let end = std.num.min(start + BATCH_FILES_MAX, files.len())
+        let reports = std.tasks.par_map_dynamic(files.view_of()[start..end], 1, |path| lint_file(path, settings))
+        assert reports.len() == end - start
+        for report in reports { print_report(report, mut totals)? }
+        start = end
+    }
+    assert totals.checked == files.len()
+}
+
+priv fn print_report(report: LintReport, mut totals: LintTotals) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    totals.checked += 1
+    match report {
+        .Checked { text, error_count, warning_count } => {
+            totals.errors += error_count
+            totals.warnings += warning_count
+            if text.len() > 0 { std.sys.Stdio.write_out(text.view_of())? }
+        }
+        .Failed(message) => {
+            totals.failed += 1
+            std.sys.Stdio.eprintln(message)
+        }
+    }
+}
+
+priv fn lint_file(path: str, settings: LintSettings) -> LintReport needs { std.sys.Fs } {
+    let input = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => return .Failed("clok: $path: $kind")
+    }
+    if clok.format.is_normal(input) { return lint_source(path, input, settings) }
+    let normalized = clok.format.copy_of(input)
+    clok.format.normalize(mut normalized)
+    lint_source(path, normalized.view_of(), settings)
+}
+
+priv fn lint_source(path: str, source: [u8], settings: LintSettings) -> LintReport {
+    let diagnostics = clok.lint.lint(source, settings.levels)
+    let text = std.bytes.Bytes.new()
+    let error_count: u64 = 0
+    if diagnostics.len() > 0 {
+        let locator = clok.diagnostic.Locator.new(source)
+        for diagnostic in diagnostics {
+            if diagnostic.severity is .Error { error_count += 1 }
+            clok.diagnostic.render(mut text, settings.palette, path, source, mut locator, diagnostic)
+        }
+    }
+    LintReport.Checked { text, error_count, warning_count: diagnostics.len() - error_count }
+}
+
+priv fn lint_summary_of(totals: LintTotals) -> str {
+    if totals.checked == 0 { return "No .lp files found.\n" }
+    let found = if totals.errors + totals.warnings == 0 {
+        "no problems"
+    } else {
+        "${counted(totals.errors, "error")}, ${counted(totals.warnings, "warning")}"
+    }
+    let failed = if totals.failed == 0 { "" } else { ", ${files_text(totals.failed)} unreadable" }
+    "Checked ${files_text(totals.checked)}: $found$failed.\n"
+}
+
+priv fn counted(count: u64, noun: str) -> str { if count == 1 { "1 $noun" } else { "$count ${noun}s" } }

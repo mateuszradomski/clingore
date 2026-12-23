@@ -57,7 +57,10 @@ pub fn describe_failure(
     let out = std.bytes.Bytes.new()
     match error {
         .Syntax(diagnostics) => {
-            for diagnostic in diagnostics { clok.diagnostic.render(mut out, palette, path, source, diagnostic) }
+            let locator = clok.diagnostic.Locator.new(source)
+            for diagnostic in diagnostics {
+                clok.diagnostic.render(mut out, palette, path, source, mut locator, diagnostic)
+            }
         }
         .Unfaithful(offset) => {
             let line = clok.syntax.line_number_of(source, offset)

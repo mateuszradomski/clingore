@@ -5,8 +5,8 @@
   </picture>
 </h1>
 
-A formatter for [clingo](https://potassco.org/clingo/) programs (`.lp`), written in
-[Blood](https://blood-lang.org/) with no dependencies. A linter will be built on the same parser.
+A formatter and linter for [clingo](https://potassco.org/clingo/) programs (`.lp`), written in
+[Blood](https://blood-lang.org/) with no dependencies.
 
 ```prolog
 % before
@@ -36,12 +36,14 @@ clok format                     # check every .lp file below here, show a diff
 clok format --write src a.lp    # format in place
 clok format - < a.lp            # stdin to stdout
 clok format --stdin-file-path src/a.lp < src/a.lp    # for editors
+clok lint                       # look for mistakes in every .lp file below here
+clok lint --stdin-file-path src/a.lp < src/a.lp      # for editors
 ```
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Everything is formatted (or `--write` made it so) |
-| 1 | A file needs formatting, does not parse, or cannot be read |
+| 0 | Everything is formatted (or `--write` made it so), and lint found no errors; warnings are fine |
+| 1 | A file needs formatting, has an error, or cannot be read |
 | 2 | The command line or the configuration is wrong |
 
 Directory searches skip hidden directories, `node_modules` and symbolic links.
@@ -56,9 +58,27 @@ The nearest `clok.json`, from the working directory upwards. Flags win over it. 
     "lineWidth": 80,
     "indentWidth": 2,
     "indentStyle": "space"
+  },
+  "linter": {
+    "rules": {
+      "unusedVariable": "warn"
+    }
   }
 }
 ```
+
+A rule can be `off`, `warn` or `error`.
+
+## Lint rules
+
+### `lint/unusedVariable`
+
+```prolog
+reachable(X, Y) :- edge(X, Z), reachable(Zz, Y).
+```
+
+`Z` and `Zz` occur only once in their statement, so they connect nothing: they are misspelled, or could
+be `_`. Names that start with an underscore, such as `_Weight`, are left alone.
 
 ## Leave code alone
 
@@ -72,7 +92,11 @@ cost(bcd, 20).
 % clok-ignore-end format
 ```
 
-`% clok-ignore-all format: reason` skips the whole file. `clok-ignore` covers the next statement.
+`% clok-ignore-all format: reason` skips the whole file and goes at its top. `clok-ignore` covers the
+next statement.
+
+Lint rules are silenced the same way, one rule per comment: `% clok-ignore lint/unusedVariable: reason`.
+A comment that silences nothing is reported, so none stay behind.
 
 ## What it promises
 
@@ -124,11 +148,12 @@ Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test
 | --- | --- |
 | `src/syntax` | Tokenizer, parser and the syntax tree. Knows nothing about formatting |
 | `src/diagnostic` | Diagnostics with severity, category, hint and code frame |
+| `src/directive` | Reads `% clok-ignore` comments |
 | `src/pretty` | Wadler-style documents and the printer. Knows nothing about clingo |
 | `src/format` | Lays statements out in lines or as a document, places comments, checks the result |
+| `src/lint` | The rules, their suppressions, and the loop that runs them over a file |
 | `src/cli` | Options, configuration, files, diffs |
 
 `Parser.next_statement` adds one statement to the tree, which keeps every token and comment with its
-position; `clok.syntax.parse` reads a whole program. A lint rule is one loop over
-`clok.syntax.Walk`, which visits nodes and tokens in source order, and reports a `Diagnostic`.
-`% clok-ignore` comments already name what they silence, so rules can use the same syntax.
+position; `clok.syntax.parse` reads a whole program. Formatter and linter take one statement at a time
+and forget it before the next.

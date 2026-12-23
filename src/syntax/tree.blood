@@ -136,6 +136,21 @@ pub fn Tree.child_count(tree: Tree, index: u32) -> u64 {
     count
 }
 
+/// The node made of this token alone. There has to be one.
+pub fn leaf_at(tree: Tree, token: u32) -> u64 {
+    // Nodes finish in the order of their last tokens, and a leaf before all others that end there.
+    let low: u64 = 0
+    let high = tree.extents.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if tree.extents[middle].token_end <= token { low = middle + 1 } else { high = middle }
+    }
+    let leaf = tree.extents[low]
+    assert leaf.token_start == token
+    assert leaf.token_end == token + 1
+    low
+}
+
 pub fn text_of(source: [u8], span: Span) -> [u8] from { source } {
     assert span.start <= span.end
     source[span.start.to_u64()..span.end.to_u64()]
@@ -150,8 +165,8 @@ pub enum WalkEvent {
     Done
 }
 
-/// Visits nodes and tokens in source order without recursion. Both the formatter and any future
-/// lint rule that needs source order can be written as one loop over `next`.
+/// Visits nodes and tokens in source order without recursion. Lets the formatter be one loop
+/// over `next`.
 @derive(Copy)
 pub struct Walk {
     pub node: u32

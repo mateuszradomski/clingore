@@ -1,0 +1,50 @@
+/// Comments that switch a tool off:
+///
+///     % clok-ignore TOOL: reason          the next statement
+///     % clok-ignore-start TOOL: reason    every statement up to `% clok-ignore-end TOOL`
+///     % clok-ignore-all TOOL: reason      the whole file, at its top
+///
+/// The formatter's name is `format`, a lint rule's is `lint/<rule>`.
+namespace clok.directive
+
+@derive(Copy, Eq)
+pub enum Scope { Statement, Start, End, File }
+
+@derive(Copy)
+pub struct Directive {
+    pub scope: Scope
+    /// The tool's name. Empty when there is none.
+    pub tool: clok.syntax.Span
+}
+
+priv const PREFIX: str = "clok-ignore"
+
+pub fn directive_of(source: [u8], comment: clok.syntax.Comment) -> Option<Directive> {
+    let text = clok.syntax.text_of(source, comment.span)
+    let at: u64 = 0
+    while at < text.len() && (text[at] == '%' || text[at] == '*' || text[at] == ' ') { at += 1 }
+    if !starts_with(text[at..], PREFIX) { return .None }
+    at += PREFIX.len()
+    let scope: Scope = .Statement
+    if starts_with(text[at..], "-start ") {
+        scope = .Start
+        at += 6
+    } else if starts_with(text[at..], "-end ") {
+        scope = .End
+        at += 4
+    } else if starts_with(text[at..], "-all ") {
+        scope = .File
+        at += 4
+    }
+    // Without a blank it is another word that only begins the same.
+    if at < text.len() && text[at] != ' ' { return .None }
+    while at < text.len() && text[at] == ' ' { at += 1 }
+    let end = at
+    while end < text.len() && (clok.syntax.is_word_byte(text[end]) || text[end] == '/') { end += 1 }
+    let base = comment.span.start
+    .Some(Directive { scope, tool: clok.syntax.Span { start: base + at.to_u32(), end: base + end.to_u32() } })
+}
+
+priv fn starts_with(text: [u8], prefix: [u8]) -> bool {
+    text.len() >= prefix.len() && std.bytes.eq(text[..prefix.len()], prefix)
+}

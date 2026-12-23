@@ -1,9 +1,9 @@
-/// `clok format`: reads, formats, and reports or writes.
+/// The commands: `clok format` reads, formats, and reports or writes.
 namespace clok.cli
 
 /// Everything is as it should be.
 pub const EXIT_OK: u8 = 0
-/// Some file needs formatting, does not parse, or cannot be read.
+/// Some file needs formatting, has an error, or cannot be read.
 pub const EXIT_FOUND: u8 = 1
 /// The command line or the configuration is wrong.
 pub const EXIT_USAGE: u8 = 2
@@ -21,10 +21,14 @@ priv struct Totals {
 
 pub fn run(arguments: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
     try {
-        let options = parse_options(arguments)?
-        match options.input {
-            .Stdin(name) => format_stdin(name, options)?
-            .Paths(paths) => format_files(paths, options)?
+        match parse_options(arguments)? {
+            .Format(options) => {
+                match options.input {
+                    .Stdin(name) => format_stdin(name, options)?
+                    .Paths(paths) => format_files(paths, options)?
+                }
+            }
+            .Lint(options) => lint(options)?
         }
     } catch {
         OptionError.Message(text) => {
@@ -46,7 +50,6 @@ pub fn run(arguments: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
 priv fn format_stdin(name: str, options: FormatOptions) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let input = read_stdin()?
-    clok.format.normalize(mut input)
     let source = input.view_of()
     let formatted = try { clok.format.format(source, options.style)? } catch {
         error => {
@@ -58,8 +61,8 @@ priv fn format_stdin(name: str, options: FormatOptions) -> u8
     EXIT_OK
 }
 
-/// Asks for the size first, because growing the buffer means copying everything read so far.
-priv fn read_stdin() -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+/// All of it, normalized. Asks for the size first, because growing the buffer means copying everything read so far.
+pub fn read_stdin() -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     // One more than the size leaves room to be told that this was the end.
     let input = std.bytes.Bytes.with_capacity(std.num.max(std.sys.stdin_size() + 1, STDIN_BYTES_FIRST))
     while true {
@@ -67,13 +70,14 @@ priv fn read_stdin() -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Stdio } fail
         if input.len() == input.cap() { input.reserve(input.cap() * 3) }
         if std.sys.Stdio.read_in_max(mut input, input.cap() - input.len())? == 0 { break }
     }
+    clok.format.normalize(mut input)
     input
 }
 
 /// Reports wait in memory for their turn, so that they come out in the order of the paths. This
 /// many files at a time keeps that bounded. Fewer would cost speed: when a batch ends, all threads
 /// wait for the one that still has a large file.
-priv const BATCH_FILES_MAX: u64 = 4096
+pub const BATCH_FILES_MAX: u64 = 4096
 
 /// Files do not depend on each other, so each is a task of its own. Only this function reports.
 priv fn format_files(paths: Vec<str>, options: FormatOptions) -> u8
@@ -129,10 +133,10 @@ priv fn summary_of(totals: Totals, should_write: bool) -> str {
     "Checked $checked: $changed$failed.\n"
 }
 
-priv fn files_text(count: u64) -> str { if count == 1 { "1 file" } else { "$count files" } }
+pub fn files_text(count: u64) -> str { if count == 1 { "1 file" } else { "$count files" } }
 
 /// `descriptor` is 1 for stdout and 2 for stderr.
-priv fn palette_for(color: Option<bool>, descriptor: i32) -> clok.diagnostic.Palette
+pub fn palette_for(color: Option<bool>, descriptor: i32) -> clok.diagnostic.Palette
     needs { std.sys.Stdio, std.sys.Env } {
     if color is .Some(is_enabled) { return clok.diagnostic.Palette { is_enabled } }
     // https://no-color.org

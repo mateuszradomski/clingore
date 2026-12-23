@@ -133,7 +133,7 @@ priv fn close_theory_bracket(mut p: Parser, source: [u8]) fails { SyntaxError } 
         .TheorySet => .RightBrace
         _ => .RightParen
     }
-    if p.kind != closer { fail unclosed_bracket(p, source, frame) }
+    if p.kind != closer { fail unclosed_bracket(mut p, source, frame) }
     finish_term_list(mut p, frame.list)
     p.bump(source)
     match frame.kind {

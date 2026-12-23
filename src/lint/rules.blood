@@ -1,0 +1,37 @@
+/// The rules there are. This enum is the only list: configuration, output and suppressions all
+/// go through it. Names end up in people's sources, so they are not to change.
+namespace clok.lint
+
+@derive(Copy, Eq)
+pub enum Rule { UnusedVariable }
+
+pub const RULES: [Rule; 1] = [.UnusedVariable]
+
+@derive(Copy, Eq)
+pub enum Level { Off, Warn, Error }
+
+/// How seriously each rule is taken, at its `Rule.index`.
+@derive(Copy)
+pub struct Levels { pub by_rule: [Level; 1] }
+
+pub const LEVELS_DEFAULT: Levels = Levels { by_rule: [.Warn] }
+
+pub fn Rule.index(rule: Rule) -> u64 {
+    match rule { .UnusedVariable => 0 }
+}
+
+/// What diagnostics and suppressions call the rule. The configuration leaves out the `lint/`.
+pub fn Rule.category(rule: Rule) -> str {
+    match rule { .UnusedVariable => "lint/unusedVariable" }
+}
+
+pub fn Rule.from_category(name: [u8]) -> Option<Rule> {
+    for rule in RULES {
+        if std.bytes.eq(rule.category(), name) { return .Some(rule) }
+    }
+    .None
+}
+
+pub fn Levels.of(levels: Levels, rule: Rule) -> Level { levels.by_rule[rule.index()] }
+
+pub fn Levels.is_on(levels: Levels, rule: Rule) -> bool { !(levels.of(rule) is .Off) }

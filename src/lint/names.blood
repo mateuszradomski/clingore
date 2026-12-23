@@ -1,0 +1,78 @@
+/// Gives equal names equal numbers, counted from 0. Names stay in the source; only places are kept.
+namespace clok.lint
+
+@derive(Copy)
+priv struct Name {
+    hash: u32
+    span: clok.syntax.Span
+}
+
+pub struct Names {
+    priv names: Vec<Name>
+    /// An open-addressing table of indices into `names`, at most half full. Its size is a power of 2.
+    priv slots: Vec<u32>
+}
+
+priv const SLOTS_MIN: u64 = 64
+
+pub fn Names.new() -> Names { Names { names: [], slots: empty_slots(SLOTS_MIN) } }
+
+priv fn empty_slots(count: u64) -> Vec<u32> {
+    assert count & (count - 1) == 0
+    let slots: Vec<u32> = Vec.with_capacity(count)
+    for _ in 0..count { slots.push(clok.syntax.NONE) }
+    slots
+}
+
+pub fn Names.len(n: Names) -> u64 { n.names.len() }
+
+pub fn Names.span_of(n: Names, id: u32) -> clok.syntax.Span { n.names[id.to_u64()].span }
+
+/// Forgets all names. Takes time for the names there were, not for the size of the table.
+pub fn Names.clear(mut n: Names) {
+    // From the last on, so that every search still finds its way.
+    let index = n.names.len()
+    while index > 0 {
+        index -= 1
+        let slot = n.names[index].hash.to_u64() & (n.slots.len() - 1)
+        while n.slots[slot] != index.to_u32() { slot = (slot + 1) & (n.slots.len() - 1) }
+        n.slots[slot] = clok.syntax.NONE
+    }
+    n.names.clear()
+}
+
+pub fn Names.id_of(mut n: Names, source: [u8], span: clok.syntax.Span) -> u32 {
+    let text = clok.syntax.text_of(source, span)
+    let hash = hash_of(text)
+    let mask = n.slots.len() - 1
+    let slot = hash.to_u64() & mask
+    while n.slots[slot] != clok.syntax.NONE {
+        let id = n.slots[slot]
+        let known = n.names[id.to_u64()]
+        if known.hash == hash && std.bytes.eq(clok.syntax.text_of(source, known.span), text) { return id }
+        slot = (slot + 1) & mask
+    }
+    let id = n.names.len().to_u32()
+    n.names.push(Name { hash, span })
+    n.slots[slot] = id
+    if n.names.len() * 2 > n.slots.len() { n.grow() }
+    id
+}
+
+priv fn Names.grow(mut n: Names) {
+    n.slots = empty_slots(n.slots.len() * 4)
+    let mask = n.slots.len() - 1
+    for index in 0..n.names.len() {
+        let slot = n.names[index].hash.to_u64() & mask
+        while n.slots[slot] != clok.syntax.NONE { slot = (slot + 1) & mask }
+        n.slots[slot] = index.to_u32()
+    }
+}
+
+/// FNV-1a, with its high bits folded in because the table looks at the low ones.
+@overflow(wrap)
+priv fn hash_of(text: [u8]) -> u32 {
+    let hash: u32 = 0x811C_9DC5
+    for byte in text { hash = (hash ^ byte.to_u32()) * 0x0100_0193 }
+    hash ^ (hash >> 15)
+}

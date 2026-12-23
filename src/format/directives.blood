@@ -1,56 +1,33 @@
-/// Comments that switch the formatter off:
-///
-///     % clok-ignore format: reason          the next statement
-///     % clok-ignore-start format: reason    every statement up to `% clok-ignore-end format`
-///     % clok-ignore-all format: reason      the whole file
-///
-/// `format` names the tool, so lint rules can use the same comments later.
+/// What `% clok-ignore format` comments ask of the formatter.
 namespace clok.format
 
-@derive(Copy, Eq)
-pub enum Directive { None, Statement, Start, End, File }
-
-priv const DIRECTIVE_PREFIX: str = "clok-ignore"
-
-priv fn directive_of(source: [u8], comment: clok.syntax.Comment) -> Directive {
-    let text = clok.syntax.text_of(source, comment.span)
-    let at: u64 = 0
-    while at < text.len() && (text[at] == '%' || text[at] == '*' || text[at] == ' ') { at += 1 }
-    if !starts_with_word(text[at..], DIRECTIVE_PREFIX) { return .None }
-    let rest = text[at + DIRECTIVE_PREFIX.len()..]
-    if starts_with_word(rest, " format") { return .Statement }
-    if starts_with_word(rest, "-start format") { return .Start }
-    if starts_with_word(rest, "-end format") { return .End }
-    if starts_with_word(rest, "-all format") { return .File }
-    .None
-}
-
-priv fn starts_with_word(text: [u8], word: [u8]) -> bool {
-    if text.len() < word.len() { return false }
-    if !std.bytes.eq(text[..word.len()], word) { return false }
-    text.len() == word.len() || !clok.syntax.is_word_byte(text[word.len()])
-}
+priv const TOOL: str = "format"
 
 /// The one that counts when several stand before the same statement.
 @inline(always)
-pub fn last_directive(source: [u8], comments: [clok.syntax.Comment]) -> Directive {
+pub fn last_directive(source: [u8], comments: [clok.syntax.Comment]) -> Option<clok.directive.Scope> {
     if comments.len() == 0 { return .None }
     find_last_directive(source, comments)
 }
 
 @inline(never)
-priv fn find_last_directive(source: [u8], comments: [clok.syntax.Comment]) -> Directive {
-    let directive: Directive = .None
+priv fn find_last_directive(source: [u8], comments: [clok.syntax.Comment]) -> Option<clok.directive.Scope> {
+    let last: Option<clok.directive.Scope> = .None
     for comment in comments {
-        let found = directive_of(source, comment)
-        if !(found is .None) { directive = found }
+        if format_directive_of(source, comment) is .Some(scope) { last = .Some(scope) }
     }
-    directive
+    last
 }
 
 pub fn has_file_directive(source: [u8], comments: [clok.syntax.Comment]) -> bool {
     for comment in comments {
-        if directive_of(source, comment) is .File { return true }
+        if format_directive_of(source, comment) is .Some(.File) { return true }
     }
     false
+}
+
+priv fn format_directive_of(source: [u8], comment: clok.syntax.Comment) -> Option<clok.directive.Scope> {
+    let .Some(directive) = clok.directive.directive_of(source, comment) else { return .None }
+    if !std.bytes.eq(clok.syntax.text_of(source, directive.tool), TOOL) { return .None }
+    .Some(directive.scope)
 }
