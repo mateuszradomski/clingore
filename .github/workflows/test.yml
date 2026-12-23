@@ -1,0 +1,52 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BLOOD_VERSION: 0.0.19
+      # Pinned here, because checksums from the release would change together with the archive.
+      BLOOD_SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          toolchain="$RUNNER_TEMP/blood"
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 300 --output "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $archive" | sha256sum --check --strict
+          mkdir "$toolchain"
+          tar --extract --gzip --file "$archive" --directory "$toolchain"
+          "$toolchain/blood" --version
+          echo "$toolchain" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      # With GNU ld, Blood 0.0.19 cannot link a development test build.
+      - name: Test
+        run: blood test --release
+
+      - name: Build
+        run: blood build -o clok
+
+      - name: Format a program
+        run: |
+          printf 'a(X):-b(X,Y),not c.' | ./clok format - > formatted.lp
+          printf 'a(X) :- b(X, Y), not c.\n' | diff - formatted.lp
+          ./clok format formatted.lp
