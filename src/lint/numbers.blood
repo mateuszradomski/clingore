@@ -1,0 +1,71 @@
+/// Numbers the way clingo reads them: in 32 bits, and without a word about what does not fit.
+namespace clok.lint
+
+@derive(Copy)
+pub struct NumberValue {
+    /// The last 32 bits of it.
+    pub low: u64
+    pub has_more_bits: bool
+}
+
+/// The largest number that clingo has.
+pub const NUMBER_MAX: u64 = 0x7FFF_FFFF
+
+/// Any number with fewer characters fits, with a prefix such as `0x` or without.
+priv const LONG_NUMBER_LENGTH_MIN: u32 = 10
+
+/// `text` is a number token: decimal, or with `0x`, `0o` or `0b`.
+pub fn value_of(text: [u8]) -> NumberValue {
+    assert text.len() > 0
+    let base: u64 = 10
+    let digits = text
+    if text.len() > 2 && text[0] == '0' {
+        base = match text[1] {
+            'x' => 16
+            'o' => 8
+            _ => 2
+        }
+        digits = text[2..]
+    }
+    let value = NumberValue { low: 0, has_more_bits: false }
+    for digit in digits {
+        let is_letter = digit > '9'
+        let digit_value = if is_letter { (digit | 0x20) - 'a' + 10 } else { digit - '0' }
+        let next = value.low * base + digit_value.to_u64()
+        value.has_more_bits = value.has_more_bits || next > 0xFFFF_FFFF
+        value.low = next & 0xFFFF_FFFF
+    }
+    value
+}
+
+/// Whether clingo makes another number of this one.
+pub fn is_overflowing(source: [u8], tree: clok.syntax.Tree, token: u32) -> bool {
+    let value = value_of(clok.syntax.text_of(source, tree.token(token).span))
+    if value.has_more_bits { return true }
+    if value.low <= NUMBER_MAX { return false }
+    // The smallest number has no positive counterpart, and `-2147483648` still comes out right.
+    let is_smallest = value.low == NUMBER_MAX + 1 && token > 0 && tree.token(token - 1).kind is .Minus
+    !is_smallest
+}
+
+/// What clingo makes of it.
+pub fn number_as_read(text: [u8]) -> i64 {
+    let low = value_of(text).low.to_i64()
+    if low > NUMBER_MAX.to_i64() { low - 0x1_0000_0000 } else { low }
+}
+
+/// Only long numbers: a program may have millions of short ones, and asking takes time.
+pub fn Linter.judge_numbers(mut l: Linter, job: Job, tree: clok.syntax.Tree, statement: TokenRange) {
+    let token = statement.start
+    for known in tree.tokens.view_of()[statement.start.to_u64()..statement.end.to_u64()] {
+        token += 1
+        if !(known.kind is .Number) || known.span.end - known.span.start < LONG_NUMBER_LENGTH_MIN { continue }
+        for rule in 0..job.rules.len() {
+            if !job.rules[rule].is_on() { continue }
+            let .LongNumber { when, say } = job.rules[rule].for_each else { continue }
+            let number = LongNumber { source: job.source, tree, token: token - 1 }
+            if !when(number) || l.suppressions.silences(rule) { continue }
+            l.report(job.rules[rule], known.span, say(number))
+        }
+    }
+}

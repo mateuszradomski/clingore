@@ -8,5 +8,6 @@ pub fn rules() -> Vec<Rule> {
         duplicate_literal(), contradictory_literal(), self_comparison()
         circular_rule(), endless_recursion(), duplicate_statement()
         unbounded_aggregate(), global_tuple(), merged_weight(), impossible_calculation(), empty_interval()
+        overflowing_number(), symbol_as_number()
     ]
 }

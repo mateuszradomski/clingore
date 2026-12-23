@@ -45,6 +45,7 @@ pub struct SummarySignature {
 
 pub struct Summary {
     pub signatures: Vec<SummarySignature>
+    pub kinds: KindTable
     pub has_output_filter: bool = false
     /// File names of `#include "..".`
     pub includes: Vec<str>
@@ -52,8 +53,14 @@ pub struct Summary {
     pub obstacle: Option<str> = .None
 }
 
-pub fn summarize(source: [u8]) -> Summary {
-    let summary = Summary { signatures: [], includes: [] }
+/// Nothing yet.
+pub fn Summary.new() -> Summary { Summary { signatures: [], kinds: KindTable.new(), includes: [] } }
+
+/// `needs_kinds` says whether anyone asks what arguments can be.
+pub fn summarize(source: [u8], needs_kinds: bool) -> Summary {
+    let summary = Summary.new()
+    let flows = FlowReader.new(source)
+    let ids: Vec<u32> = []
     let signatures = Signatures.new()
     let locator = clok.diagnostic.Locator.new(source)
     let mentions = Mentions { atoms: [] }
@@ -61,7 +68,9 @@ pub fn summarize(source: [u8]) -> Summary {
     while parser.next_statement(source) {
         if parser.diagnostics.len() > 0 { break }
         mentions.read(source, mut parser.tree)
-        for atom in mentions.atoms { summary.add_atom(source, mut signatures, mut locator, atom) }
+        ids.clear()
+        for atom in mentions.atoms { ids.push(summary.add_atom(source, mut signatures, mut locator, atom)) }
+        if needs_kinds { flows.read(source, mut parser.tree, mentions.atoms, ids, mut signatures) }
         summary.has_output_filter = summary.has_output_filter || mentions.has_output_filter
         if mentions.include is .Some(name) {
             let text = clok.syntax.text_of(source, name)
@@ -72,12 +81,14 @@ pub fn summarize(source: [u8]) -> Summary {
         if parser.next >= RELEASE_TOKENS_MIN { parser.release(parser.previous().comment_end.to_u64()) }
     }
     if parser.diagnostics.len() > 0 { summary.obstacle = .Some("does not parse") }
+    summary.kinds = move flows.table
     summary
 }
 
+/// The number of its signature.
 priv fn Summary.add_atom(
     mut s: Summary, source: [u8], mut signatures: Signatures, mut locator: clok.diagnostic.Locator, atom: Atom,
-) {
+) -> u32 {
     let id = signatures.id_of(source, atom)
     if id == s.signatures.len() {
         let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, atom.name))
@@ -89,9 +100,10 @@ priv fn Summary.add_atom(
     }
     let had_source = s.signatures[id].roles.has_source()
     s.signatures[id].roles.add(atom.role)
-    if had_source || !s.signatures[id].roles.has_source() { return }
+    if had_source || !s.signatures[id].roles.has_source() { return id.to_u32() }
     let start = atom.name.start.to_u64()
     locator.move_to(source, start)
     s.signatures[id].line = locator.line
     s.signatures[id].column = locator.column(source, start)
+    id.to_u32()
 }

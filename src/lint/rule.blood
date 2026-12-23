@@ -35,6 +35,10 @@ pub enum Subject {
     Literal { when: fn(Literal) -> bool, say: fn(Literal) -> Problem }
     /// A constant, function, tuple or interval in a statement that calculates.
     Term { when: fn(Term) -> bool, say: fn(Term) -> Problem }
+    /// A number with ten characters or more, wherever it is. Shorter ones always fit.
+    LongNumber { when: fn(LongNumber) -> bool, say: fn(LongNumber) -> Problem }
+    /// A variable that is calculated with, or that has to be greater than a number.
+    Operand { when: fn(Operand) -> bool, say: fn(Operand) -> Problem }
     /// An aggregate in a body.
     Aggregate { when: fn(Aggregate) -> bool, say: fn(Aggregate) -> Problem }
     /// A tuple in an aggregate with a function, and its condition: `X : p(X)` in `#count { X : p(X) }`.
@@ -65,7 +69,7 @@ pub fn Rule.category(rule: Rule) -> str { "lint/${rule.name}" }
 pub fn Rule.is_on(rule: Rule) -> bool { !(rule.level is .Off) }
 
 pub fn Rule.is_about_programs(rule: Rule) -> bool {
-    rule.for_each is .UsedPredicate { .. } | .DerivedPredicate { .. } | .DeclaredPredicate { .. }
+    rule.for_each is .UsedPredicate { .. } | .DerivedPredicate { .. } | .DeclaredPredicate { .. } | .Operand { .. }
 }
 
 pub fn Rule.is_about_variables(rule: Rule) -> bool { rule.for_each is .VariableName { .. } | .Variable { .. } }
@@ -92,6 +96,11 @@ pub fn Levels.set(mut levels: Levels, name: str, level: Level) -> bool {
 
 pub fn Levels.need_programs(levels: Levels) -> bool {
     rules_at(levels).any { rule => rule.is_on() && rule.is_about_programs() }
+}
+
+/// Whether any rule asks what arguments can be, which takes time to work out.
+pub fn Levels.need_kinds(levels: Levels) -> bool {
+    rules_at(levels).any { rule => rule.is_on() && rule.for_each is .Operand { .. } }
 }
 
 /// The rules at these levels.

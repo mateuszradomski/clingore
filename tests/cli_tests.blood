@@ -315,7 +315,7 @@ test "a program that cannot be judged says so and blames nobody" {
             ])?
             let outcome = run_captured(["lint", "--config-path", "/p/clok.json", "/p/a.lp"])?
             assert outcome.code == EXIT_OK
-            assert outcome.out.contains("Program 1 of /p/clok.json was not checked for undefined and unused predicates: ")
+            assert outcome.out.contains("Program 1 of /p/clok.json was not checked for what takes all of its files: ")
             assert outcome.out.contains("b.lp $reason.\n")
             assert outcome.out.ends_with("Checked 1 file: no problems.\n")
         }

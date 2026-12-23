@@ -88,7 +88,7 @@ pub fn only(chosen: [(str, Level)]) -> Levels {
 /// `source` as the only file of its program.
 priv fn program_findings_of(source: str) -> str {
     let program = Program.new()
-    program.add("f.lp", summarize(source))
+    program.add("f.lp", summarize(source, false))
     let output: str = ""
     for diagnostic in lint(source, only([("undefinedPredicate", .Error), ("unusedPredicate", .Warn)]), [program], [0]) {
         let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))
@@ -147,7 +147,7 @@ test "each predicate is reported once, at the first place that is not silenced" 
 test "the hint names the closest predicate that is defined" {
     let source = "p(1). p(1, 2, 3, 4). -p(1, 2, 3).\na :- p(1, 2, 3), q."
     let program = Program.new()
-    program.add("f.lp", summarize(source))
+    program.add("f.lp", summarize(source, false))
     let diagnostics = lint(source, Levels.default(), [program], [0])
     assert diagnostics.len() == 2
     assert (diagnostics[0].hint ?? "") == "`-p/3` is defined at f.lp:1:23."
@@ -157,11 +157,11 @@ test "the hint names the closest predicate that is defined" {
 test "the hint does not come from a program that is not checked" {
     let source = "a :- p."
     let unchecked = Program.new()
-    unchecked.add("f.lp", summarize(source))
-    unchecked.add("g.lp", summarize("p(1)."))
+    unchecked.add("f.lp", summarize(source, false))
+    unchecked.add("g.lp", summarize("p(1).", false))
     unchecked.obstacle = .Some("it is a test")
     let checked = Program.new()
-    checked.add("f.lp", summarize(source))
+    checked.add("f.lp", summarize(source, false))
     let diagnostics = lint(source, Levels.default(), [move unchecked, move checked], [0, 1])
     assert diagnostics.len() == 1
     assert (diagnostics[0].hint ?? "").contains("`#defined p/0.`")
@@ -170,10 +170,10 @@ test "the hint does not come from a program that is not checked" {
 test "a file in several programs: undefined in one is reported, unused has to hold in all" {
     let source = "a :- p. idle. #show a/0."
     let with_uses = Program.new()
-    with_uses.add("f.lp", summarize(source))
-    with_uses.add("g.lp", summarize("p. b :- idle. #show b/0."))
+    with_uses.add("f.lp", summarize(source, false))
+    with_uses.add("g.lp", summarize("p. b :- idle. #show b/0.", false))
     let without = Program.new()
-    without.add("f.lp", summarize(source))
+    without.add("f.lp", summarize(source, false))
     let programs: Vec<Program> = [move with_uses, move without]
     assert lint(source, Levels.default(), programs, [0]).len() == 0
     assert lint(source, Levels.default(), programs, [1]).len() == 2
@@ -280,7 +280,7 @@ test "a program knows every signature it was given, and where it came from first
             let column: u64 = if name.starts_with("-") { 2 } else { 1 }
             if !places.contains(text) { places.insert(text, "f$file.lp:$line:$column") }
         }
-        program.add("f$file.lp", summarize(source))
+        program.add("f$file.lp", summarize(source, false))
     }
     assert places.len() > 64
     for text in places.keys_view() {

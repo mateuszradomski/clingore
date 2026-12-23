@@ -1,0 +1,298 @@
+/// What a statement says about the value of each of its variables. Whatever is not understood counts as
+/// `Unclear`: it may rule out anything.
+namespace clok.lint
+
+@derive(Copy)
+pub enum Limit {
+    /// It is an argument of an atom that has to hold.
+    Argument { atom: Atom, position: u32 }
+    /// `X = 1` or `X < 5`, and `X + 1`, which has no value for anything else.
+    Number
+    /// `X = nil`.
+    Symbol(clok.syntax.Span)
+    /// `X != nil`.
+    NotSymbol(clok.syntax.Span)
+    /// `X < n`. Depends on whether the name is a `#const`.
+    Below(clok.syntax.Span)
+    /// `X > n`.
+    Above(clok.syntax.Span)
+    Unclear
+}
+
+/// Something that a variable has to be greater than.
+@derive(Copy)
+pub enum Rival {
+    Number
+    /// A name, which may be a `#const`.
+    Symbol(clok.syntax.Span)
+    /// The variable of this occurrence.
+    Variable(u32)
+}
+
+/// Longer atoms are data that no one compares with anything, and counting takes time.
+pub const TRACKED_ARITY_MAX: u32 = 64
+/// `1 < X < Y`. No one writes longer ones.
+priv const CHAIN_TERMS_MAX: u64 = 3
+
+/// Which literal each occurrence is in, and where the others of the same variable are.
+pub struct Uses {
+    /// For each occurrence, the literal of the body. `NONE` in a head.
+    priv literals: Vec<u32>
+    /// For each occurrence, the next one of the same variable, or `NONE`.
+    priv next: Vec<u32>
+    /// For each slot.
+    priv first: Vec<u32>
+}
+
+/// Inside the condition of a head, where it limits only a part of the statement.
+priv const IN_CONDITION: u32 = clok.syntax.NONE - 1
+
+pub fn Uses.new() -> Uses { Uses { literals: [], next: [], first: [] } }
+
+/// `variables` have to be resolved.
+pub fn Uses.read(mut u: Uses, tree: clok.syntax.Tree, variables: Variables) {
+    u.literals.clear()
+    u.next.clear()
+    u.first.clear()
+    for _ in 0..variables.occurrences.len() {
+        u.literals.push(clok.syntax.NONE)
+        u.next.push(clok.syntax.NONE)
+    }
+    for _ in 0..variables.slots.len() { u.first.push(clok.syntax.NONE) }
+    // What is in a body comes after the conditions inside of it, and so has the last word.
+    for index in 0..tree.nodes.len() {
+        let node = tree.nodes[index]
+        if node.parent == clok.syntax.NONE { continue }
+        let is_in_body = tree.node(node.parent).kind is .Body
+        if !is_in_body && !(node.kind is .Condition) { continue }
+        let mark = if is_in_body { index.to_u32() } else { IN_CONDITION }
+        for at in variables.first_at(node.token_start)..variables.first_at(node.token_end) { u.literals[at] = mark }
+    }
+    let index = variables.occurrences.len()
+    while index > 0 {
+        index -= 1
+        let slot = variables.occurrences[index].slot
+        if slot == clok.syntax.NONE { continue }
+        u.next[index] = u.first[slot.to_u64()]
+        u.first[slot.to_u64()] = index.to_u32()
+    }
+}
+
+pub fn Uses.first_of(u: Uses, slot: u32) -> u32 { u.first[slot.to_u64()] }
+
+pub fn Uses.next_of(u: Uses, occurrence: u32) -> u32 { u.next[occurrence.to_u64()] }
+
+pub fn Uses.is_in_body(u: Uses, occurrence: u32) -> bool {
+    let literal = u.literals[occurrence.to_u64()]
+    literal != clok.syntax.NONE && literal != IN_CONDITION
+}
+
+/// What the statement says about the variable, apart from what `judged` is asked about: that this occurrence
+/// is greater than something. Its other side still counts, as in `1 < X < 5`. With `is_calculated` it is
+/// about a calculation, and others do not count either: they fail for the same reason.
+pub fn Uses.limits_of(
+    u: Uses, tree: clok.syntax.Tree, variables: Variables, slot: u32, judged: u32, is_calculated: bool,
+    mut limits: Vec<Limit>,
+) {
+    let index = u.first_of(slot)
+    while index != clok.syntax.NONE {
+        let occurrence = variables.occurrences[index.to_u64()]
+        let is_skipped = is_calculated && occurrence.wrapping.is_operand
+        if !is_skipped { u.add_limits(tree, variables, index, index == judged, mut limits) }
+        index = u.next_of(index)
+    }
+}
+
+priv fn Uses.add_limits(
+    u: Uses, tree: clok.syntax.Tree, variables: Variables, index: u32, is_judged: bool, mut limits: Vec<Limit>,
+) {
+    let occurrence = variables.occurrences[index.to_u64()]
+    let at = u.literals[index.to_u64()]
+    if at == clok.syntax.NONE {
+        if occurrence.wrapping.is_operand && occurrence.scope == SCOPE_STATEMENT { limits.push(.Number) }
+        return
+    }
+    if at == IN_CONDITION || occurrence.scope != SCOPE_STATEMENT {
+        limits.push(.Unclear)
+        return
+    }
+    let literal = tree.node(at)
+    let node = tree.node(occurrence.node)
+    match literal.kind {
+        .PredicateLiteral => {
+            let is_negated = negations_of(tree, literal) > 0
+            if is_negated {
+                limits.push(.Unclear)
+            } else if occurrence.wrapping.is_operand {
+                limits.push(.Number)
+            } else {
+                limits.push(argument_limit(tree, node))
+            }
+        }
+        .ComparisonLiteral => {
+            if node.parent == at {
+                add_comparison_limits(tree, literal, node, is_judged, mut limits)
+            } else {
+                limits.push(if occurrence.wrapping.is_operand { .Number } else { .Unclear })
+            }
+        }
+        _ => limits.push(.Unclear)
+    }
+}
+
+/// `term` is in an atom of the body that is not negated.
+priv fn argument_limit(tree: clok.syntax.Tree, term: clok.syntax.Node) -> Limit {
+    let list = tree.node(term.parent)
+    if !(list.kind is .TermList) { return .Unclear }
+    let brackets = tree.node(list.parent)
+    // With `;` there are other atoms to choose from.
+    let is_only = list.token_end - list.token_start + 2 == brackets.token_end - brackets.token_start
+    if !(brackets.kind is .ArgumentList) || !is_only { return .Unclear }
+    let function = tree.node(brackets.parent)
+    let outer = tree.node(function.parent)
+    let is_negative = outer.kind is .UnaryTerm
+    if is_negative { outer = tree.node(outer.parent) }
+    if !(outer.kind is .PredicateLiteral) { return .Unclear }
+
+    let arity: u32 = 0
+    let position: u32 = 0
+    let child = list.first_child
+    while child != clok.syntax.NONE {
+        let node = tree.node(child)
+        if node.token_start == term.token_start { position = arity }
+        arity += 1
+        if arity > TRACKED_ARITY_MAX { return .Unclear }
+        child = node.next_sibling
+    }
+    let name = tree.token(function.token_start).span
+    .Argument { atom: Atom { role: .Used, name, arity, is_negative }, position }
+}
+
+/// `left relation right`, seen from `side`: it is always on the left.
+@derive(Copy)
+priv struct Pair {
+    relation: clok.syntax.TokenKind
+    other: clok.syntax.Node
+}
+
+/// The pairs of a comparison that `side` is in. `None` when it is not clear which of them has to hold.
+priv fn pairs_of(tree: clok.syntax.Tree, comparison: clok.syntax.Node, side: clok.syntax.Node) -> Option<[Option<Pair>; 2]> {
+    let is_negated = negations_of(tree, comparison) == 1
+    let pairs: [Option<Pair>; 2] = [.None, .None]
+    let left = tree.node(comparison.first_child)
+    let term_count: u64 = 1
+    while left.next_sibling != clok.syntax.NONE {
+        term_count += 1
+        if term_count > CHAIN_TERMS_MAX || (is_negated && term_count > 2) { return .None }
+        let right = tree.node(left.next_sibling)
+        let relation = tree.token(left.token_end).kind
+        if is_negated { relation = opposite_of(relation) }
+        if left.token_start == side.token_start { pairs[1] = .Some(Pair { relation, other: right }) }
+        if right.token_start == side.token_start { pairs[0] = .Some(Pair { relation: mirrored(relation), other: left }) }
+        left = right
+    }
+    .Some(pairs)
+}
+
+priv fn opposite_of(relation: clok.syntax.TokenKind) -> clok.syntax.TokenKind {
+    match relation {
+        .Equal => .NotEqual
+        .NotEqual => .Equal
+        .Less => .GreaterEqual
+        .GreaterEqual => .Less
+        .Greater => .LessEqual
+        .LessEqual => .Greater
+        _ => relation
+    }
+}
+
+priv fn mirrored(relation: clok.syntax.TokenKind) -> clok.syntax.TokenKind {
+    match relation {
+        .Less => .Greater
+        .Greater => .Less
+        .LessEqual => .GreaterEqual
+        .GreaterEqual => .LessEqual
+        _ => relation
+    }
+}
+
+priv fn add_comparison_limits(
+    tree: clok.syntax.Tree, comparison: clok.syntax.Node, side: clok.syntax.Node, is_judged: bool,
+    mut limits: Vec<Limit>,
+) {
+    let .Some(pairs) = pairs_of(tree, comparison, side) else {
+        limits.push(.Unclear)
+        return
+    }
+    for entry in pairs {
+        let .Some(pair) = entry else { continue }
+        let is_number = is_always_number(tree, pair.other)
+        let symbol = symbol_in(tree, pair.other)
+        match pair.relation {
+            .Equal => {
+                if is_number {
+                    limits.push(.Number)
+                } else {
+                    limits.push(if symbol is .Some(span) { .Symbol(span) } else { .Unclear })
+                }
+            }
+            .NotEqual => {
+                if !is_number { limits.push(if symbol is .Some(span) { .NotSymbol(span) } else { .Unclear }) }
+            }
+            // Numbers come before everything else, so what is less than one is a number itself.
+            .Less | .LessEqual => {
+                if is_number {
+                    limits.push(.Number)
+                } else {
+                    limits.push(if symbol is .Some(span) { .Below(span) } else { .Unclear })
+                }
+            }
+            _ => {
+                if !is_number && !is_judged { limits.push(if symbol is .Some(span) { .Above(span) } else { .Unclear }) }
+            }
+        }
+    }
+}
+
+/// What the variable at `occurrence` has to be greater than, when it is one side of a comparison in the body.
+pub fn Uses.rivals_of(u: Uses, tree: clok.syntax.Tree, variables: Variables, occurrence: u32) -> [Option<Rival>; 2] {
+    let rivals: [Option<Rival>; 2] = [.None, .None]
+    if !u.is_in_body(occurrence) || variables.occurrences[occurrence.to_u64()].scope != SCOPE_STATEMENT { return rivals }
+    let node = tree.node(variables.occurrences[occurrence.to_u64()].node)
+    let comparison = tree.node(node.parent)
+    if !(comparison.kind is .ComparisonLiteral) { return rivals }
+    let .Some(pairs) = pairs_of(tree, comparison, node) else { return rivals }
+    for index in 0..pairs.len() {
+        let .Some(pair) = pairs[index] else { continue }
+        if !(pair.relation is .Greater | .GreaterEqual) { continue }
+        if is_always_number(tree, pair.other) {
+            rivals[index] = .Some(.Number)
+        } else if pair.other.kind is .VariableTerm {
+            rivals[index] = .Some(.Variable(variables.first_at(pair.other.token_start).to_u32()))
+        } else if symbol_in(tree, pair.other) is .Some(span) {
+            rivals[index] = .Some(.Symbol(span))
+        }
+    }
+    rivals
+}
+
+/// `-5`, `X + 1`, `1..9`: a number, or nothing at all.
+pub fn is_always_number(tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
+    match term.kind {
+        .BinaryTerm | .IntervalTerm | .AbsoluteTerm => true
+        .ConstantTerm => tree.token(term.token_start).kind is .Number
+        .UnaryTerm => {
+            if !(tree.token(term.token_start).kind is .Minus) { return true }
+            let inner = tree.token(term.token_start + 1).kind
+            inner is .Number && term.token_end - term.token_start == 2
+        }
+        _ => false
+    }
+}
+
+/// A term that is only a name or a string.
+priv fn symbol_in(tree: clok.syntax.Tree, term: clok.syntax.Node) -> Option<clok.syntax.Span> {
+    let token = tree.token(term.token_start)
+    if term.token_end - term.token_start != 1 || !(token.kind is .Identifier | .String) { return .None }
+    .Some(token.span)
+}

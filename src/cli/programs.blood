@@ -58,7 +58,8 @@ pub fn load_programs(
 
     // Pass 2: read every file that matters once, then put the programs together.
     let stdin_path = if stdin is .Some(_) { resolved[0].clone() } else { "" }
-    let summaries = std.tasks.par_map_dynamic(members.view_of(), 1, |member| summarize_member(member, stdin_path, stdin))
+    let needs_kinds = levels.need_kinds()
+    let summaries = std.tasks.par_map_dynamic(members.view_of(), 1, |member| summarize_member(member, stdin_path, stdin, needs_kinds))
     loaded.programs = std.tasks.par_map_dynamic(members_of.view_of(), 1, |indices| assemble(indices, members, summaries, directory))
     loaded
 }
@@ -73,6 +74,7 @@ priv fn assemble(
         program.add(members[at].shown, summaries[at])
         check_includes(mut program, members[at], summaries[at], indices, members, directory)
     }
+    program.finish()
     program
 }
 
@@ -139,17 +141,19 @@ priv fn expand_entry(entry: str, base: str, config_path: str) -> Vec<str>
     paths
 }
 
-priv fn summarize_member(member: Member, stdin_path: str, stdin: Option<[u8]>) -> clok.lint.Summary needs { std.sys.Fs } {
-    if member.path == stdin_path && stdin is .Some(source) { return clok.lint.summarize(source) }
+priv fn summarize_member(member: Member, stdin_path: str, stdin: Option<[u8]>, needs_kinds: bool) -> clok.lint.Summary needs { std.sys.Fs } {
+    if member.path == stdin_path && stdin is .Some(source) { return clok.lint.summarize(source, needs_kinds) }
     let input = std.sys.Fs.read(member.path) catch {
         std.sys.IoError { .. } => {
-            return clok.lint.Summary { signatures: [], includes: [], obstacle: .Some("cannot be read") }
+            let summary = clok.lint.Summary.new()
+            summary.obstacle = .Some("cannot be read")
+            return summary
         }
     }
-    if clok.format.is_normal(input) { return clok.lint.summarize(input) }
+    if clok.format.is_normal(input) { return clok.lint.summarize(input, needs_kinds) }
     let normalized = clok.format.copy_of(input)
     clok.format.normalize(mut normalized)
-    clok.lint.summarize(normalized.view_of())
+    clok.lint.summarize(normalized.view_of(), needs_kinds)
 }
 
 /// What a file includes has to be part of the program, or something may be missing. clingo looks in

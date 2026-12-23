@@ -170,7 +170,7 @@ test "a declaration that nothing needs" {
     let cases: Vec<(str, u64)> = [("#defined p/1.", 1), ("#defined p/1. a :- p(X, Y).", 1), ("#defined p/1. a :- p(X).", 0), ("#defined p/1. #show p/1.", 0)]
     for (source, expected) in cases {
         let program = Program.new()
-        program.add("f.lp", summarize(source))
+        program.add("f.lp", summarize(source, false))
         assert lint(source, only([("unusedDeclaration", .Warn)]), [program], [0]).len() == expected
     }
 }

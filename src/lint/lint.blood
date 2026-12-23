@@ -28,6 +28,7 @@ pub struct Linter {
     priv findings: Vec<u64>
     priv predicates: Predicates
     priv structure: Structure
+    priv operands: Operands
 }
 
 /// What the rules that are on look at. Nothing else is worked out.
@@ -36,6 +37,8 @@ priv struct Needs {
     names: bool = false
     values: bool = false
     predicates: bool = false
+    numbers: bool = false
+    operands: bool = false
 }
 
 /// Releasing tokens takes time, so it waits until there are this many.
@@ -98,6 +101,11 @@ priv fn Linter.new(rules: [Rule]) -> Linter {
                 variable_rules.push(index.to_u32())
             }
             .UsedPredicate { .. } | .DerivedPredicate { .. } | .DeclaredPredicate { .. } => needs.predicates = true
+            .LongNumber { .. } => needs.numbers = true
+            .Operand { .. } => {
+                needs.operands = true
+                needs.values = true
+            }
             _ => {
                 structure.needs.add(rules[index].for_each)
                 structure_rules.push(index.to_u32())
@@ -110,7 +118,7 @@ priv fn Linter.new(rules: [Rule]) -> Linter {
         suppressions: Suppressions.new(rules.len()), diagnostics: [], needs
         variable_rules: move variable_rules, structure_rules: move structure_rules, gives_way_to: move gives_way_to
         values: Values.new(), findings: [], predicates: Predicates.new()
-        structure: move structure
+        structure: move structure, operands: Operands.new()
     }
 }
 
@@ -140,11 +148,12 @@ priv fn Linter.statement(
     if l.needs.names || l.needs.values {
         let has_any = l.values.variables.read(job.source, tree, start, end, l.needs.values)
         if has_any { l.judge_variables(job, mut tree) }
+        if has_any && l.needs.operands && job.own.len() > 0 { l.judge_operands(job, tree) }
     }
     if l.needs.predicates && job.own.len() > 0 { l.judge_predicates(job, mut tree) }
-    if l.structure_rules.len() > 0 {
-        l.judge_structure(job, mut tree, TokenRange { start: start.to_u32(), end: end.to_u32() })
-    }
+    let range = TokenRange { start: start.to_u32(), end: end.to_u32() }
+    if l.needs.numbers { l.judge_numbers(job, tree, range) }
+    if l.structure_rules.len() > 0 { l.judge_structure(job, mut tree, range) }
     l.findings.clear()
 }
 

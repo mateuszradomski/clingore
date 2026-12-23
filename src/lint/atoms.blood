@@ -22,6 +22,8 @@ pub struct Atom {
     pub arity: u32
     /// `-p` is a predicate of its own.
     pub is_negative: bool
+    /// The node with its arguments. `NONE` when it has none.
+    pub terms: u32 = clok.syntax.NONE
 }
 
 /// What a statement means for the whole program.
@@ -132,7 +134,7 @@ priv fn Mentions.add_alternatives(mut m: Mentions, tree: clok.syntax.Tree, argum
         let terms = tree.extents[child.to_u64()]
         separator_count -= terms.token_end - terms.token_start
         alternative_count += 1
-        m.atoms.push(Atom { arity: tree.child_count(child).to_u32(), ..atom })
+        m.atoms.push(Atom { arity: tree.child_count(child).to_u32(), terms: child, ..atom })
     }
     assert separator_count + 1 >= alternative_count
     if separator_count + 1 > alternative_count { m.atoms.push(atom) }
@@ -153,23 +155,8 @@ priv fn Mentions.add_signature(
     m.atoms.push(Atom { role, name, arity: arity_of(number), is_negative })
 }
 
-/// clingo also takes `0x1f`, `0o17` and `0b11`. No predicate has more arguments than fit.
+/// No predicate has more arguments than fit.
 priv fn arity_of(number: [u8]) -> u32 {
-    let base: u64 = 10
-    let digits = number
-    if number.len() > 2 && number[0] == '0' {
-        base = match number[1] {
-            'x' => 16
-            'o' => 8
-            _ => 2
-        }
-        digits = number[2..]
-    }
-    let value: u64 = 0
-    for digit in digits {
-        let is_letter = digit > '9'
-        let digit_value = if is_letter { (digit | 0x20) - 'a' + 10 } else { digit - '0' }
-        value = std.num.min(value * base + digit_value.to_u64(), 0xFFFF_FFFF)
-    }
-    value.to_u32()
+    let value = value_of(number)
+    if value.has_more_bits { std.u32.MAX } else { value.low.to_u32() }
 }

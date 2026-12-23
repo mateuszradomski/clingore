@@ -24,13 +24,14 @@ pub struct Program {
     priv by_name: HashTable
     /// For each name its latest signature.
     priv latest: Vec<u32>
+    pub kinds: KindTable
     pub has_output_filter: bool = false
     /// Why this program cannot be judged.
     pub obstacle: Option<str> = .None
 }
 
 pub fn Program.new() -> Program {
-    Program { files: [], signatures: [], by_text: HashTable.new(), by_name: HashTable.new(), latest: [] }
+    Program { files: [], signatures: [], by_text: HashTable.new(), by_name: HashTable.new(), latest: [], kinds: KindTable.new() }
 }
 
 /// `path` is only for messages. Files are to be added in a fixed order: the first place counts.
@@ -39,10 +40,25 @@ pub fn Program.add(mut p: Program, path: str, summary: Summary) {
     p.has_output_filter = p.has_output_filter || summary.has_output_filter
     let file = p.files.len().to_u32()
     p.files.push(path.clone())
-    for signature in summary.signatures { p.add_signature(signature, file) }
+    let indices: Vec<u32> = Vec.with_capacity(summary.signatures.len())
+    for signature in summary.signatures { indices.push(p.add_signature(signature, file)) }
+    let arities = summary.signatures.map { signature => signature.arity }
+    p.kinds.add_file(summary.kinds, indices, arities, file)
 }
 
-priv fn Program.add_signature(mut p: Program, signature: SummarySignature, file: u32) {
+/// Works out what no file can tell on its own. To be called once, when all of them are there.
+pub fn Program.finish(mut p: Program) { p.kinds.settle(p.signatures.view_of()) }
+
+pub fn Program.kinds_within(p: Program, limits: [KindLimit]) -> Kinds { p.kinds.kinds_within(limits, p.signatures.view_of()) }
+
+/// As `path:line:column`.
+pub fn Program.symbol_place(p: Program, symbol: SymbolUse) -> str {
+    let place = p.kinds.places[symbol.place.to_u64()]
+    "${p.files[place.file.to_u64()]}:${place.line}:${place.column}"
+}
+
+/// Its index in the program.
+priv fn Program.add_signature(mut p: Program, signature: SummarySignature, file: u32) -> u32 {
     let place = if signature.roles.has_source() { file } else { clok.syntax.NONE }
     let known = p.index_of(signature.text, signature.text_hash)
     if known != clok.syntax.NONE {
@@ -53,7 +69,7 @@ priv fn Program.add_signature(mut p: Program, signature: SummarySignature, file:
             p.signatures[index].column = signature.column
         }
         p.signatures[index].roles.merge(signature.roles)
-        return
+        return known
     }
     let signatures = p.signatures.view_of()
     let latest = p.latest.view_of()
@@ -70,9 +86,10 @@ priv fn Program.add_signature(mut p: Program, signature: SummarySignature, file:
         column: signature.column, next: p.latest[name]
     })
     p.latest[name] = index
+    index
 }
 
-priv fn Program.index_of(p: Program, text: str, hash: u32) -> u32 {
+pub fn Program.index_of(p: Program, text: str, hash: u32) -> u32 {
     p.by_text.find(hash, { known => std.bytes.eq(p.signatures[known.to_u64()].text, text) })
 }
 

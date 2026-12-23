@@ -1,0 +1,159 @@
+/// Asks rules about variables that are used as numbers: calculated with, or found to be greater than one.
+namespace clok.lint
+
+/// What it takes to judge a statement, kept for its memory.
+pub struct Operands {
+    priv uses: Uses
+    priv found: Vec<Limit>
+    priv limits: Vec<KindLimit>
+    /// For each program of the file, whether each variable is a number. Many may be compared with the same one.
+    priv verdicts: Vec<Verdict>
+}
+
+@derive(Copy, Eq)
+priv enum Verdict { Unasked, Number, Other }
+
+pub fn Operands.new() -> Operands { Operands { uses: Uses.new(), found: [], limits: [], verdicts: [] } }
+
+@derive(Copy, Eq)
+priv enum Purpose { CalculatedInBody, Compared, CalculatedInHead }
+
+/// No one compares one variable with more than this, and each time takes a look at all of its uses.
+priv const COMPARISONS_MAX: u64 = 16
+
+/// The variables have to be resolved.
+pub fn Linter.judge_operands(mut l: Linter, job: Job, tree: clok.syntax.Tree) {
+    let is_asked = l.values.variables.occurrences.any { use_ => use_.wrapping.is_operand } || has_comparison(tree)
+    if !is_asked { return }
+    for rule in 0..job.rules.len() {
+        if !job.rules[rule].is_on() { continue }
+        let .Operand { when, say } = job.rules[rule].for_each else { continue }
+        if l.values.variables.is_void {
+            l.suppressions.leave_undecided(rule)
+            continue
+        }
+        l.operands.uses.read(tree, l.values.variables)
+        l.operands.verdicts.clear()
+        for slot in 0..l.values.variables.slots.len() {
+            let known = l.values.variables.slots[slot]
+            if known.scope != SCOPE_STATEMENT || known.is_anonymous { continue }
+            // Mending one use of a variable mends the others, so the first is enough.
+            let .Some(operand) = l.operands.problem_of(job, tree, l.values.variables, slot.to_u32(), when) else { continue }
+            if l.suppressions.silences(rule) { continue }
+            l.report(job.rules[rule], operand.span, say(operand))
+        }
+    }
+}
+
+priv fn has_comparison(tree: clok.syntax.Tree) -> bool { tree.extents.any { extent => extent.kind is .ComparisonLiteral } }
+
+priv fn Operands.problem_of(
+    mut o: Operands, job: Job, tree: clok.syntax.Tree, variables: Variables, slot: u32, when: fn(Operand) -> bool,
+) -> Option<Operand> from { job } {
+    for purpose in [Purpose.CalculatedInBody, Purpose.Compared, Purpose.CalculatedInHead] {
+        let index = o.uses.first_of(slot)
+        let left = if purpose is .Compared { COMPARISONS_MAX } else { 1 }
+        while index != clok.syntax.NONE && left > 0 {
+            if o.serves(tree, variables, index, purpose) {
+                left -= 1
+                for at in 0..job.own.len() {
+                    let program: view Program = job.programs[job.own[at].to_u64()]
+                    if program.obstacle is .Some(_) { continue }
+                    let symbol = o.symbol_in(job.source, tree, variables, program, at, index, purpose)
+                    let span = tree.token(variables.occurrences[index.to_u64()].token).span
+                    let operand = Operand { source: job.source, program, span, symbol, is_compared: purpose is .Compared }
+                    if when(operand) { return .Some(operand) }
+                }
+            }
+            index = o.uses.next_of(index)
+        }
+    }
+    .None
+}
+
+priv fn Operands.serves(o: Operands, tree: clok.syntax.Tree, variables: Variables, index: u32, purpose: Purpose) -> bool {
+    let occurrence = variables.occurrences[index.to_u64()]
+    if occurrence.scope != SCOPE_STATEMENT { return false }
+    match purpose {
+        .CalculatedInBody => occurrence.wrapping.is_operand && o.uses.is_in_body(index)
+        .CalculatedInHead => occurrence.wrapping.is_operand && !o.uses.is_in_body(index)
+        .Compared => tree.node(tree.node(occurrence.node).parent).kind is .ComparisonLiteral
+    }
+}
+
+/// A name or string that the variable can be there, and that is not meant to be: `None` for a comparison
+/// that has nothing to do with numbers.
+priv fn Operands.symbol_in(
+    mut o: Operands, source: [u8], tree: clok.syntax.Tree, variables: Variables, program: Program,
+    program_at: u64, index: u32, purpose: Purpose,
+) -> Option<SymbolUse> {
+    let is_compared = purpose is .Compared
+    let slot = variables.occurrences[index.to_u64()].slot
+    let kinds = o.kinds_of(source, tree, variables, program, slot, index, !is_compared)
+    let symbol = kinds.first_symbol()
+    if symbol is .None || !is_compared { return symbol }
+    for entry in o.uses.rivals_of(tree, variables, index) {
+        let .Some(rival) = entry else { continue }
+        let is_number = match rival {
+            .Number => true
+            .Symbol(span) => program.kinds.is_number_constant(program.kinds.find_symbol(clok.syntax.text_of(source, span)))
+            .Variable(other) => {
+                o.is_number(source, tree, variables, program, program_at, variables.occurrences[other.to_u64()].slot)
+            }
+        }
+        if is_number { return symbol }
+    }
+    .None
+}
+
+/// Whether the variable can be nothing else.
+priv fn Operands.is_number(
+    mut o: Operands, source: [u8], tree: clok.syntax.Tree, variables: Variables, program: Program, program_at: u64, slot: u32,
+) -> bool {
+    let index = program_at * variables.slots.len() + slot.to_u64()
+    for _ in o.verdicts.len()..index + 1 { o.verdicts.push(.Unasked) }
+    if o.verdicts[index] is .Unasked {
+        let kinds = o.kinds_of(source, tree, variables, program, slot, clok.syntax.NONE, false)
+        o.verdicts[index] = if kinds.is_number() { .Number } else { .Other }
+    }
+    o.verdicts[index] is .Number
+}
+
+/// What the variable can be, as far as the occurrence `judged` is not what decides it.
+priv fn Operands.kinds_of(
+    mut o: Operands, source: [u8], tree: clok.syntax.Tree, variables: Variables, program: Program, slot: u32, judged: u32,
+    is_calculated: bool,
+) -> Kinds {
+    o.found.clear()
+    o.uses.limits_of(tree, variables, slot, judged, is_calculated, mut o.found)
+    o.limits.clear()
+    for index in 0..o.found.len() {
+        if program.kind_limit_of(source, o.found[index]) is .Some(limit) { o.limits.push(limit) }
+    }
+    program.kinds_within(o.limits)
+}
+
+/// `None` when it rules out nothing. What the program does not know was written after it was read.
+priv fn Program.kind_limit_of(p: Program, source: [u8], limit: Limit) -> Option<KindLimit> {
+    match limit {
+        .Argument { atom, position } => {
+            let text = signature_text(std.text.from_utf8_lossy(clok.syntax.text_of(source, atom.name)), atom.arity, atom.is_negative)
+            let signature = p.index_of(text, hash_of(text))
+            .Some(if signature == clok.syntax.NONE { .Unclear } else { .Argument { signature, position } })
+        }
+        .Number => .Some(.Number)
+        .NotSymbol(span) => {
+            let symbol = p.kinds.find_symbol(clok.syntax.text_of(source, span))
+            if symbol == clok.syntax.NONE { .None } else { .Some(.NotSymbol(symbol)) }
+        }
+        .Below(span) => {
+            let symbol = p.kinds.find_symbol(clok.syntax.text_of(source, span))
+            .Some(if symbol == clok.syntax.NONE { .Unclear } else { .Below(symbol) })
+        }
+        .Above(span) => {
+            let symbol = p.kinds.find_symbol(clok.syntax.text_of(source, span))
+            .Some(if symbol == clok.syntax.NONE { .Unclear } else { .Above(symbol) })
+        }
+        .Symbol(_) | .Unclear => .Some(.Unclear)
+    }
+}

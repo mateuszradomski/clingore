@@ -1,0 +1,20 @@
+/// `T > 1` holds when T is `nil`, because clingo puts names after all numbers, and `T + 1` has no value then.
+namespace clok.lint
+
+pub fn symbol_as_number() -> Rule {
+    Rule {
+        name: "symbolAsNumber"
+        level: .Warn
+        for_each: .Operand {
+            when: { operand => operand.can_be_symbol() }
+            say: { operand => Problem {
+                message: if operand.is_compared() {
+                    "`${operand.name()}` can be `${operand.symbol()}`, which clingo puts after all numbers, so this holds."
+                } else {
+                    "`${operand.name()}` can be `${operand.symbol()}`, and clingo leaves out what it cannot calculate."
+                }
+                hint: "That comes from ${operand.symbol_place()}. Rule it out with `${operand.name()} != ${operand.symbol()}`, or give the name a value with `#const`."
+            } }
+        }
+    }
+}

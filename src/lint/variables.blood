@@ -38,6 +38,8 @@ pub struct Occurrence {
     pub joins_statement: bool = false
     /// `NONE` when it is ignored.
     pub slot: u32 = clok.syntax.NONE
+    /// Its term.
+    pub node: u32 = clok.syntax.NONE
     pub wrapping: Wrapping = Wrapping {}
 }
 
@@ -260,6 +262,7 @@ priv fn Variables.wrap(mut v: Variables, source: [u8], tree: clok.syntax.Tree) {
         next -= 1
         assert v.occurrences[next].token == node.token_start
         v.occurrences[next].wrapping = v.wrappings[index]
+        v.occurrences[next].node = index.to_u32()
     }
     assert next == 0
 }

@@ -1,0 +1,16 @@
+/// clingo keeps the last 32 bits of a number, so `4294967296` is 0. It does not mention that.
+namespace clok.lint
+
+pub fn overflowing_number() -> Rule {
+    Rule {
+        name: "overflowingNumber"
+        level: .Error
+        for_each: .LongNumber {
+            when: { number => number.overflows() }
+            say: { number => Problem {
+                message: "clingo reads this number as ${number.as_read()}."
+                hint: "The largest one it has is $NUMBER_MAX. Count in larger units, or write a string if it is only a name for something."
+            } }
+        }
+    }
+}

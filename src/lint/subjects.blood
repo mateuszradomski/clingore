@@ -112,6 +112,52 @@ pub fn Term.is_number_zero(t: Term) -> bool { is_zero(t.source, t.tree, t.node) 
 /// `5..1`.
 pub fn Term.is_empty_interval(t: Term) -> bool { is_backwards_interval(t.source, t.tree, t.node) }
 
+/// A number as it is written.
+@derive(Copy)
+pub struct LongNumber {
+    priv source: [u8]
+    priv tree: view clok.syntax.Tree
+    priv token: u32
+}
+
+/// It does not fit, so clingo makes another number of it.
+pub fn LongNumber.overflows(n: LongNumber) -> bool { is_overflowing(n.source, n.tree, n.token) }
+
+/// The number that clingo makes of it.
+pub fn LongNumber.as_read(n: LongNumber) -> i64 { number_as_read(clok.syntax.text_of(n.source, n.tree.token(n.token).span)) }
+
+/// A variable where only a number makes sense, although one program gives it a name or a string.
+@derive(Copy)
+pub struct Operand {
+    priv source: [u8]
+    priv program: view Program
+    priv span: clok.syntax.Span
+    priv symbol: Option<SymbolUse>
+    priv is_compared: bool
+}
+
+pub fn Operand.name(o: Operand) -> str { std.text.from_utf8_lossy(clok.syntax.text_of(o.source, o.span)) }
+
+/// Compared with a number that it is to be greater than. Otherwise it is calculated with.
+pub fn Operand.is_compared(o: Operand) -> bool { o.is_compared }
+
+/// Whether the program has a name or a string that can end up here.
+pub fn Operand.can_be_symbol(o: Operand) -> bool { o.symbol is .Some(_) }
+
+/// The first of those, such as `nil` or `"a"`. Only if it `can_be_symbol()`.
+pub fn Operand.symbol(o: Operand) -> str {
+    assert o.can_be_symbol()
+    let .Some(known) = o.symbol else { return "" }
+    o.program.kinds.symbols[known.symbol.to_u64()].text.clone()
+}
+
+/// Where that is given to a predicate, as `path:line:column`. Only if it `can_be_symbol()`.
+pub fn Operand.symbol_place(o: Operand) -> str {
+    assert o.can_be_symbol()
+    let .Some(known) = o.symbol else { return "" }
+    o.program.symbol_place(known)
+}
+
 /// `{ .. }` or `#sum { .. }` in a body.
 @derive(Copy)
 pub struct Aggregate {

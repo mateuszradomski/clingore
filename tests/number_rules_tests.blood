@@ -1,0 +1,226 @@
+/// Tests of the rules about numbers: those that do not fit, and names where one is expected. What they say about
+/// clingo was compared with clingo 5.8.3, on these examples and on random programs.
+namespace clok.lint
+
+/// What only this rule finds in a program of these files, as `file:line:text`. Files are counted from 1.
+priv fn found_in(rule: str, sources: Vec<str>) -> str {
+    let program = Program.new()
+    for index in 0..sources.len() { program.add("f${index + 1}.lp", summarize(sources[index], true)) }
+    program.finish()
+    let programs: Vec<Program> = [move program]
+    let output: str = ""
+    for index in 0..sources.len() {
+        let source: view str = sources[index]
+        for diagnostic in lint(source, only([(rule.clone(), .Warn)]), programs, [0]) {
+            assert diagnostic.category == "lint/$rule"
+            if output.len() > 0 { output.push(", ") }
+            let line = clok.syntax.line_number_of(source, diagnostic.span.start)
+            output.push("${index + 1}:$line:${std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))}")
+        }
+    }
+    output
+}
+
+priv fn assert_all(rule: str, expected: str, sources: Vec<str>) {
+    for source in sources { assert "$source -> ${found_in(rule, [source.clone()])}" == "$source -> $expected" }
+}
+
+priv fn only_problem_of(rule: str, source: str) -> clok.diagnostic.Diagnostic {
+    let program = Program.new()
+    program.add("f.lp", summarize(source, true))
+    program.finish()
+    let found = lint(source, only([(rule.clone(), .Warn)]), [program], [0])
+    assert found.len() == 1
+    found[0].clone()
+}
+
+test "a number that clingo has no room for" {
+    for number in ["2147483648", "4294967296", "99999999999999999999999999", "0x80000000", "0xFFFFFFFFF", "0o20000000000"] {
+        assert_all("overflowingNumber", "1:1:$number", ["p($number).", "a :- p(X), X > $number.", "#const n = $number.", "p(-1, $number)."])
+    }
+    assert_all("overflowingNumber", "1:1:2147483649", ["p(-2147483649)."])
+    assert_all("overflowingNumber", "1:1:0b10000000000000000000000000000000", ["p(0b10000000000000000000000000000000)."])
+    assert_all("overflowingNumber", "", [
+        "p(2147483647).", "p(-2147483648).", "p(0x7FFFFFFF).", "p(0o17777777777).", "p(0b1111111111111111111111111111111).", "p(\"4294967296\")."
+        "p(x4294967296).", "p(1). % 4294967296", "p(0x0000000000000001).",
+    ])
+}
+
+test "the message says what clingo makes of the number" {
+    for (number, read) in [("4294967296", "0"), ("2147483648", "-2147483648"), ("20000000000", "-1474836480"), ("0xFFFFFFFF", "-1"), ("4294967297", "1")] {
+        assert only_problem_of("overflowingNumber", "p($number).").message == "clingo reads this number as $read."
+    }
+}
+
+test "a name where the program expects a number" {
+    assert_all("symbolAsNumber", "1:1:X", [
+        "p(nil). a :- p(X), X > 1.", "p(nil). a :- p(X), X >= 1.", "p(nil). a :- p(X), 1 < X.", "p(1). p(nil). a :- p(X), X > 1.", "p(\"s\"). a :- p(X), X > 1."
+        "p(nil). a :- p(X), X + 1 < 3.", "p(nil). a(X + 1) :- p(X).", "p(nil). a(1..X) :- p(X).", "p(nil). p(2). q(1). a :- p(X), q(Y), X > Y."
+        "{ p(nil) }. a :- p(X), X > 1.", "p(2, nil). a :- p(_, X), X > 1.", "p(nil). q(X) :- p(X). a :- q(X), X > 1.", "#const n = 1. p(nil). a :- p(X), X > n."
+        "p(nil). p(none). a :- p(X), X > 1, X != nil.", "p(&key|orNil). a :- p(X), X > 1.",
+    ])
+}
+
+test "a name that cannot get there, or is meant to be there" {
+    assert_all("symbolAsNumber", "", [
+        "p(1). a :- p(X), X > 1.", "p(nil). a :- p(X), X > 1, X != nil.", "p(nil). a :- p(X), X != nil, X + 1 < 3.", "p(nil). a :- p(X), X > 1, X < 5."
+        "p(nil). a :- p(X), 0 < X < 5.", "p(nil). a :- p(X), X < 1.", "p(nil). a :- p(X), X != 1.", "p(nil). a :- p(X), p(Y), X > Y.", "p(nil). a :- p(X), X > other."
+        "p(nil). q(1). a :- p(X), q(X), X > 1.", "p(nil). q(X) :- p(X), X != nil. a :- q(X), X > 1.", "#const nil = 0. p(nil). a :- p(X), X > 1."
+        "#program base(nil). p(nil). a :- p(X), X > 1.", "p(limit). a :- p(X), X > 1, q(limit + 1).", "p(limit). b(1). c :- b(X), X < limit. a :- p(X), X > 1."
+        "a :- p(X), X > 1.", "-p(nil). p(1). a :- p(X), X > 1.", "p(nil, 1). a :- p(_, X), X > 1.", "p(&key). a :- p(X), X > 1."
+        "p(&key|orNil) :- &key|orNil != nil. a :- p(X), X > 1.", "p(f(1)). a :- p(X), X > 1.", "p(nil). a(-X) :- p(X).",
+    ])
+}
+
+test "names are followed from file to file, in any order of the rules" {
+    let sources: Vec<str> = ["a :- r(X), X > 1.", "r(X) :- q(X).\nq(X) :- p(X).", "p(1).\np(nil)."]
+    assert found_in("symbolAsNumber", sources) == "1:1:X"
+    // Within its own program `q` has only a number.
+    assert found_in("symbolAsNumber", ["a :- q(X), X > 1.", "q(1)."]) == ""
+    // `limit` gets its value in another file.
+    assert found_in("symbolAsNumber", ["a :- p(X), X > 1. p(limit).", "#const limit = 3."]) == ""
+}
+
+test "the message tells what happens, and the hint where the name comes from" {
+    let compared = only_problem_of("symbolAsNumber", "p(1).\n  p(nil).\na :- p(X), X > 1.")
+    assert compared.message == "`X` can be `nil`, which clingo puts after all numbers, so this holds."
+    assert (compared.hint ?? "") == "That comes from f.lp:2:5. Rule it out with `X != nil`, or give the name a value with `#const`."
+    let calculated = only_problem_of("symbolAsNumber", "p(\"s\"). a(X + 1) :- p(X).")
+    assert calculated.message == "`X` can be `\"s\"`, and clingo leaves out what it cannot calculate."
+}
+
+test "a variable is reported once for each statement, and can be silenced" {
+    assert found_in("symbolAsNumber", ["p(nil).\na(X + 1) :- p(X), X > 1, X > 2.\nb :- p(X), X > 1."]) == "1:2:X, 1:3:X"
+    assert found_in("symbolAsNumber", ["p(nil).\n% clok-ignore lint/symbolAsNumber: why\na :- p(X), X > 1.\nb :- p(X), X > 1."]) == "1:4:X"
+}
+
+test "nothing is said about a program that cannot be judged, or without one" {
+    let source = "p(nil). a :- p(X), X > 1."
+    let program = Program.new()
+    program.add("f.lp", summarize(source, true))
+    program.obstacle = .Some("it is a test")
+    program.finish()
+    let levels = only([("symbolAsNumber", .Warn)])
+    assert lint(source, levels, [program], [0]).len() == 0
+    assert lint(source, levels, [], []).len() == 0
+}
+
+test "a long chain of rules is followed to its end, whatever their order" (seed: u64) {
+    // Looking at every rule again for each step would take minutes.
+    let random = std.rand.seeded(seed)
+    let count: u64 = 20_000
+    let order: Vec<u64> = []
+    for index in 0..count { order.push(index) }
+    for index in 0..count {
+        let other = random.below(count)
+        let kept = order[index]
+        order[index] = order[other]
+        order[other] = kept
+    }
+    let source: str = "a :- p$count(X), X > 1. p0(nil).\n"
+    for index in order { source.push("p${index + 1}(X) :- p$index(X).\n") }
+    assert found_in("symbolAsNumber", [source]) == "1:1:X"
+}
+
+test "many variables compared with the same one do not look at it again each time" {
+    let source: str = "p(1). q(1). a :- q(Y)"
+    for index in 0..20_000 { source.push(", p(X$index), X$index > Y") }
+    source.push(".")
+    assert found_in("symbolAsNumber", [source]) == ""
+}
+
+/// Every number is the same here, because rules only differ in whether they let names through.
+priv const VALUES: [str; 4] = ["1", "nil", "none", "\"s\""]
+priv const FILTERS: [str; 5] = ["", ", X != nil", ", none != X", ", X > 1", ", X < 2"]
+priv const PREDICATES: u64 = 5
+
+/// `p<head>(X) :- p<bodies>(X), ..`, or a fact when it has no body.
+priv struct Clause {
+    file: u64
+    line: u64
+    head: u64
+    value: u64
+    is_calculated: bool
+    bodies: Vec<u64>
+    filters: Vec<u64>
+}
+
+priv fn clause(mut t: std.Tape) -> Clause {
+    let made = Clause {
+        file: t.pick(2), line: 0, head: t.pick(PREDICATES), value: t.pick(VALUES.len()), is_calculated: false, bodies: [], filters: []
+    }
+    for _ in 0..t.pick(3) { made.bodies.push(t.pick(PREDICATES)) }
+    if made.bodies.len() == 0 { return made }
+    for _ in 0..t.pick(3) { made.filters.push(t.pick(FILTERS.len())) }
+    made.is_calculated = t.pick(4) == 3
+    made
+}
+
+priv fn Clause.text(clause: Clause) -> str {
+    if clause.bodies.len() == 0 { return "p${clause.head}(${VALUES[clause.value]}).\n" }
+    let atoms = clause.bodies.map { body => "p$body(X)" }
+    let text = "p${clause.head}(X${if clause.is_calculated { " + 1" } else { "" }}) :- ${std.text.join(atoms, ", ")}"
+    for filter in clause.filters { text.push(FILTERS[filter]) }
+    text.push(".\n")
+    text
+}
+
+/// Whether X can have this value in the rule.
+priv fn Clause.lets_through(clause: Clause, value: u64, derived: Vec<bool>) -> bool {
+    for body in clause.bodies {
+        if !derived[body * VALUES.len() + value] { return false }
+    }
+    for filter in clause.filters {
+        if filter == 1 && value == 1 { return false }
+        if filter == 2 && value == 2 { return false }
+        if filter == 4 && value != 0 { return false }
+    }
+    true
+}
+
+/// Which predicate has which value, by applying all rules again and again.
+priv fn derived_by(clauses: Vec<Clause>) -> Vec<bool> {
+    let derived = Vec.filled(PREDICATES * VALUES.len(), false)
+    for _ in 0..PREDICATES * VALUES.len() {
+        for clause in clauses {
+            if clause.bodies.len() == 0 { derived[clause.head * VALUES.len() + clause.value] = true }
+            if clause.bodies.len() == 0 { continue }
+            for value in 0..VALUES.len() {
+                if clause.is_calculated && value > 0 { continue }
+                if clause.lets_through(value, derived) { derived[clause.head * VALUES.len() + value] = true }
+            }
+        }
+    }
+    derived
+}
+
+priv fn misjudges_names(mut t: std.Tape) -> str {
+    let sources: Vec<str> = ["", ""]
+    let lines: Vec<u64> = [1, 1]
+    let clauses: Vec<Clause> = []
+    for _ in 0..=t.pick(9) {
+        let made = clause(mut t)
+        made.line = lines[made.file]
+        lines[made.file] += 1
+        sources[made.file].push(made.text())
+        clauses.push(move made)
+    }
+    let derived = derived_by(clauses)
+    let expected: Vec<str> = []
+    for file in 0..2 {
+        for clause in clauses {
+            if clause.file != file || clause.bodies.len() == 0 { continue }
+            if !clause.is_calculated && !clause.filters.contains(3) { continue }
+            let lets_name_through = false
+            for value in 1..VALUES.len() { lets_name_through = lets_name_through || clause.lets_through(value, derived) }
+            if lets_name_through { expected.push("${file + 1}:${clause.line}:X") }
+        }
+    }
+    let found = found_in("symbolAsNumber", sources)
+    let wanted = std.text.join(expected, ", ")
+    if found == wanted { "" } else { "--- f1.lp\n${sources[0]}--- f2.lp\n${sources[1]}--- found $found\n--- expected $wanted" }
+}
+
+test "a name is reported exactly where clingo's rules let one through" (seed: u64) {
+    clok.testing.assert_holds("misjudges names", seed, 1_000, misjudges_names)
+}

@@ -2,10 +2,24 @@
 /// compare with.
 namespace clok.lint
 
+/// `source` is all there is of it.
+priv fn program_of(source: str) -> Program {
+    let program = Program.new()
+    program.add("f.lp", summarize(source, true))
+    program.finish()
+    program
+}
+
 /// Findings as `category text`, without the blanks that formatting may change.
-priv fn findings_without_places(source: str) -> Vec<str> {
+priv fn findings_without_places(source: str) -> Vec<str> { texts_of(source, lint(source, Levels.default(), [], [])) }
+
+priv fn findings_in_program(source: str) -> Vec<str> {
+    texts_of(source, lint(source, Levels.default(), [program_of(source)], [0]))
+}
+
+priv fn texts_of(source: str, diagnostics: Vec<clok.diagnostic.Diagnostic>) -> Vec<str> {
     let findings: Vec<str> = []
-    for diagnostic in lint(source, Levels.default(), [], []) {
+    for diagnostic in diagnostics {
         let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))
         findings.push("${diagnostic.category} ${text.replace(" ", "").replace("\n", "").replace("\t", "")}")
     }
@@ -24,8 +38,8 @@ priv fn depends_on_layout(mut t: std.Tape) -> str {
         clok.format.FormatError.Syntax(_) | clok.format.FormatError.Unfaithful(_) => return "not formatted: $source"
     }
     let formatted = std.text.from_utf8_lossy(output.view_of())
-    let before = std.text.join(findings_without_places(source), "\n")
-    let after = std.text.join(findings_without_places(formatted), "\n")
+    let before = std.text.join(findings_in_program(source), "\n")
+    let after = std.text.join(findings_in_program(formatted), "\n")
     if before == after { "" } else { "--- source\n$source\n$before\n--- formatted\n$formatted\n$after" }
 }
 
@@ -71,10 +85,10 @@ test "the atom around a token is the one that spans it" (seed: u64) {
 }
 
 /// Pieces that mean something to the tokenizer, put together without any grammar.
-priv const PIECES: [str; 47] = [
+priv const PIECES: [str; 48] = [
     "a", " ", ".", "(", ")", "{", "}", "[", "]", ",", ";", ":", ":-", ":~", "X", "_", "'", "\"", "\\", "\n", "%", "%*", "*%", "#", "#show ", "#!",
     "#sum", "#theory ", "#script(lua)", "#end", "&", "&$$k|raw", "not ", "1", "0x", "|", "..", "**", "@", "=", "-", "é", "\r", "/", "#const ",
-    "% clok-ignore-start lint/unusedVariable\n", "% clok-ignore-end format\n",
+    "4294967296", "% clok-ignore-start lint/unusedVariable\n", "% clok-ignore-end format\n",
 ]
 
 /// A crash fails the test by itself, though without a smallest example.
@@ -84,7 +98,13 @@ priv fn mishandles_garbage(mut t: std.Tape) -> str {
     let is_parsed = true
     let locator = clok.diagnostic.Locator.new(source)
     let out = std.bytes.Bytes.new()
-    for diagnostic in lint(source, Levels.default(), [], []) {
+    // Programs are read after line ends are made normal.
+    let diagnostics = if clok.format.is_normal(source) {
+        lint(source, Levels.default(), [program_of(source)], [0])
+    } else {
+        lint(source, Levels.default(), [], [])
+    }
+    for diagnostic in diagnostics {
         let span = diagnostic.span
         if span.start > span.end || span.end.to_u64() > source.len() { return "outside: ${diagnostic.message}\n$source" }
         if diagnostic.category == "parse" { is_parsed = false }

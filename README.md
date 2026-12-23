@@ -76,7 +76,9 @@ The nearest `clok.json`, from the working directory upwards. Flags win over it. 
       "globalTuple": "warn",
       "mergedWeight": "warn",
       "impossibleCalculation": "error",
-      "emptyInterval": "warn"
+      "emptyInterval": "warn",
+      "overflowingNumber": "error",
+      "symbolAsNumber": "warn"
     },
     "programs": []
   }
@@ -122,6 +124,8 @@ includes a file that is not listed. The output says so.
 | [`mergedWeight`](#lintmergedweight) | `#minimize { W : cost(T, W) }.` |
 | [`impossibleCalculation`](#lintimpossiblecalculation) | `"a" + 1`, `X / 0` |
 | [`emptyInterval`](#lintemptyinterval) | `5..1` |
+| [`overflowingNumber`](#lintoverflowingnumber) | `4294967296`, which clingo reads as 0 |
+| [`symbolAsNumber`](#lintsymbolasnumber) | `X > 1` where X can be `nil` |
 
 ### `lint/unsafeVariable`
 
@@ -243,6 +247,38 @@ in a note. Names are not reported, since `n + 1` may be about a `#const`.
 
 `5..1` has no numbers in it. Only for plain numbers.
 
+### `lint/overflowingNumber`
+
+```prolog
+balance(vault, 20000000000).
+```
+
+clingo has 32 bits for a number and drops the rest without a word: this one is read as -1474836480. The largest is
+2147483647, also when it is written with `0x`, `0o` or `0b`. `-2147483648` still comes out right. Results of calculations
+are not looked at.
+
+### `lint/symbolAsNumber`
+
+```prolog
+threshold(safe, 3).
+threshold(vault, nil).
+shared(A) :- threshold(A, T), T > 1.
+```
+
+clingo puts names and strings after all numbers, so `nil > 1` holds and `vault` is shared. `T + 1` has no value for `nil`,
+and clingo leaves the rule out with no more than a note. The rule only works for [programs](#programs), because the `nil`
+is often in another file. The hint names its place.
+
+clok follows facts through rules, and reports only a name that it has seen on its way to the variable. It says nothing when
+
+- the rule excludes it: `T != nil`, `T < 9`, or `T` is also in a predicate that has only numbers;
+- the name has a value, from `#const`, or is itself used as a number somewhere, as in `limit + 1`. A name that only `clingo -c`
+  gives a value needs a `#const` with a default;
+- both sides of a comparison can be names, since that may be about their order;
+- a negated atom or something clok does not follow, such as `@f(X)`, may rule it out.
+
+The placeholder `&key|orNil` counts as `nil`, unless the same rule mentions it again.
+
 ## Leave code alone
 
 ```prolog
@@ -283,7 +319,7 @@ the source included:
 | The same, already formatted | 116 MB/s |
 | Only rule-heavy encodings | 65 MB/s |
 
-`clok lint` does 95 MB/s on the first input and 25 MB/s on the last with all rules on, except those that need `programs`.
+`clok lint` does 86 MB/s on the first input and 20 MB/s on the last with all rules on, except those that need `programs`.
 With only `unsafeVariable` and `unusedVariable` it is 135 and 44 MB/s: what no rule asks for is not worked out.
 A directory of 713 programs, 5.4 MB, takes 21 ms on all 12 threads.
 

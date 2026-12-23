@@ -77,7 +77,7 @@ priv fn obstacles_text(programs: Vec<clok.lint.Program>, config_path: str) -> st
     let text: str = ""
     for index in 0..programs.len() {
         if programs[index].obstacle is .Some(obstacle) {
-            text.push("Program ${index + 1} of $config_path was not checked for undefined and unused predicates: $obstacle.\n")
+            text.push("Program ${index + 1} of $config_path was not checked for what takes all of its files: $obstacle.\n")
         }
     }
     text

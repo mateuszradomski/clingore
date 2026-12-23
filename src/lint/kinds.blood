@@ -1,0 +1,368 @@
+/// What the arguments of predicates can be: numbers, or names and strings. Worked out for a whole program,
+/// from its facts through its rules, because what a rule derives is what others look at.
+namespace clok.lint
+
+/// Enough to say where one comes from. More than these count as anything.
+priv const SYMBOLS_MAX: u64 = 7
+
+/// What a value can be.
+@derive(Copy)
+pub struct Kinds {
+    priv has_number: bool = false
+    /// It can be something else as well, and nobody knows what.
+    priv is_open: bool = false
+    priv symbol_count: u32 = 0
+    /// These are known to be possible.
+    priv symbols: [SymbolUse; 7] = [SymbolUse { symbol: 0, place: 0 }; 7]
+}
+
+/// A name or string, and where it is given as an argument. These are indices.
+@derive(Copy)
+pub struct SymbolUse {
+    pub symbol: u32
+    pub place: u32
+}
+
+/// The same as `Limit`, with indices for what it names.
+@derive(Copy)
+pub enum KindLimit {
+    Argument { signature: u32, position: u32 }
+    Number
+    Symbol(SymbolUse)
+    NotSymbol(u32)
+    Below(u32)
+    Above(u32)
+    Unclear
+}
+
+pub struct Symbol {
+    pub text: str
+    /// `#const n = 1.`, `#program p(n).`, or something calculates with it: it stands for another value.
+    pub is_constant: bool = false
+    /// `#const` gives it a number.
+    pub is_number: bool = false
+}
+
+@derive(Copy)
+pub struct Place {
+    /// An index into the files of the program.
+    pub file: u32
+    pub line: u64
+    pub column: u64
+}
+
+/// An argument gets what a variable can be.
+@derive(Copy)
+priv struct Flow {
+    argument: u32
+    first_limit: u32
+    limit_count: u32
+}
+
+/// About one file at first. A program puts those of its files together.
+pub struct KindTable {
+    pub symbols: Vec<Symbol>
+    priv by_text: HashTable
+    pub places: Vec<Place>
+    /// For each signature, the index of its first argument. `NONE` when nothing is known.
+    priv first_arguments: Vec<u32>
+    priv arguments: Vec<Kinds>
+    priv flows: Vec<Flow>
+    priv limits: Vec<KindLimit>
+}
+
+pub fn KindTable.new() -> KindTable {
+    KindTable {
+        symbols: [], by_text: HashTable.new(), places: [], first_arguments: [], arguments: [], flows: [], limits: []
+    }
+}
+
+pub fn KindTable.symbol_of(mut t: KindTable, text: [u8]) -> u32 {
+    let symbols = t.symbols.view_of()
+    let id = t.by_text.id_of(hash_of(text), { known => std.bytes.eq(symbols[known.to_u64()].text, text) })
+    if id.to_u64() == t.symbols.len() { t.symbols.push(Symbol { text: std.text.from_utf8_lossy(text) }) }
+    id
+}
+
+/// `NONE` for one that is not known.
+pub fn KindTable.find_symbol(t: KindTable, text: [u8]) -> u32 {
+    t.by_text.find(hash_of(text), { known => std.bytes.eq(t.symbols[known.to_u64()].text, text) })
+}
+
+pub fn KindTable.add_constant(mut t: KindTable, text: [u8], is_number: bool) {
+    let symbol = t.symbol_of(text).to_u64()
+    t.symbols[symbol].is_constant = true
+    t.symbols[symbol].is_number = t.symbols[symbol].is_number || is_number
+}
+
+pub fn KindTable.is_number_constant(t: KindTable, symbol: u32) -> bool {
+    symbol != clok.syntax.NONE && t.symbols[symbol.to_u64()].is_number
+}
+
+/// The index of its first argument. Signatures that nothing derives take no space.
+pub fn KindTable.arguments_of(mut t: KindTable, signature: u32, arity: u32) -> u32 {
+    while t.first_arguments.len() <= signature.to_u64() { t.first_arguments.push(clok.syntax.NONE) }
+    if t.first_arguments[signature.to_u64()] == clok.syntax.NONE {
+        t.first_arguments[signature.to_u64()] = t.arguments.len().to_u32()
+        for _ in 0..arity { t.arguments.push(Kinds {}) }
+    }
+    t.first_arguments[signature.to_u64()]
+}
+
+pub fn KindTable.add_number(mut t: KindTable, argument: u32) { t.arguments[argument.to_u64()].has_number = true }
+
+pub fn KindTable.open(mut t: KindTable, argument: u32) { t.arguments[argument.to_u64()].is_open = true }
+
+/// Whether another name or string would make no difference.
+pub fn KindTable.is_full(t: KindTable, argument: u32) -> bool {
+    let kinds = t.arguments[argument.to_u64()]
+    kinds.is_open && kinds.symbol_count.to_u64() == SYMBOLS_MAX
+}
+
+/// Whether the argument now has one more. Its place is still to be added then.
+pub fn KindTable.add_symbol(mut t: KindTable, argument: u32, symbol: u32) -> bool {
+    let place = t.places.len().to_u32()
+    t.arguments[argument.to_u64()].add(SymbolUse { symbol, place })
+}
+
+/// The argument gets a variable that all of these limit.
+pub fn KindTable.add_flow(mut t: KindTable, argument: u32, limits: Vec<KindLimit>) {
+    t.flows.push(Flow { argument, first_limit: t.limits.len().to_u32(), limit_count: limits.len().to_u32() })
+    for limit in limits { t.limits.push(limit) }
+}
+
+/// False when there was no room for it, or it was there already.
+priv fn Kinds.add(mut kinds: Kinds, added: SymbolUse) -> bool {
+    if kinds.has_symbol(added.symbol) { return false }
+    let count = kinds.symbol_count.to_u64()
+    if count == SYMBOLS_MAX {
+        kinds.is_open = true
+        return false
+    }
+    kinds.symbols[count] = added
+    kinds.symbol_count += 1
+    true
+}
+
+priv fn Kinds.has_symbol(kinds: Kinds, symbol: u32) -> bool {
+    for index in 0..kinds.symbol_count.to_u64() {
+        if kinds.symbols[index].symbol == symbol { return true }
+    }
+    false
+}
+
+/// Whether anything is new.
+priv fn Kinds.join(mut kinds: Kinds, other: Kinds) -> bool {
+    let before = (kinds.has_number, kinds.is_open, kinds.symbol_count)
+    kinds.has_number = kinds.has_number || other.has_number
+    kinds.is_open = kinds.is_open || other.is_open
+    for index in 0..other.symbol_count.to_u64() { let _ = kinds.add(other.symbols[index]) }
+    before.0 != kinds.has_number || before.1 != kinds.is_open || before.2 != kinds.symbol_count
+}
+
+/// What is possible for both. A symbol that only one of them is known to have may be missing.
+priv fn Kinds.common_with(kinds: Kinds, other: Kinds) -> Kinds {
+    let common = Kinds { is_open: kinds.is_open && other.is_open }
+    common.has_number = (kinds.has_number && (other.has_number || other.is_open)) || (kinds.is_open && other.has_number)
+    for index in 0..kinds.symbol_count.to_u64() {
+        let use_ = kinds.symbols[index]
+        if other.has_symbol(use_.symbol) {
+            let _ = common.add(use_)
+        } else if other.is_open {
+            common.is_open = true
+        }
+    }
+    for index in 0..other.symbol_count.to_u64() {
+        if kinds.is_open && !kinds.has_symbol(other.symbols[index].symbol) { common.is_open = true }
+    }
+    common
+}
+
+priv fn Kinds.without(kinds: Kinds, symbol: u32) -> Kinds {
+    let rest = Kinds { has_number: kinds.has_number, is_open: kinds.is_open }
+    for index in 0..kinds.symbol_count.to_u64() {
+        if kinds.symbols[index].symbol != symbol { let _ = rest.add(kinds.symbols[index]) }
+    }
+    rest
+}
+
+/// Any of them may be ruled out, but nothing new comes in.
+priv fn Kinds.narrowed(kinds: Kinds) -> Kinds {
+    Kinds { has_number: kinds.has_number, is_open: kinds.is_open || kinds.symbol_count > 0 }
+}
+
+pub fn Kinds.first_symbol(kinds: Kinds) -> Option<SymbolUse> {
+    if kinds.symbol_count == 0 { .None } else { .Some(kinds.symbols[0]) }
+}
+
+/// Never a name, a string or anything else.
+pub fn Kinds.is_number(kinds: Kinds) -> bool { kinds.has_number && !kinds.is_open && kinds.symbol_count == 0 }
+
+/// Adds what a file knows. `signatures` has the program's index for each of the file's own.
+pub fn KindTable.add_file(mut t: KindTable, other: KindTable, signatures: Vec<u32>, arities: Vec<u32>, file: u32) {
+    let symbols: Vec<u32> = Vec.with_capacity(other.symbols.len())
+    for symbol in other.symbols {
+        let id = t.symbol_of(symbol.text)
+        symbols.push(id)
+        if symbol.is_constant { t.add_constant(symbol.text, symbol.is_number) }
+    }
+    let first_place = t.places.len().to_u32()
+    for place in other.places { t.places.push(Place { file, ..place }) }
+
+    // For each argument of the file, the index of the program's.
+    let arguments = Vec.filled(other.arguments.len(), clok.syntax.NONE)
+    for index in 0..other.first_arguments.len() {
+        let first = other.first_arguments[index]
+        if first == clok.syntax.NONE { continue }
+        let target = t.arguments_of(signatures[index], arities[index])
+        for position in 0..arities[index] {
+            arguments[(first + position).to_u64()] = target + position
+            let kinds = other.arguments[(first + position).to_u64()]
+            for at in 0..kinds.symbol_count.to_u64() {
+                kinds.symbols[at] = translated(kinds.symbols[at], symbols, first_place)
+            }
+            let _ = t.arguments[(target + position).to_u64()].join(kinds)
+        }
+    }
+    let first_limit = t.limits.len().to_u32()
+    for flow in other.flows {
+        t.flows.push(Flow {
+            argument: arguments[flow.argument.to_u64()], first_limit: first_limit + flow.first_limit
+            limit_count: flow.limit_count
+        })
+    }
+    for limit in other.limits {
+        t.limits.push(match limit {
+            .Argument { signature, position } => .Argument { signature: signatures[signature.to_u64()], position }
+            .Symbol(known) => .Symbol(translated(known, symbols, first_place))
+            .NotSymbol(symbol) => .NotSymbol(symbols[symbol.to_u64()])
+            .Below(symbol) => .Below(symbols[symbol.to_u64()])
+            .Above(symbol) => .Above(symbols[symbol.to_u64()])
+            .Number | .Unclear => limit
+        })
+    }
+}
+
+priv fn translated(known: SymbolUse, symbols: Vec<u32>, first_place: u32) -> SymbolUse {
+    SymbolUse { symbol: symbols[known.symbol.to_u64()], place: first_place + known.place }
+}
+
+/// What all these limits together leave. `signatures` are those of the program.
+pub fn KindTable.kinds_within(t: KindTable, limits: [KindLimit], signatures: [ProgramSignature]) -> Kinds {
+    let kinds = Kinds { is_open: true }
+    let is_first = true
+    // Pass 1: what it can be.
+    for limit in limits {
+        let given = match limit {
+            .Argument { signature, position } => t.argument_kinds(signature, position, signatures)
+            .Number => Kinds { has_number: true }
+            .Symbol(known) => t.kinds_of_symbol(known)
+            .Below(symbol) if t.is_number_constant(symbol) => Kinds { has_number: true }
+            _ => continue
+        }
+        kinds = if is_first { given } else { kinds.common_with(given) }
+        is_first = false
+    }
+    // Pass 2: what it cannot be.
+    for limit in limits {
+        match limit {
+            .NotSymbol(symbol) => kinds = kinds.without(symbol)
+            .Unclear => kinds = kinds.narrowed()
+            .Below(symbol) | .Above(symbol) => { if !t.is_number_constant(symbol) { kinds = kinds.narrowed() } }
+            _ => ()
+        }
+    }
+    kinds
+}
+
+priv fn KindTable.kinds_of_symbol(t: KindTable, known: SymbolUse) -> Kinds {
+    let symbol = known.symbol.to_u64()
+    if t.symbols[symbol].is_number { return Kinds { has_number: true } }
+    if t.symbols[symbol].is_constant { return Kinds { is_open: true } }
+    let kinds = Kinds {}
+    let _ = kinds.add(known)
+    kinds
+}
+
+/// `NONE` when nothing derives it, or it has too many arguments.
+priv fn KindTable.first_argument_of(t: KindTable, signature: u32) -> u32 {
+    if signature.to_u64() < t.first_arguments.len() { t.first_arguments[signature.to_u64()] } else { clok.syntax.NONE }
+}
+
+priv fn KindTable.argument_kinds(t: KindTable, signature: u32, position: u32, signatures: [ProgramSignature]) -> Kinds {
+    let roles = signatures[signature.to_u64()].roles
+    let first = t.first_argument_of(signature)
+    if first == clok.syntax.NONE || !roles.has_source() { return Kinds { is_open: true } }
+    let kinds = t.arguments[(first + position).to_u64()]
+    // `#defined` says that there is more of it elsewhere.
+    kinds.is_open = kinds.is_open || roles.is_declared
+    kinds
+}
+
+/// Which flows look at an argument, as lists through the limits that name it.
+priv struct Readers {
+    /// For each argument, the index of a limit, or `NONE`.
+    first: Vec<u32>
+    /// For each limit, another one that names the same argument, or `NONE`.
+    next: Vec<u32>
+    /// For each limit.
+    flows: Vec<u32>
+}
+
+priv fn KindTable.readers(t: KindTable) -> Readers {
+    let readers = Readers {
+        first: Vec.filled(t.arguments.len(), clok.syntax.NONE), next: Vec.filled(t.limits.len(), clok.syntax.NONE), flows: []
+    }
+    for flow_index in 0..t.flows.len() {
+        let flow = t.flows[flow_index]
+        for index in flow.first_limit..flow.first_limit + flow.limit_count {
+            assert readers.flows.len() == index.to_u64()
+            readers.flows.push(flow_index.to_u32())
+            let .Argument { signature, position } = t.limits[index.to_u64()] else { continue }
+            let first_argument = t.first_argument_of(signature)
+            if first_argument == clok.syntax.NONE { continue }
+            let argument = (first_argument + position).to_u64()
+            readers.next[index.to_u64()] = readers.first[argument]
+            readers.first[argument] = index
+        }
+    }
+    readers
+}
+
+/// Applies the rules until nothing changes. To be called once, when all files are there. It comes to an end
+/// because arguments only ever get more kinds, and there is room for a few of them.
+pub fn KindTable.settle(mut t: KindTable, signatures: [ProgramSignature]) {
+    for index in 0..t.arguments.len() { t.arguments[index] = t.without_constants(t.arguments[index]) }
+    let readers = t.readers()
+    let waiting: Vec<u32> = Vec.with_capacity(t.flows.len())
+    for index in 0..t.flows.len() { waiting.push((t.flows.len() - 1 - index).to_u32()) }
+    let is_waiting = Vec.filled(t.flows.len(), true)
+    // An argument changes when it gets a number, a symbol or what nobody knows, each of them once.
+    let steps_left = t.flows.len() + t.limits.len() * (SYMBOLS_MAX + 2)
+    while waiting.len() > 0 {
+        assert steps_left > 0
+        steps_left -= 1
+        let index = waiting[waiting.len() - 1].to_u64()
+        waiting.truncate(waiting.len() - 1)
+        is_waiting[index] = false
+        let flow = t.flows[index]
+        let first = flow.first_limit.to_u64()
+        let kinds = t.kinds_within(t.limits.view_of()[first..first + flow.limit_count.to_u64()], signatures)
+        if !t.arguments[flow.argument.to_u64()].join(kinds) { continue }
+        let reader = readers.first[flow.argument.to_u64()]
+        while reader != clok.syntax.NONE {
+            let affected = readers.flows[reader.to_u64()]
+            if !is_waiting[affected.to_u64()] {
+                is_waiting[affected.to_u64()] = true
+                waiting.push(affected)
+            }
+            reader = readers.next[reader.to_u64()]
+        }
+    }
+}
+
+priv fn KindTable.without_constants(t: KindTable, kinds: Kinds) -> Kinds {
+    let rest = Kinds { has_number: kinds.has_number, is_open: kinds.is_open }
+    for index in 0..kinds.symbol_count.to_u64() { let _ = rest.join(t.kinds_of_symbol(kinds.symbols[index])) }
+    rest
+}

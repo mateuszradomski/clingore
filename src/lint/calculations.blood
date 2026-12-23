@@ -21,7 +21,7 @@ pub fn is_impossible_operand(source: [u8], tree: clok.syntax.Tree, node: clok.sy
 }
 
 /// Looks through brackets, because `("a") + 1` is the same as `"a" + 1`.
-priv fn is_calculated_with(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+pub fn is_calculated_with(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
     let inner = node
     while true {
         let outer = tree.node(inner.parent)
