@@ -1,0 +1,18 @@
+{
+  "name": "@mradomski/clok",
+  "version": "0.1.0",
+  "description": "Formatter and linter for clingo programs, as WebAssembly",
+  "type": "module",
+  "exports": {
+    "types": "./index.d.ts",
+    "default": "./index.js"
+  },
+  "files": ["index.js", "index.d.ts", "clok.wasm"],
+  "scripts": {
+    "test": "node --test",
+    "prepack": "node --test"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

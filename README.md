@@ -48,6 +48,28 @@ clok lint --stdin-file-path src/a.lp < src/a.lp      # for editors
 
 Directory searches skip hidden directories, `node_modules` and symbolic links.
 
+### From JavaScript
+
+`npm/` is a package for Node with clok as WebAssembly. It takes strings and reads no files:
+
+```js
+import { format, lint } from '@mradomski/clok'
+
+format('a:-b,c.') // 'a :- b, c.\n'
+
+// A part of a program, as in a template. Only finds what is wrong whatever the other parts are.
+lint(template).diagnostics
+
+// All that clingo gets, put together. Also finds predicates that nothing defines or uses.
+lint(parts.join('\n'), { isWholeProgram: true }).diagnostics
+```
+
+Each diagnostic has `severity`, `category`, `message`, `hint`, `line`, `column`, and `text`, which is what `clok lint`
+prints. `format` throws a `ClokError` with `diagnostics` when the source does not parse. When a whole program cannot be
+judged, `programObstacle` says why. No `clok.json` is read; the options have the same names:
+`format(source, { lineWidth: 100 })`, `lint(source, { rules: { unusedVariable: 'off' } })`. `path` names the source in
+messages. `npm/index.d.ts` has the types.
+
 ## Configure
 
 The nearest `clok.json`, from the working directory upwards. Flags win over it. These are the defaults:
@@ -369,7 +391,8 @@ The WebAssembly build needs Clang 19 or later and `wasm-ld`, which comes with LL
 where they are when Blood does not find them:
 
 ```sh
-blood build clok.wasm --target wasm32-unknown-unknown --emit cdylib -o clok.wasm
+blood build clok.wasm --target wasm32-unknown-unknown --emit cdylib -o npm/clok.wasm
+(cd npm && npm test)                                 # then `npm publish`
 ```
 
 Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test build.
@@ -398,6 +421,7 @@ races, memory errors and leaks, and tries more random programs.
 | `src/config` | The settings that `clok.json` and the WebAssembly build have in common |
 | `src/cli` | Options, configuration, files, diffs |
 | `src/wasm` | What the WebAssembly build exports; answers in JSON |
+| `npm` | The JavaScript around it, with its types and tests |
 
 `Parser.next_statement` adds one statement to the tree, which keeps every token and comment with its
 position; `clok.syntax.parse` reads a whole program. Formatter and linter take one statement at a time
