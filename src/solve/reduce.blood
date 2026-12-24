@@ -188,51 +188,34 @@ fn is_protected(info: u32, strategy: ReduceStrategy) -> bool {
     is_bumped(info) && lbd_of(info) <= strategy.protected_lbd
 }
 
-@derive(Copy)
-struct ScoredLearnt {
-    index: u32
-    info: u32
-}
-
 fn Solver.sort_learnts(mut solver: Solver, kind: u32) {
-    let scored: Vec<ScoredLearnt> = []
-    for i in 0u32..solver.learnts.len().to_u32() {
-        scored.push(ScoredLearnt { index: i, info: info_of_constraint(solver, solver.learnts[i]) })
-    }
+    let scored = solver.scored_learnts()
     scored.sort_by { left, right => compare_scores(left.info, right.info, kind) }
     let sorted: Vec<Reference> = []
     for learnt in scored { sorted.push(solver.learnts[learnt.index]) }
     solver.learnts = move sorted
 }
 
-/// Removes the worst that may go and keeps the order of the rest. clasp uses a heap, so ties can differ.
+/// Removes the worst that may go.
 fn Solver.remove_worst(mut solver: Solver, remove_max: u32, strategy: ReduceStrategy) -> u32 {
+    let scored = solver.scored_learnts()
     let pinned: u32 = 0
-    let candidates: Vec<ScoredLearnt> = []
-    for i in 0u32..solver.learnts.len().to_u32() {
-        let reference = solver.learnts[i]
-        let info = info_of_constraint(solver, reference)
-        let is_glue = lbd_of(info) <= strategy.glue
-        if is_glue { pinned += 1 }
-        if is_glue || is_protected(info, strategy) || is_constraint_locked(solver, reference) { continue }
-        candidates.push(ScoredLearnt { index: i, info })
+    for learnt in scored { if lbd_of(learnt.info) <= strategy.glue { pinned += 1 } }
+    let worst_len = solver.move_worst_to_front(mut scored, remove_max, strategy)
+    for i in 0..worst_len { destroy_constraint(mut solver, solver.learnts[scored[i].index], true) }
+    solver.statistics.deleted += worst_len.to_u64()
+
+    let kept: Vec<Reference> = Vec.with_capacity(scored.len())
+    if strategy.algorithm == REDUCE_HEAP {
+        for i in worst_len.to_u64()..scored.len() { kept.push(solver.learnts[scored[i].index]) }
+    } else {
+        for i in 0..worst_len { solver.learnts[scored[i].index] = NO_REFERENCE }
+        for reference in solver.learnts { if !reference.is_none() { kept.push(reference) } }
     }
-    candidates.sort_by { left, right => compare_scores(left.info, right.info, strategy.score) }
-    candidates.truncate(remove_max.to_u64())
-    for candidate in candidates {
-        destroy_constraint(mut solver, solver.learnts[candidate.index], true)
-        solver.learnts[candidate.index] = NO_REFERENCE
-    }
-    solver.statistics.deleted += candidates.len()
-    let kept: u64 = 0
-    for i in 0..solver.learnts.len() {
-        let reference = solver.learnts[i]
-        if reference.is_none() { continue }
+    for reference in kept {
         let at = info_at(reference)
         solver.arena.words[at] = with_reduced_score(solver.arena.words[at])
-        solver.learnts[kept] = reference
-        kept += 1
     }
-    solver.learnts.truncate(kept)
+    solver.learnts = move kept
     pinned
 }

@@ -1,0 +1,97 @@
+/// Finds the learned constraints with the lowest scores. The heap behaves like that of the C++ library that clasp is
+/// built with, because the order among equal scores decides which constraints go.
+namespace clok.solve
+
+@derive(Copy)
+struct ScoredLearnt {
+    /// The place in `Solver.learnts`.
+    index: u32
+    info: u32
+}
+
+fn Solver.scored_learnts(solver: Solver) -> Vec<ScoredLearnt> {
+    let scored: Vec<ScoredLearnt> = Vec.with_capacity(solver.learnts.len())
+    for i in 0u32..solver.learnts.len().to_u32() {
+        scored.push(ScoredLearnt { index: i, info: info_of_constraint(solver, solver.learnts[i]) })
+    }
+    scored
+}
+
+/// Moves up to `worst_max` of the learned constraints that may go to the front of `scored`, and returns how many.
+/// The others behind them change places.
+fn Solver.move_worst_to_front(
+    solver: Solver, mut scored: Vec<ScoredLearnt>, worst_max: u32, strategy: ReduceStrategy
+) -> u32 {
+    assert worst_max > 0
+    let kind = strategy.score
+    let worst_len: u64 = 0
+    for i in 0..scored.len() {
+        let learnt = scored[i]
+        if is_protected(learnt.info, strategy) || lbd_of(learnt.info) <= strategy.glue { continue }
+        if is_constraint_locked(solver, solver.learnts[learnt.index]) { continue }
+        if worst_len < worst_max {
+            scored[i] = scored[worst_len]
+            scored[worst_len] = learnt
+            worst_len += 1
+            if worst_len == worst_max { make_heap(mut scored, worst_len, kind) }
+        } else if is_worse(learnt, scored[0], kind) {
+            pop_heap(mut scored, worst_len, kind)
+            scored[i] = scored[worst_len - 1]
+            push_heap(mut scored, worst_len - 1, 0, learnt, kind)
+        }
+    }
+    assert worst_len <= worst_max
+    worst_len.to_u32()
+}
+
+fn is_worse(left: ScoredLearnt, right: ScoredLearnt, kind: u32) -> bool {
+    compare_scores(left.info, right.info, kind) == .Less
+}
+
+fn make_heap(mut heap: [ScoredLearnt], count: u64, kind: u32) {
+    if count < 2 { return }
+    let parent = (count - 2) / 2 + 1
+    while parent > 0 {
+        parent -= 1
+        let learnt = heap[parent]
+        adjust_heap(mut heap, parent, count, learnt, kind)
+    }
+}
+
+/// Moves the greatest one to the end of the heap, which is shorter afterwards.
+fn pop_heap(mut heap: [ScoredLearnt], count: u64, kind: u32) {
+    if count < 2 { return }
+    let last = heap[count - 1]
+    heap[count - 1] = heap[0]
+    adjust_heap(mut heap, 0, count - 1, last, kind)
+}
+
+/// Fills the hole at `top` from below, and then puts `learnt` where it belongs.
+fn adjust_heap(mut heap: [ScoredLearnt], top: u64, count: u64, learnt: ScoredLearnt, kind: u32) {
+    assert top < count
+    let hole = top
+    let child = top
+    while child < (count - 1) / 2 {
+        child = 2 * (child + 1)
+        if is_worse(heap[child], heap[child - 1], kind) { child -= 1 }
+        heap[hole] = heap[child]
+        hole = child
+    }
+    if count & 1 == 0 && child == (count - 2) / 2 {
+        child = 2 * child + 1
+        heap[hole] = heap[child]
+        hole = child
+    }
+    push_heap(mut heap, hole, top, learnt, kind)
+}
+
+fn push_heap(mut heap: [ScoredLearnt], start: u64, top: u64, learnt: ScoredLearnt, kind: u32) {
+    let hole = start
+    while hole > top {
+        let parent = (hole - 1) / 2
+        if !is_worse(heap[parent], learnt, kind) { break }
+        heap[hole] = heap[parent]
+        hole = parent
+    }
+    heap[hole] = learnt
+}
