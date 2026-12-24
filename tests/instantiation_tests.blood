@@ -6,7 +6,7 @@ namespace clok.run
 /// All that the rules below can calculate with each other's results.
 priv const VALUES: [str; 4] = ["0", "1", "2", "3"]
 /// Programs with more answers than this are not compared.
-priv const ANSWERS_MAX: u64 = 200
+const ANSWERS_MAX: u64 = 200
 
 /// `X` and `Y` belong to the whole rule. `Z` belongs to the elements that have it.
 priv struct RuleWithVariables {

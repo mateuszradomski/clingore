@@ -1,0 +1,23 @@
+/// Between two steps of an incremental program, clingo forgets the atoms that can never hold and turns those that
+/// always hold into facts. This keeps the next steps small, and it makes room for atoms that a rule only looked for in
+/// this step: when they are derived later, they are new and get shown.
+namespace clok.ground
+
+/// What is known about an atom of the ground program for all steps to come.
+@derive(Copy, Eq)
+pub enum AtomValue { Free, True, False }
+
+/// Uses what the solver found out in the last step. `values` go by the number of the atom.
+pub fn Session.clean_up(mut session: Session, values: [AtomValue]) {
+    let offsets: Vec<Vec<u32>> = []
+    for i in 0..session.grounder.domains.predicates.len() {
+        let domain = session.grounder.domains.predicates[i]
+        offsets.push(session.grounder.domains.clean_up(domain, values))
+    }
+    session.grounder.output.clean_up(session.grounder.domains, offsets)
+}
+
+pub fn Atom.value(atom: Atom, values: [AtomValue]) -> AtomValue {
+    if atom.number == 0 || atom.number.to_u64() > values.len() { return .Free }
+    values[atom.number.to_u64() - 1]
+}

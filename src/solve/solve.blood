@@ -53,6 +53,8 @@ pub struct Solving {
     /// Models that were reported. More than `solver.enumeration.models_len` if some only led to the optimum.
     pub models_len: u64 = 0
     pub optimal_len: u64 = 0
+    /// See `Solving.fixed_values`.
+    early_values: Vec<u32>
     /// With `EVENT_PROGRESS`: consequences changed.
     pub is_updated: bool = false
     /// All answers were found, or proven not to exist.
@@ -68,6 +70,7 @@ pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving 
     let models_max: i64 = 0
     if failure.is_empty() {
         problem = program.translate_into(mut solver)
+        if ground.is_incremental { problem.atoms = program.atom_literals(ground.atom_max) }
         solver.attach_edges(problem.edges)
         solver.prepare_objective(mut problem, options, mut warnings)
         if !solver.has_conflict() {
@@ -80,13 +83,32 @@ pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving 
         }
         failure = solver.failure()
     }
+    let early_values = solver.top_values(problem.atoms)
     let search = Search.new(mut solver)
     let is_over = !failure.is_empty()
     let is_projection_explicit = options.enumeration.is_projection_explicit(problem.has_projection)
     Solving {
         is_projection_explicit, solver, problem, program_statistics: program.statistics, failure, warnings, search, limits: options.limits, pause_steps: options.pause_steps
-        bound_to_stop: options.bound_to_stop.clone(), models_max: models_max.to_u64(), is_over
+        bound_to_stop: options.bound_to_stop.clone(), models_max: models_max.to_u64(), is_over, early_values
     }
+}
+
+fn Solver.top_values(solver: Solver, literals: [Literal]) -> Vec<u32> {
+    let values: Vec<u32> = []
+    for literal in literals {
+        let is_eliminated = solver.assignment.is_eliminated(literal.variable())
+        let value = if is_eliminated { VALUE_FREE } else { solver.top_value(literal.variable()) }
+        values.push(if value == literal.true_value() { VALUE_TRUE } else if value == VALUE_FREE { value } else { VALUE_FALSE })
+    }
+    values
+}
+
+/// The values of atoms that hold in all answer sets, by the number of the atom, whatever the assumptions. After a model
+/// or with costs the solver also knows what only answer sets that it still looks for have in common, so then these are
+/// the values from before the search.
+pub fn Solving.fixed_values(solving: Solving) -> Vec<u32> {
+    if solving.models_len > 0 || solving.solver.minimize.is_active { return solving.early_values.clone() }
+    solving.solver.top_values(solving.problem.atoms)
 }
 
 fn Solver.failure(solver: Solver) -> str {

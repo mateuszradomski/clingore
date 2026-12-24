@@ -250,6 +250,47 @@ pub fn Domains.clear(mut domains: Domains, domain: u32) {
     domains.items[domain.to_u64()] = new_domain(old.kind, old.offset, old.signature)
 }
 
+/// Keeps the atoms of a predicate that can still hold. Each one that goes is replaced with the last one, as in clingo.
+/// Returns the new offsets by the old ones.
+pub fn Domains.clean_up(mut domains: Domains, domain: u32, values: [AtomValue]) -> Vec<u32> {
+    let atoms = std.mem.take(mut domains.items[domain.to_u64()].atoms)
+    let offsets = Vec.filled(atoms.len(), OFFSET_NONE)
+    let kept: Vec<Atom> = []
+    let end = atoms.len()
+    let from: u64 = 0
+    while kept.len() < end {
+        let atom = atoms[from]
+        let value = atom.value(values)
+        if !atom.is_defined() || value == .False {
+            domains.table.set(atom.symbol, 0)
+            end -= 1
+            from = end
+            continue
+        }
+        offsets[from] = kept.len().to_u32()
+        kept.push(Atom { generation: 1, is_fact: atom.is_fact || value == .True, is_delayed: false, ..atom })
+        domains.table.set(atom.symbol, kept.len().to_u32())
+        from = kept.len()
+    }
+    domains.items[domain.to_u64()].restart(move kept)
+    offsets
+}
+
+/// All atoms are old, and no index has read them.
+priv fn Domain.restart(mut domain: Domain, move atoms: Vec<Atom>) {
+    let count = atoms.len().to_u32()
+    domain.atoms = move atoms
+    domain.generation = 1
+    domain.init_count = count
+    domain.init_delayed_count = 0
+    domain.step_start = count
+    domain.show_start = count
+    domain.delayed.clear()
+    domain.full_indices.clear()
+    domain.key_indices.clear()
+    domain.watches.clear()
+}
+
 /// Calls the atoms that were derived since the last time and match the pattern, in the order of gringo: by offset, then
 /// those that were seen before they were derived.
 priv fn next_import(mut domain_atoms: Vec<Atom>, delayed: [u32], mut state: ImportState) -> Option<u32> {

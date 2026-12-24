@@ -48,7 +48,10 @@ fn solve_steps(mut run: Run, mut session: clok.ground.Session)
             steps.skip_step()
             continue
         }
-        if !is_first { run.begin_call() }
+        if !is_first {
+            run.begin_call()
+            session.clean_up(run.atom_values(session.grounder.output.program))
+        }
         is_first = false
         let grounded = steps.ground_step(mut session)
         finish_grounding(mut session, grounded)?
@@ -56,6 +59,18 @@ fn solve_steps(mut run: Run, mut session: clok.ground.Session)
         session.end_step()
         result = run.step_result()
     }
+}
+
+/// What the last call found out for good. An external can still change, whatever the solver says.
+fn Run.atom_values(run: Run, program: clok.program.Program) -> Vec<clok.ground.AtomValue> {
+    let values: Vec<clok.ground.AtomValue> = []
+    let is_open: Vec<bool> = Vec.filled(program.atom_max.to_u64() + 1, false)
+    for external in program.externals { is_open[external.atom] = external.value != .Release }
+    for value in run.solving.fixed_values() {
+        let is_free = value == clok.solve.VALUE_FREE || is_open[values.len()]
+        values.push(if is_free { .Free } else if value == clok.solve.VALUE_TRUE { .True } else { .False })
+    }
+    values
 }
 
 fn Run.step_result(run: Run) -> clok.ground.StepResult {

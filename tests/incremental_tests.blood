@@ -1,0 +1,52 @@
+/// An incremental program means the same as all its steps written out as one program. The steps before the last have no
+/// answer, so that only the answers of the last one are printed.
+namespace clok.run
+
+priv const LAST_STEP: u64 = 3
+
+/// About the current step or the one before, for `X`.
+priv fn step_atom(mut t: std.Tape) -> str {
+    clok.testing.one_of(mut t, ["p(X,t)", "p(X,t-1)", "p(3-X,t-1)", "q(X,t)", "q(X,t-1)", "r(X)", "q(3-X,t)", "p(3-X,t)"])
+}
+
+priv fn step_body(mut t: std.Tape) -> str {
+    let parts: Vec<str> = [clok.testing.one_of(mut t, ["X = 1..2", "p(X,t-1)", "q(X,t-1)", "r(X)", "q(3-X,t-1)"])]
+    for _ in 0..t.pick(3) {
+        parts.push("${clok.testing.one_of(mut t, ["", "not ", "not not "])}${step_atom(mut t)}")
+    }
+    if t.pick(4) == 3 { parts.push("#count { Y : p(Y,t-1) } ${clok.testing.one_of(mut t, [">= 1", "!= 1", "< 2"])}") }
+    std.text.join(parts, ", ")
+}
+
+priv fn step_rule(mut t: std.Tape) -> str {
+    let head = clok.testing.one_of(mut t, ["p(X,t)", "q(X,t)", "{ p(X,t) }", "{ q(X,t) }", "p(X,t); q(X,t)", "{ q(1..2,t) } = 1", ""])
+    "$head :- ${step_body(mut t)}.\n"
+}
+
+/// The steps to `LAST_STEP`, with a number instead of `t`.
+priv fn written_out(base: str, step: str, check: str) -> str {
+    let text = base.clone()
+    for number in 1..=LAST_STEP { text.push(step.replace("t-1", "${number - 1}").replace(",t)", ",$number)")) }
+    text.push(check.replace("t-1", "${LAST_STEP - 1}").replace(",t)", ",$LAST_STEP)"))
+    text
+}
+
+priv fn differs_from_steps(mut t: std.Tape) -> str {
+    let base = clok.testing.one_of(mut t, ["{ p(1..2,0) }. r(1).\n", "p(1,0). { r(1..2) }.\n", "q(1,0). p(2,0). r(1;2).\n"])
+    let step = "q(0,t).\n"
+    for _ in 0..=t.pick(4) { step.push(step_rule(mut t)) }
+    let check = ""
+    for _ in 0..t.pick(2) { check.push(":- ${step_body(mut t)}.\n") }
+    let shown = clok.testing.one_of(mut t, ["#show p/2. #show q/2. #show r/1.\n", "#show p/2.\n", "#show q/2. #show X : r(X).\n"])
+    let guarded = check.replace(".\n", ", query(t).\n")
+    let source = "#include <incmode>.\n$base#program step(t).\n$step#program check(t).\n$guarded:- query(t), t < $LAST_STEP.\n$shown"
+    let options = "$ANSWERS_MAX --warn=none"
+    let expected = answers("${written_out(base, step, check)}$shown", options)
+    if expected.lines().len() >= ANSWERS_MAX { return "" }
+    let found = answers(source, "$options -c imax=${LAST_STEP + 1}")
+    difference(source, options, expected, found)
+}
+
+test "an incremental program has the answers of its steps written out" (seed: u64) {
+    clok.testing.assert_holds("differs from its steps", seed, 150, differs_from_steps)
+}

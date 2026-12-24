@@ -373,6 +373,25 @@ pub fn Output.end_step(mut output: Output) {
     output.clause_literals = Map.new()
 }
 
+/// Follows the atoms to their new offsets in what is kept for later steps.
+pub fn Output.clean_up(mut output: Output, domains: Domains, offsets: Vec<Vec<u32>>) {
+    if output.minimize_literals.is_empty() && output.shown_literals.is_empty() { return }
+    let is_true = output.true_literal()
+    output.minimize_literals.for_each_mut() { _, mut literal => literal = literal.moved(domains, offsets, is_true) }
+    output.shown_literals.for_each_mut() { _, mut literal => literal = literal.moved(domains, offsets, is_true) }
+}
+
+priv fn LiteralId.moved(literal: LiteralId, domains: Domains, offsets: Vec<Vec<u32>>, is_true: LiteralId) -> LiteralId {
+    if literal.is_none() || literal.kind() != ATOM_PREDICATE { return literal }
+    let is_negative = literal.sign() == 1
+    let is_false = is_true.with_sign(0)
+    let offset = offsets[literal.domain().to_u64()][literal.offset().to_u64()]
+    if offset == OFFSET_NONE { return if is_negative { is_true } else { is_false } }
+    let moved = literal_id(ATOM_PREDICATE, literal.domain(), offset).with_sign(literal.sign())
+    if !domains.atom_of(moved).is_fact { return moved }
+    if is_negative { is_false } else { is_true }
+}
+
 fn ShownSignatures.sorted(shown: ShownSignatures, symbols: Symbols) -> Vec<ShownSignature> {
     let sorted = shown.items.clone()
     sorted.sort_by() { left, right => symbols.compare_signatures(left.signature, right.signature) }
