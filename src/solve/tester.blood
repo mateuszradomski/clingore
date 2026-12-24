@@ -55,8 +55,16 @@ pub struct Tester {
     components: Vec<Component>
     /// The component to look at first.
     front: u32 = 0
-    /// The last test found something, so the next one does not wait for a total assignment.
-    is_due: bool = true
+    schedule: TestSchedule = TestSchedule {}
+}
+
+/// `MinimalityCheck` of clasp: when to test an assignment that is not total.
+@derive(Copy)
+struct TestSchedule {
+    level_low: u32 = 0
+    level_high: u32 = 0
+    /// The level where the next test is due. 0 is as soon as possible, and `U32_MAX` never.
+    level_next: u32 = 0
 }
 
 pub fn Tester.new() -> Tester { Tester { components: [] } }
@@ -274,7 +282,7 @@ fn find_non_hcf_set(mut solver: Solver) -> u32 {
         if index == components.len() { index = 0 }
     }
     solver.tester.components = move components
-    if result == SET_NONE { schedule_test(mut solver, true) }
+    if result == SET_NONE { schedule_next_test(mut solver) }
     result
 }
 
@@ -293,9 +301,57 @@ fn push_tested_set(mut solver: Solver, atoms: Vec<u32>) {
     if position > 0 { solver.unfounded.set.items.swap(0, position) }
 }
 
-fn should_test_partially(solver: Solver) -> bool { solver.tester.is_active && solver.tester.is_due }
+fn should_test_partially(mut solver: Solver) -> bool {
+    if !solver.tester.is_active { return false }
+    let schedule = solver.tester.schedule
+    let level = solver.level()
+    if level < schedule.level_low {
+        schedule.level_next -= schedule.level_low - level
+        schedule.level_low = level
+        solver.tester.schedule = schedule
+    }
+    schedule.level_next == 0 || schedule.level_next == level
+}
 
-fn schedule_test(mut solver: Solver, was_founded: bool) { solver.tester.is_due = !was_founded }
+/// The last test found something, so the next one does not wait.
+fn schedule_test_now(mut solver: Solver) {
+    solver.tester.schedule = TestSchedule { level_high: solver.level() }
+}
+
+fn schedule_next_test(mut solver: Solver) {
+    let high = solver.tester.schedule.level_high
+    let low = solver.level()
+    let percent = solver.settings.disjunctions.partial_percent
+    if percent == 0 {
+        solver.tester.schedule = TestSchedule { level_high: high, level_next: U32_MAX }
+        return
+    }
+    if low >= high { high = low + level_step(solver.settings.disjunctions) }
+    let distance = ((high - low).to_f64() * (percent.to_f64() / 100.0)).ceil().to_u32()
+    solver.tester.schedule = TestSchedule { level_low: low, level_high: high, level_next: low + distance }
+}
+
+const LEVEL_STEP_MAX: u32 = (1 << 24) - 1
+
+fn level_step(settings: DisjunctionSettings) -> u32 {
+    if settings.level_step == 0 || settings.level_step > LEVEL_STEP_MAX { LEVEL_STEP_MAX } else { settings.level_step }
+}
+
+/// After the unfounded set checker is ready.
+fn start_tests(mut solver: Solver) {
+    solver.tester.is_active = !solver.tester.components.is_empty()
+    if !solver.tester.is_active { return }
+    solver.tester.schedule.level_high = level_step(solver.settings.disjunctions)
+    let sign = solver.settings.disjunctions.sign
+    if sign == SIGN_ATOM { return }
+    for atom in 1..solver.unfounded.graph.atoms.len().to_u32() {
+        let node = solver.unfounded.graph.atoms[atom]
+        if node.flags & GRAPH_IN_DISJUNCTION == 0 || !solver.is_free(node.literal) { continue }
+        let is_true = sign == SIGN_POSITIVE || (sign == SIGN_RANDOM && atom & 1 != 0)
+        let value = if is_true { node.literal.true_value() } else { node.literal.false_value() }
+        solver.assignment.set_phase(node.literal.variable(), PHASE_DEFAULT, value)
+    }
+}
 
 // Pass 3: what is decided for good.
 

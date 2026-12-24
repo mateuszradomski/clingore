@@ -154,6 +154,16 @@ fn apply_heuristic_option(name: str, value: str, mut settings: clok.solve.Settin
             settings.score_other = std.num.max(cursor.next_name("auto,no,loop,all"), clok.solve.OTHER_NONE)
         }
         "sign-def" => { settings.sign = cursor.next_name("asp,pos,neg,rnd") }
+        "sign-def-disj" => { settings.disjunctions.sign = cursor.next_name("asp,pos,neg,rnd") }
+        "partial-check" => {
+            settings.disjunctions.partial_percent = 0
+            settings.disjunctions.level_step = 0
+            if cursor.is_off() { return true }
+            settings.disjunctions.partial_percent = cursor.next_u32_up_to(100)
+            let step = cursor.next_u32_or(0)
+            if step < 1 << 24 { settings.disjunctions.level_step = step }
+            if settings.disjunctions.partial_percent == 0 { return false }
+        }
         "save-progress" => { settings.save_progress = std.num.min(cursor.next_u32(), 0xFFFF) }
         "init-watches" => { settings.watches = cursor.next_name("rnd,first,least") }
         "acyc-prop" => { settings.acyclicity_propagates_backward = cursor.next_u32_up_to(1) == 1 }

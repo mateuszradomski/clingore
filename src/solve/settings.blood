@@ -215,6 +215,17 @@ pub struct PrepareSettings {
     pub clauses_max: u32 = 4_000_000
 }
 
+/// When to test disjunctions before the assignment is total, and which signs their atoms get first.
+@derive(Copy)
+pub struct DisjunctionSettings {
+    /// Test after this part of the way from the last level tested to the highest one. 0 waits for the end.
+    pub partial_percent: u32 = 0
+    /// What to add to the highest level once it is reached, 0 is the maximum.
+    pub level_step: u32 = 0
+    /// `SIGN_ATOM` leaves the choice to the heuristic.
+    pub sign: u32 = SIGN_ATOM
+}
+
 /// The default is what clasp calls `tweety`.
 @derive(Copy)
 pub struct Settings {
@@ -280,6 +291,8 @@ pub struct Settings {
     pub learnt_factor_max: f64 = 3.0
     pub learnt_grow: f64 = 0.0
     pub learnt_max: u32 = 2_000_000
+
+    pub disjunctions: DisjunctionSettings = DisjunctionSettings {}
 
     pub random_probability: f64 = 0.0
     pub optimize: u32 = OPTIMIZE_LINEAR
