@@ -64,6 +64,8 @@ pub struct Solving {
 pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving {
     let program = load_program(ground, options.program)
     let solver = Solver.new(options.settings)
+    solver.preprocessor.is_active = options.settings.prepare.kind != PREPARE_NOTHING
+    solver.removed.is_kept = solver.preprocessor.is_active
     let problem = Problem.new()
     let warnings: Vec<str> = []
     let failure = std.mem.take(mut program.failure)
@@ -182,6 +184,10 @@ pub fn Solving.next(mut solving: Solving) -> u32 {
     if !solving.is_started && !solving.begin() { return EVENT_END }
     if solving.is_model_pending {
         if solving.is_enough() { return solving.stop() }
+        if solving.solver.commit_open_model() {
+            solving.count_model()
+            return EVENT_MODEL
+        }
         solving.is_model_pending = false
         let _ = solving.solver.update_enumeration()
     }
@@ -239,6 +245,10 @@ fn Solving.begin(mut solving: Solving) -> bool {
 fn Solving.take_model(mut solving: Solving) {
     solving.solver.commit_model()
     solving.is_model_pending = true
+    solving.count_model()
+}
+
+fn Solving.count_model(mut solving: Solving) {
     solving.models_len += 1
     if solving.solver.enumeration.is_optimal { solving.optimal_len += 1 }
 }
@@ -271,8 +281,7 @@ pub fn Solving.stop(mut solving: Solving) -> u32 {
         solving.is_over = true
         return EVENT_END
     }
-    // The last model was the only one if there was no decision.
-    solving.finish(solving.is_model_pending && solving.solver.level() == 0)
+    solving.finish(solving.is_model_pending && !solving.solver.has_more_models())
 }
 
 fn Solving.finish(mut solving: Solving, is_exhausted: bool) -> u32 {

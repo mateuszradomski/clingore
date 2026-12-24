@@ -123,6 +123,11 @@ pub struct Search {
     pinned: u32 = 0
     restarts: u32 = 0
     should_reset: bool = false
+    if !solver.removed.is_kept { return }
+    solver.removed.open.clear()
+    let open = std.mem.take(mut solver.removed.open)
+    solver.removed.extend_model(mut solver.model, mut open)
+    solver.removed.open = move open
     /// Where to go on if `Solver.is_paused`.
     paused: SearchRun = SearchRun {}
 }

@@ -81,6 +81,8 @@ pub struct Enumeration {
     /// By variable: the last model, or what is known about consequences.
     pub values: Vec<u8>
     pub models_len: u64 = 0
+    /// Variables that are open in the last model: the other values give answers without a search.
+    open: Vec<Literal>
     pub costs: Vec<i64>
     pub is_optimal: bool = false
     /// The consequences are final.
@@ -91,7 +93,7 @@ pub struct Enumeration {
 pub fn Enumeration.new() -> Enumeration {
     Enumeration {
         options: EnumerationOptions {}, is_projected: [], restored: [], solution: [], nogoods: [], projected_nogoods: []
-        consequences: [], query_values: [], values: [], costs: []
+        consequences: [], query_values: [], values: [], open: [], costs: []
     }
 }
 
@@ -153,6 +155,7 @@ pub fn Solver.init_enumeration(
     }
     solver.enumeration.reset_mode = VALUE_FALSE
     if solver.settings.sign_from_objective && has_objective { solver.prefer_low_costs() }
+    solver.removed.preserves_models = limit != 1 || options.models_max.abs() != 1 || options.finds_consequences()
     limit
 }
 
@@ -310,12 +313,33 @@ pub fn Solver.commit_model(mut solver: Solver) {
     solver.enumeration.models_len += 1
     std.mem.swap(mut solver.enumeration.values, mut solver.model)
     solver.model.clear()
+    solver.enumeration.open.clear()
+    let is_single = solver.enumeration.options.finds_consequences() || solver.enumeration.options.projection != 0
+    if !is_single && !solver.is_optimizing() {
+        for literal in solver.removed.open { solver.enumeration.open.push(literal) }
+    }
     if !solver.minimize.is_active { return }
     solver.enumeration.costs.clear()
     for i in 0..solver.minimize.objective.levels_len() {
         let cost = solver.minimize.objective.sum_at(i) + solver.minimize.objective.adjust[i]
         solver.enumeration.costs.push(cost)
     }
+}
+
+/// Takes the next answer that only differs in variables that are open. False if there is none.
+pub fn Solver.commit_open_model(mut solver: Solver) -> bool {
+    if solver.enumeration.open.is_empty() { return false }
+    solver.removed.extend_model(mut solver.enumeration.values, mut solver.enumeration.open)
+    solver.statistics.models += 1
+    solver.statistics.model_levels += solver.level().to_u64()
+    solver.enumeration.models_len += 1
+    true
+}
+
+/// Whether there may be answers besides the last one.
+pub fn Solver.has_more_models(solver: Solver) -> bool {
+    if solver.level() != 0 || !solver.removed.open.is_empty() { return true }
+    !solver.removed.preserves_models && solver.assignment.eliminated_count > 0
 }
 
 fn Solver.commit_answer(mut solver: Solver) {

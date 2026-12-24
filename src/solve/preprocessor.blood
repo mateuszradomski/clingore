@@ -1,17 +1,16 @@
 /// Removes variables and clauses before the search, after SatELite: a clause that another one subsumes goes away, and
 /// so does a variable whose clauses are not more than their resolvents.
-///
-/// Only testers use it, and they only look at frozen variables, so nobody asks for the value of a variable that is gone.
 namespace clok.solve
 
-const ELIMINATION_ROUNDS_MAX: u32 = 10
-/// A variable with this many occurrences of both signs stays.
-const ELIMINATION_USES_MAX: u32 = 25
-const ELIMINATION_CLAUSES_MAX: u64 = 4_000_000
+/// How many operations pass between two looks at the clock.
+const OPERATIONS_PER_CLOCK_CHECK: u32 = 1024
+const CLAUSES_PER_CLOCK_CHECK: u32 = 8192
 
 /// In front of the literals of a clause: `size << 2 | flags`, and two words with a bit for each variable (modulo 64).
 const PREPARED_HEAD: u32 = 3
 const PREPARED_QUEUED: u32 = 1
+/// So far, no clause has a resolvent with this one that says anything.
+const PREPARED_BLOCKED: u32 = 2
 const PREPARED_NONE: u32 = U32_MAX
 
 pub struct Preprocessor {
@@ -119,11 +118,23 @@ struct Elimination {
     resolvent: Vec<Literal>
     /// How much of the trail is applied to the clauses.
     facts_len: u32 = 0
+    /// Variables whose clauses may have become blocked, for `PREPARE_ALL_BLOCKED`.
+    recheck: Vec<u32>
+    is_rechecked: Vec<bool>
+    limits: PrepareSettings
+    preserves_models: bool
+    deadline_ns: u64
 }
 
-fn Elimination.new(move clauses: Preprocessor, variables_len: u32) -> Elimination {
+fn Elimination.new(
+    move clauses: Preprocessor, variables_len: u32, limits: PrepareSettings, preserves_models: bool
+) -> Elimination {
     let count = variables_len.to_u64()
+    let deadline_ns = if limits.seconds_max == 0 { U64_MAX } else {
+        std.perf.now_ns() + (limits.seconds_max.to_u64() + 1) * 1_000_000_000
+    }
     let elimination = Elimination {
+        limits, preserves_models, deadline_ns, recheck: [], is_rechecked: Vec.filled(count, false)
         clauses, uses: Lists.new(), watches: Lists.new(), positive: Vec.filled(count, 0), negative: Vec.filled(count, 0)
         marks: Vec.filled(count, 0), order: Order.new(Settings {}), queue: Queue { items: [] }
         positive_uses: [], negative_uses: [], candidates: [], resolvent: []
@@ -138,10 +149,16 @@ fn Elimination.new(move clauses: Preprocessor, variables_len: u32) -> Eliminatio
 fn Solver.preprocess(mut solver: Solver) -> bool {
     let clauses = std.mem.replace(mut solver.preprocessor, Preprocessor.new())
     if !solver.propagate() { return false }
-    if clauses.clauses.len() <= ELIMINATION_CLAUSES_MAX {
+    let limits = solver.settings.prepare
+    assert limits.kind != PREPARE_NOTHING
+    if solver.removed.preserves_models { limits.kind = PREPARE_ELIMINATE }
+    if solver.settings.order == ORDER_DOMAIN { solver.freeze_heuristic() }
+    if solver.can_prepare(limits, clauses.clauses.len()) {
         if !solver.simplify_prepared(mut clauses) { return false }
         if !solver.propagate() { return false }
-        let elimination = Elimination.new(move clauses, solver.variables_len() + 1)
+        let elimination = Elimination.new(
+            move clauses, solver.variables_len() + 1, limits, solver.removed.preserves_models
+        )
         if !elimination.run(mut solver) { return false }
         clauses = std.mem.replace(mut elimination.clauses, Preprocessor.new())
     }
@@ -154,6 +171,29 @@ fn Solver.preprocess(mut solver: Solver) -> bool {
         if !solver.create_clause(mut literals, info_of(TYPE_STATIC), 0).is_ok() { return false }
     }
     true
+}
+
+/// The domain heuristic can only choose variables that are still there.
+fn Solver.freeze_heuristic(mut solver: Solver) {
+    for i in 0..solver.order.domain.entries.len() {
+        let entry = solver.order.domain.entries[i]
+        if !solver.is_false(entry.condition) { solver.set_frozen(entry.variable, true) }
+    }
+    for i in 0..solver.order.domain.default_atoms.len() {
+        solver.set_frozen(solver.order.domain.default_atoms[i].literal.variable(), true)
+    }
+}
+
+/// Whether there are not too many clauses or frozen variables.
+fn Solver.can_prepare(solver: Solver, limits: PrepareSettings, clauses_len: u64) -> bool {
+    if limits.clauses_max != 0 && clauses_len > limits.clauses_max.to_u64() { return false }
+    if limits.frozen_percent_max == 0 || solver.frozen_count == 0 { return true }
+    let frozen_len = solver.frozen_count
+    for literal in solver.assignment.trail {
+        if solver.flags_of(literal.variable()) & VARIABLE_FROZEN != 0 { frozen_len -= 1 }
+    }
+    let percent = frozen_len.to_f64() / solver.free_len().to_f64() * 100.0
+    !(percent > limits.frozen_percent_max.to_f64())
 }
 
 fn Solver.simplify_prepared(mut solver: Solver, mut clauses: Preprocessor) -> bool {
@@ -178,11 +218,16 @@ fn Elimination.run(mut elimination: Elimination, mut solver: Solver) -> bool {
     let round: u32 = 0
     while !elimination.queue.items.is_empty() || !elimination.order.heap.is_empty() {
         if !elimination.subsume_queued(mut solver) { return false }
-        if round == ELIMINATION_ROUNDS_MAX { return true }
+        if elimination.is_timed_out() { return true }
+        if elimination.limits.rounds_max != 0 && round == elimination.limits.rounds_max { return true }
         if !elimination.eliminate_variables(mut solver) { return false }
         round += 1
     }
     true
+}
+
+fn Elimination.is_timed_out(elimination: Elimination) -> bool {
+    elimination.deadline_ns != U64_MAX && std.perf.now_ns() >= elimination.deadline_ns
 }
 
 // Pass 1: clauses and their occurrences.
@@ -222,6 +267,9 @@ fn Elimination.remove_use(mut elimination: Elimination, literal: Literal, id: u3
 fn Elimination.requeue_variable(mut elimination: Elimination, solver: Solver, variable: u32) {
     if solver.flags_of(variable) & VARIABLE_FROZEN != 0 || solver.assignment.is_eliminated(variable) { return }
     elimination.order.update(variable)
+    if elimination.limits.kind != PREPARE_ALL_BLOCKED || elimination.is_rechecked[variable] { return }
+    elimination.recheck.push(variable)
+    elimination.is_rechecked[variable] = true
 }
 
 fn Elimination.queue_clause(mut elimination: Elimination, id: u32) {
@@ -262,7 +310,7 @@ fn Elimination.detach(mut elimination: Elimination, solver: Solver, id: u32) {
 
 /// The clause is not needed because of `variable`, which comes first in it afterwards.
 fn Elimination.detach_from(
-    mut elimination: Elimination, solver: Solver, id: u32, frees_id: bool, variable: u32
+    mut elimination: Elimination, mut solver: Solver, id: u32, frees_id: bool, variable: u32, is_blocked: bool
 ) {
     let clause = elimination.start_of(id)
     let _ = elimination.watches.remove(elimination.clauses.literal(clause, 0).variable(), id)
@@ -279,6 +327,10 @@ fn Elimination.detach_from(
     }
     elimination.clauses.swap(clause, 0, position)
     elimination.clauses.clauses[id] = PREPARED_NONE
+    if !solver.removed.is_kept { return }
+    let start = (clause + PREPARED_HEAD).to_u64()
+    let end = start + elimination.clauses.size(clause).to_u64()
+    solver.removed.push(elimination.clauses.words[start..end], is_blocked)
 }
 
 /// The clause holds without the literal, whose occurrence is removed already.
@@ -329,6 +381,7 @@ fn Elimination.apply_facts(mut elimination: Elimination, mut solver: Solver) -> 
         elimination.positive[variable] = 0
         elimination.negative[variable] = 0
         elimination.update_cost(variable)
+        elimination.is_rechecked[variable] = false
         elimination.marks[variable] = fact.false_value().to_u8()
     }
     assert solver.queue_len() == 0
@@ -341,6 +394,7 @@ fn Elimination.apply_facts(mut elimination: Elimination, mut solver: Solver) -> 
 fn Elimination.subsume_queued(mut elimination: Elimination, mut solver: Solver) -> bool {
     if !elimination.apply_facts(mut solver) { return false }
     while !elimination.queue.is_empty() {
+        if elimination.queue.front % CLAUSES_PER_CLOCK_CHECK == 0 && elimination.is_timed_out() { break }
         let id = elimination.queue.pop()
         let clause = elimination.start_of(id)
         if clause == PREPARED_NONE { continue }
@@ -442,44 +496,115 @@ fn Elimination.find_unmarked(elimination: Elimination, clause: u32, start: u32) 
 // Pass 3: resolution.
 
 fn Elimination.eliminate_variables(mut elimination: Elimination, mut solver: Solver) -> bool {
+    if !elimination.remove_all_blocked(mut solver) { return false }
+    let operations: u32 = 0
     while !elimination.order.heap.is_empty() {
         let variable = elimination.order.heap[0]
         elimination.order.pop()
-        let is_common = elimination.positive[variable] >= ELIMINATION_USES_MAX
-        if is_common && elimination.negative[variable] >= ELIMINATION_USES_MAX { continue }
-        if !elimination.eliminate(mut solver, variable) { return false }
+        if operations % OPERATIONS_PER_CLOCK_CHECK == 0 && elimination.is_timed_out() {
+            while !elimination.order.heap.is_empty() { elimination.order.pop() }
+            return true
+        }
+        operations += 1
+        let resolvents_max = elimination.uses_len(variable)
+        if !elimination.stays(variable) && !elimination.eliminate(mut solver, variable, resolvents_max) { return false }
+    }
+    elimination.limits.rounds_max != 0 || elimination.remove_all_blocked(mut solver)
+}
+
+/// Removes blocked clauses, and variables that have no other ones.
+fn Elimination.remove_all_blocked(mut elimination: Elimination, mut solver: Solver) -> bool {
+    let operations: u32 = 0
+    while !elimination.recheck.is_empty() {
+        let variable = elimination.recheck[elimination.recheck.len() - 1]
+        elimination.recheck.truncate(elimination.recheck.len() - 1)
+        elimination.is_rechecked[variable] = false
+        if operations % OPERATIONS_PER_CLOCK_CHECK == 0 && elimination.is_timed_out() {
+            elimination.recheck.clear()
+            return true
+        }
+        operations += 1
+        if !elimination.stays(variable) && !elimination.eliminate(mut solver, variable, 0) { return false }
     }
     true
 }
 
-/// Replaces the clauses with the variable by their resolvents if these are not more, or removes blocked ones.
-fn Elimination.eliminate(mut elimination: Elimination, mut solver: Solver, variable: u32) -> bool {
+/// Whether the variable is too common to be worth a try, or has values of its own in different answers.
+fn Elimination.stays(elimination: Elimination, variable: u32) -> bool {
+    let positive_len = elimination.positive[variable]
+    let negative_len = elimination.negative[variable]
+    let uses_max = elimination.limits.uses_max
+    if uses_max != 0 && positive_len >= uses_max && negative_len >= uses_max { return true }
+    elimination.preserves_models && (positive_len == 0 || negative_len == 0)
+}
+
+@derive(Copy)
+struct Resolved {
+    resolvents_max: u32
+    resolvents_len: u32 = 0
+    /// How many clauses with each sign of the variable are blocked. The positive ones are first in `positive_uses`.
+    positive_blocked: u32 = 0
+    negative_blocked: u32 = 0
+}
+
+/// Replaces the clauses with the variable by their resolvents if these are not too many, or removes blocked ones.
+fn Elimination.eliminate(
+    mut elimination: Elimination, mut solver: Solver, variable: u32, resolvents_max: u32
+) -> bool {
     if solver.value(variable) != VALUE_FREE { return true }
     assert solver.flags_of(variable) & VARIABLE_FROZEN == 0
-    let resolvents_max = elimination.uses_len(variable)
+    assert !solver.assignment.is_eliminated(variable)
     elimination.split_uses(variable)
-    let resolvents_len: u32 = 0
-    let blocked_len: u64 = 0
+    let resolved = elimination.resolve_uses(variable, resolvents_max)
+    if resolved.resolvents_len > resolvents_max {
+        elimination.remove_blocked(mut solver, variable, resolved)
+    } else if !elimination.replace_by_resolvents(mut solver, variable, resolved.resolvents_len) {
+        return false
+    }
+    elimination.limits.rounds_max != 0 || elimination.subsume_queued(mut solver)
+}
+
+fn Elimination.resolve_uses(mut elimination: Elimination, variable: u32, resolvents_max: u32) -> Resolved {
+    let resolved = Resolved { resolvents_max }
+    if elimination.limits.kind == PREPARE_ALL_BLOCKED {
+        resolved.negative_blocked = elimination.negative_uses.len().to_u32()
+        for i in 0..elimination.negative_uses.len() {
+            let clause = elimination.start_of(elimination.negative_uses[i])
+            elimination.clauses.set_flag(clause, PREPARED_BLOCKED, true)
+        }
+    }
     elimination.candidates.clear()
     for i in 0..elimination.positive_uses.len() {
         let id = elimination.positive_uses[i]
-        let is_blocked = elimination.resolve_all(id, variable, resolvents_max, mut resolvents_len)
-        if is_blocked {
-            elimination.positive_uses[blocked_len] = id
-            blocked_len += 1
+        if elimination.resolve_all(id, variable, mut resolved) {
+            elimination.positive_uses[resolved.positive_blocked] = id
+            resolved.positive_blocked += 1
         }
+        if elimination.limits.kind == PREPARE_ELIMINATE && resolved.resolvents_len > resolvents_max { break }
     }
-    if resolvents_len > resolvents_max {
-        for i in 0..blocked_len {
-            elimination.detach_from(solver, elimination.positive_uses[i], false, variable)
-        }
-        return true
+    resolved
+}
+
+fn Elimination.remove_blocked(mut elimination: Elimination, mut solver: Solver, variable: u32, resolved: Resolved) {
+    for i in 0..resolved.positive_blocked {
+        elimination.detach_from(mut solver, elimination.positive_uses[i], false, variable, true)
     }
+    if resolved.negative_blocked == 0 { return }
+    for i in 0..elimination.negative_uses.len() {
+        let id = elimination.negative_uses[i]
+        if !elimination.clauses.has_flag(elimination.start_of(id), PREPARED_BLOCKED) { continue }
+        elimination.detach_from(mut solver, id, false, variable, true)
+    }
+}
+
+fn Elimination.replace_by_resolvents(
+    mut elimination: Elimination, mut solver: Solver, variable: u32, resolvents_len: u32
+) -> bool {
     solver.assignment.eliminate(variable)
     let reused = resolvents_len
     for i in 0..elimination.uses.len(variable) {
         let id = elimination.uses.at(variable, i) >> 1
-        elimination.detach_from(solver, id, reused > 0, variable)
+        elimination.detach_from(mut solver, id, reused > 0, variable, false)
         if reused > 0 { reused -= 1 }
     }
     for i in 0u32..(elimination.candidates.len() / 2).to_u32() {
@@ -490,6 +615,7 @@ fn Elimination.eliminate(mut elimination: Elimination, mut solver: Solver, varia
     assert elimination.uses_len(variable) == 0
     elimination.uses.release(variable)
     elimination.watches.release(variable)
+    elimination.is_rechecked[variable] = false
     true
 }
 
@@ -509,21 +635,26 @@ fn Elimination.split_uses(mut elimination: Elimination, variable: u32) {
     elimination.uses.truncate(variable, kept)
 }
 
-/// Whether the clause has no resolvent that says anything.
-fn Elimination.resolve_all(
-    mut elimination: Elimination, id: u32, variable: u32, resolvents_max: u32, mut resolvents_len: u32
-) -> bool {
+/// Whether the clause is blocked: it has no resolvent that says anything.
+fn Elimination.resolve_all(mut elimination: Elimination, id: u32, variable: u32, mut resolved: Resolved) -> bool {
     let left = elimination.start_of(id)
-    let is_blocked = true
+    let is_blocked = elimination.limits.kind != PREPARE_ELIMINATE
     elimination.mark_all(left)
     for other in elimination.negative_uses {
         let right = elimination.start_of(other)
         if elimination.is_trivial(right, variable) { continue }
         is_blocked = false
-        resolvents_len += 1
-        if resolvents_len > resolvents_max { break }
-        elimination.candidates.push(left)
-        elimination.candidates.push(right)
+        if elimination.clauses.has_flag(right, PREPARED_BLOCKED) {
+            elimination.clauses.set_flag(right, PREPARED_BLOCKED, false)
+            resolved.negative_blocked -= 1
+        }
+        resolved.resolvents_len += 1
+        if resolved.resolvents_len <= resolved.resolvents_max {
+            elimination.candidates.push(left)
+            elimination.candidates.push(right)
+        } else if resolved.negative_blocked == 0 {
+            break
+        }
     }
     elimination.unmark_all(left)
     is_blocked

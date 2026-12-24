@@ -8,6 +8,7 @@ fn RunOptions.apply(mut options: RunOptions, option: u64, value: str) -> bool {
     if group == GROUP_PROGRAM { return apply_program_option(name, value, mut options.solve.program) }
     if group == GROUP_SOLVING { return apply_solving_option(name, value, mut options.solve) }
     if group == GROUP_HEURISTIC { return apply_heuristic_option(name, value, mut options.solve.settings) }
+    if group == GROUP_PREPARE { return apply_prepare_option(value, mut options.solve.settings.prepare) }
     if group == GROUP_LOOKBACK { return apply_lookback_option(name, value, mut options.solve.settings) }
     if group == GROUP_RESTART { return apply_restart_option(name, value, mut options.solve.settings) }
     if group == GROUP_DELETION { return apply_deletion_option(name, value, mut options.solve.settings) }
@@ -21,6 +22,32 @@ fn RunOptions.apply(mut options: RunOptions, option: u64, value: str) -> bool {
 fn apply_flag(value: str, mut flag: bool) -> bool {
     flag = is_on(value)
     flag || is_off(value)
+}
+
+/// Numbers that do not fit into the fields of clasp count as 0.
+const PREPARE_LIMITS_MAX: [u32; 5] = [(1 << 11) - 1, (1 << 16) - 1, (1 << 12) - 1, (1 << 7) - 1, (1 << 16) - 1]
+
+/// `2,iter=20,occ=25,time=240`. A limit without a name is the one after the last.
+fn apply_prepare_option(value: str, mut prepare: clok.solve.PrepareSettings) -> bool {
+    let cursor = cursor_of(value)
+    prepare = clok.solve.PrepareSettings {}
+    if cursor.is_off() { return true }
+    prepare.kind = cursor.next_u32_up_to(clok.solve.PREPARE_ALL_BLOCKED)
+    let limits: [u32; 5] = [0, 0, 0, 0, 4000]
+    let index: u32 = 0
+    while cursor.has_more() {
+        index = cursor.next_key_or("iter,occ,time,frozen,size", index)
+        if index >= 5 { return false }
+        let limit = cursor.next_u32()
+        limits[index] = if limit <= PREPARE_LIMITS_MAX[index] { limit } else { 0 }
+        index += 1
+    }
+    prepare.rounds_max = limits[0]
+    prepare.uses_max = limits[1]
+    prepare.seconds_max = limits[2]
+    prepare.frozen_percent_max = limits[3]
+    prepare.clauses_max = limits[4] * 1000
+    cursor.is_done()
 }
 
 const EQUIVALENCE_PASSES_MAX: u32 = (1 << 26) - 1

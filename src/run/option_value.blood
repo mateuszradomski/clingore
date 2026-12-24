@@ -88,6 +88,22 @@ fn ValueCursor.next_u32_up_to(mut cursor: ValueCursor, max: u32) -> u32 {
     if cursor.is_valid { number } else { 0 }
 }
 
+/// Reads the name in front of the next item, as in `name=1` or `name:1`. Returns its place in the list.
+fn ValueCursor.next_key_or(mut cursor: ValueCursor, names: str, fallback: u32) -> u32 {
+    let rest = cursor.clone()
+    let item = rest.next_text()
+    let end = item.find("=") ?? item.find(":") ?? item.len()
+    if end == item.len() { return fallback }
+    let .Some(index) = index_of_name(names, item[0..end].clone()) else {
+        cursor.refuse()
+        return 0
+    }
+    cursor.begin_item()
+    cursor.at += end + 1
+    cursor.is_after_item = false
+    index
+}
+
 fn ValueCursor.next_f64(mut cursor: ValueCursor) -> f64 {
     let text = cursor.next_text()
     std.num.parse_f64(text) catch {

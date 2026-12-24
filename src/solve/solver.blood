@@ -147,6 +147,7 @@ pub struct Solver {
     pub preprocessor: Preprocessor
     pub model: Vec<u8>
     pub lower_bound: i64 = I64_MIN
+    pub removed: RemovedClauses
     pub lower_level: u32 = 0
 }
 
@@ -162,6 +163,7 @@ pub fn Solver.new(settings: Settings) -> Solver {
     }
     let sentinel = solver.add_variable(VARIABLE_FROZEN)
     assert sentinel == 0
+        removed: RemovedClauses.new()
     solver.frozen_count = 0
     solver.assignment.resize(1)
     solver.assignment.assigned[0] = SEEN_BOTH | VALUE_TRUE

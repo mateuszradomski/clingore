@@ -165,12 +165,49 @@ pub struct DynamicRestarts {
     pub factor: f64 = 0.7
     /// Above this average LBD, levels count instead; 0 turns that off.
     pub lbd_limit: u32 = 0
+    pub fast_average: u32 = AVERAGE_SIMPLE
+    /// When the fast average does not start anew: 1 after a restart, 2 after one that was blocked, 3 always.
+    pub kept: u32 = 0
+    pub slow_average: u32 = AVERAGE_SIMPLE
+    pub slow_window: u32 = 0
+}
+
+/// `--block-restarts`
+@derive(Copy)
+pub struct BlockedRestarts {
+    /// 0 turns it off.
+    pub window: u32 = 0
+    pub percent: u32 = 140
+    /// Conflicts before the first one that can block a restart.
+    pub first: u32 = 10000
+    pub average: u32 = AVERAGE_EXPONENTIAL
+}
+
+/// What to do before the search with clauses and variables that no other constraint needs.
+pub const PREPARE_NOTHING: u32 = 0
+pub const PREPARE_ELIMINATE: u32 = 1
+/// Also remove clauses that only exclude answers, as long as that is cheap to see.
+pub const PREPARE_BLOCKED: u32 = 2
+pub const PREPARE_ALL_BLOCKED: u32 = 3
+
+/// `--sat-prepro`. A limit of 0 is none.
+@derive(Copy)
+pub struct PrepareSettings {
+    pub kind: u32 = PREPARE_NOTHING
+    pub rounds_max: u32 = 0
+    /// A variable with this many occurrences of both signs stays.
+    pub uses_max: u32 = 0
+    pub seconds_max: u32 = 0
+    /// Nothing happens if more of the free variables have to stay anyway.
+    pub frozen_percent_max: u32 = 0
+    pub clauses_max: u32 = 4_000_000
 }
 
 /// The default is what clasp calls `tweety`.
 @derive(Copy)
 pub struct Settings {
     pub seed: u32 = 1
+    pub prepare: PrepareSettings = PrepareSettings {}
 
     pub order: u32 = ORDER_VSIDS
     pub decay: u32 = 92
@@ -237,6 +274,7 @@ pub struct Settings {
 fn tester_settings() -> Settings {
     Settings {
         decay: 0, score_other: OTHER_NONE, save_progress: 20, watches: WATCH_RANDOM, reverse_arcs: 2
+        prepare: PrepareSettings { kind: PREPARE_BLOCKED, rounds_max: 10, uses_max: 25, seconds_max: 240 }
         contraction: 600, loops: LOOPS_COMMON
         dynamic_restarts: DynamicRestarts { is_enabled: true, window: 100, factor: 0.7 }, are_restarts_local: false
         counter_restarts: 7, counter_bump: 1023

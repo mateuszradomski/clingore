@@ -14,6 +14,7 @@ pub const GROUP_APPLICATION: u32 = 8
 pub const GROUP_IGNORED: u32 = 9
 /// Refused: without them, something the user asked for would be missing.
 pub const GROUP_UNSUPPORTED: u32 = 10
+pub const GROUP_PREPARE: u32 = 11
 
 pub struct OptionSpec {
     pub name: str
@@ -40,7 +41,7 @@ pub const OPTIONS: [OptionSpec; 108] = [
     OptionSpec { name: "parse-maxsat", is_negatable: true, group: GROUP_IGNORED, help: "Treat dimacs input as MaxSAT problem" },
     OptionSpec { name: "share", argument: "<arg>", is_negatable: true, group: GROUP_IGNORED, help: "Configure physical sharing of constraints" },
     OptionSpec { name: "learn-explicit", group: GROUP_IGNORED, help: "Do not use Short Implication Graph for learning" },
-    OptionSpec { name: "sat-prepro", argument: "<arg>", implicit: "2", is_negatable: true, group: GROUP_IGNORED, help: "Run SatELite-like preprocessing" },
+    OptionSpec { name: "sat-prepro", argument: "<arg>", implicit: "2", is_negatable: true, group: GROUP_PREPARE, help: "Run SatELite-like preprocessing" },
     OptionSpec { name: "trans-ext", argument: "<mode>", is_negatable: true, group: GROUP_PROGRAM, help: "Configure handling of extended rules {all|choice|card|weight|scc|integ|dynamic}" },
     OptionSpec { name: "eq", argument: "<n>", group: GROUP_PROGRAM, help: "Run equivalence preprocessing for at most <n> iterations (-1=run to fixpoint)" },
     OptionSpec { name: "backprop", is_negatable: true, group: GROUP_PROGRAM, help: "Use backpropagation in ASP-preprocessing" },
