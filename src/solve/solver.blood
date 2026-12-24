@@ -192,20 +192,20 @@ pub fn Solver.add_variable(mut solver: Solver, flags: u32) -> u32 {
     variable
 }
 
-@inline
+@inline(always)
 pub fn Solver.problem_variables(solver: Solver) -> u32 { (solver.variables.len() - 1).to_u32() }
 
 /// Without variable 0.
-@inline
+@inline(always)
 pub fn Solver.variables_len(solver: Solver) -> u32 { solver.assignment.variables_len() - 1 }
 
-@inline
+@inline(always)
 pub fn Solver.is_auxiliary(solver: Solver, variable: u32) -> bool { variable >= solver.variables.len() }
 
-@inline
+@inline(always)
 pub fn Solver.has_variable(solver: Solver, variable: u32) -> bool { variable < solver.assignment.variables_len() }
 
-@inline
+@inline(always)
 pub fn Solver.flags_of(solver: Solver, variable: u32) -> u32 {
     if variable < solver.variables.len() { solver.variables[variable].to_u32() } else { 0 }
 }
@@ -225,25 +225,25 @@ pub fn Solver.set_frozen(mut solver: Solver, variable: u32, is_frozen: bool) {
 
 // Pass 2: the assignment.
 
-@inline
+@inline(always)
 pub fn Solver.value(solver: Solver, variable: u32) -> u32 { solver.assignment.assigned[variable] & 3 }
 
-@inline
+@inline(always)
 pub fn Solver.is_true(solver: Solver, literal: Literal) -> bool {
     solver.assignment.value(literal.variable()) == literal.true_value()
 }
 
-@inline
+@inline(always)
 pub fn Solver.is_false(solver: Solver, literal: Literal) -> bool {
     solver.assignment.value(literal.variable()) == literal.false_value()
 }
 
-@inline
+@inline(always)
 pub fn Solver.is_free(solver: Solver, literal: Literal) -> bool {
     solver.assignment.value(literal.variable()) == VALUE_FREE
 }
 
-@inline
+@inline(always)
 pub fn Solver.level_of(solver: Solver, literal: Literal) -> u32 { solver.assignment.level(literal.variable()) }
 
 /// Its value if that is decided for good.
@@ -251,80 +251,80 @@ pub fn Solver.top_value(solver: Solver, variable: u32) -> u32 {
     if solver.assignment.level(variable) == 0 { solver.value(variable) } else { VALUE_FREE }
 }
 
-@inline
+@inline(always)
 pub fn Solver.reason_of(solver: Solver, literal: Literal) -> Antecedent {
     solver.assignment.reasons[literal.variable()]
 }
 
-@inline
+@inline(always)
 pub fn Solver.set_reason(mut solver: Solver, literal: Literal, antecedent: Antecedent) {
     solver.assignment.reasons[literal.variable()] = antecedent
 }
 
-@inline
+@inline(always)
 pub fn Solver.trail_len(solver: Solver) -> u32 { solver.assignment.trail.len().to_u32() }
 
-@inline
+@inline(always)
 pub fn Solver.queue_len(solver: Solver) -> u32 { solver.trail_len() - solver.assignment.front }
 
 /// Without variable 0, which is never on the trail.
-@inline
+@inline(always)
 pub fn Solver.free_len(solver: Solver) -> u32 {
     solver.assignment.variables_len() - (solver.trail_len() + solver.assignment.eliminated_count) - 1
 }
 
 /// Whether conflict analysis has seen the variable with either sign.
-@inline
+@inline(always)
 pub fn Solver.is_seen(solver: Solver, variable: u32) -> bool {
     solver.assignment.assigned[variable] & SEEN_BOTH != 0
 }
 
-@inline
+@inline(always)
 pub fn Solver.is_literal_seen(solver: Solver, literal: Literal) -> bool {
     solver.assignment.assigned[literal.variable()] & literal.true_value() << 2 != 0
 }
 
-@inline
+@inline(always)
 pub fn Solver.mark_seen(mut solver: Solver, variable: u32) {
     solver.assignment.assigned[variable] = solver.assignment.assigned[variable] | SEEN_BOTH
 }
 
-@inline
+@inline(always)
 pub fn Solver.mark_literal_seen(mut solver: Solver, literal: Literal) {
     let variable = literal.variable()
     solver.assignment.assigned[variable] = solver.assignment.assigned[variable] | literal.true_value() << 2
 }
 
-@inline
+@inline(always)
 pub fn Solver.clear_seen(mut solver: Solver, variable: u32) {
     solver.assignment.assigned[variable] = solver.assignment.assigned[variable] & (U32_MAX ^ SEEN_BOTH)
 }
 
 // Pass 3: levels.
 
-@inline
+@inline(always)
 pub fn Solver.level(solver: Solver) -> u32 { solver.levels.len().to_u32() }
 
 /// The first position on the trail of a level from 1.
-@inline
+@inline(always)
 pub fn Solver.level_start(solver: Solver, level: u32) -> u32 { solver.levels[level - 1].trail_start }
 
-@inline
+@inline(always)
 pub fn Solver.decision(solver: Solver, level: u32) -> Literal {
     solver.assignment.trail[solver.levels[level - 1].trail_start]
 }
 
-@inline
+@inline(always)
 pub fn Solver.has_conflict(solver: Solver) -> bool { solver.conflict.len() > 0 }
 
 /// Whether search is over rather than in a conflict that analysis could resolve.
-@inline
+@inline(always)
 pub fn Solver.has_stop_conflict(solver: Solver) -> bool {
     solver.has_conflict() && solver.conflict[0] == LITERAL_FALSE
 }
 
 /// How far the jump that is under way goes back.
-@inline
+@inline(always)
 pub fn Solver.jump_target(solver: Solver) -> u32 { solver.level() - solver.jump }
 
 pub fn Solver.add_undo(mut solver: Solver, level: u32, reference: Reference) {
@@ -348,7 +348,7 @@ pub fn Solver.remove_undo(mut solver: Solver, level: u32, reference: Reference) 
 }
 
 /// Whether there was no conflict. The literal is true afterwards or was false before.
-@inline
+@inline(always)
 pub fn Solver.force(mut solver: Solver, literal: Literal, antecedent: Antecedent) -> bool {
     let level = solver.levels.len().to_u32()
     if solver.assignment.assign(literal, level, antecedent) { return true }
@@ -356,7 +356,7 @@ pub fn Solver.force(mut solver: Solver, literal: Literal, antecedent: Antecedent
     false
 }
 
-@inline
+@inline(always)
 pub fn Solver.force_fact(mut solver: Solver, literal: Literal) -> bool {
     solver.force_at(literal, 0, because_one(LITERAL_TRUE))
 }
@@ -601,7 +601,7 @@ fn is_tagged(mut solver: Solver, reference: Reference) -> bool {
 
 // Pass 5: watches.
 
-@inline
+@inline(always)
 pub fn Solver.watch(mut solver: Solver, literal: Literal, reference: Reference, data: u32) {
     solver.other_watches.push_pair(literal.id(), reference.code, data)
 }

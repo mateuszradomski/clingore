@@ -62,7 +62,7 @@ pub fn Order.resize(mut order: Order, count: u32) {
     order.domain.resize(count)
 }
 
-@inline
+@inline(always)
 fn Order.is_better(order: Order, left: u32, right: u32) -> bool {
     if order.kind == ORDER_DOMAIN && order.levels[left] != order.levels[right] {
         return order.levels[left] > order.levels[right]
@@ -102,7 +102,7 @@ fn Order.sift_down(mut order: Order, position: u32) {
     order.positions[variable] = at
 }
 
-@inline
+@inline(always)
 fn Order.is_queued(order: Order, variable: u32) -> bool { order.positions[variable] != NOT_QUEUED }
 
 fn Order.push(mut order: Order, variable: u32) {
@@ -153,7 +153,7 @@ fn Order.clear_queue(mut order: Order) {
     for i in 0..order.positions.len() { order.positions[i] = NOT_QUEUED }
 }
 
-@inline
+@inline(always)
 pub fn Order.bump(mut order: Order, variable: u32, factor: f64) {
     if order.kind == ORDER_NONE { return }
     let scaled = factor

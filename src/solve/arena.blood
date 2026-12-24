@@ -59,8 +59,8 @@ pub fn Arena.release(mut arena: Arena, start: u32, words: u32) {
     arena.free[class] = start
 }
 
-@inline
+@inline(always)
 pub fn Arena.literal(arena: Arena, at: u32) -> Literal { Literal { code: arena.words[at] } }
 
-@inline
+@inline(always)
 fn literal_at(words: [u32], at: u32) -> Literal { Literal { code: words[at] } }

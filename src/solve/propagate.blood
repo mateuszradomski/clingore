@@ -121,65 +121,76 @@ fn Solver.propagate_ternary(mut solver: Solver, literal: Literal) -> bool {
     true
 }
 
-/// Two of the first three literals of a clause are watched, and one of them is now false. Finds another, or the other
-/// watched literal is implied. This is the hottest loop, and takes slices because their addresses stay in registers.
+/// Two of the first three literals of a clause are watched, and one of them is now false. Most often, the other one is
+/// true. This is the hottest loop, and takes slices because their addresses stay in registers.
 fn propagate_clauses(
     mut words: [u32], mut watches: Lists, mut assigned: [u32], mut reasons: [Antecedent], mut trail: Vec<Literal>,
     literal: Literal, level: u32
 ) -> ClauseConflict {
-    let list = literal.id()
-    let span = watches.spans[list]
+    let span = watches.spans[literal.id()]
     let end = span.start + span.len
     let kept = span.start
-    let at = span.start
     let falsified = literal.not()
-    while at < end {
+    for at in span.start..end {
         let code = watches.words[at]
-        at += 1
-        let reference = Reference { code }
-        let head = reference.offset() + CLAUSE_HEAD
-        let is_second: u32 = if words[head + 1] >> 1 == falsified.code >> 1 { 1 } else { 0 }
-        let other = literal_at(words, head + 1 - is_second)
-        let other_value = assigned[other.variable()] & 3
-        if other_value == other.true_value() {
-            watches.words[kept] = code
-            kept += 1
-            continue
-        }
-        let third = literal_at(words, head + 2)
-        let watched = third
-        if (assigned[third.variable()] & 3) != third.false_value() {
-            words[head + 2] = falsified.code
-        } else {
-            watched = replace_from_tail(mut words, assigned, reference.offset(), falsified)
-        }
-        if !watched.is_sentinel() {
-            words[head + is_second] = watched.code
-            watches.push(watched.not().id(), code)
-            continue
+        let first = (code >> 4 << 2 | CLAUSE_HEAD).to_u64()
+        let head = words[first..first + 2]
+        // The other watched literal, up to its mark. Looking which one it is would be a branch that the processor can
+        // only guess.
+        let other = Literal { code: head[0] ^ head[1] ^ falsified.code }
+        if assigned[other.variable()] & 3 != other.true_value() {
+            let outcome = watch_another(
+                mut words, mut watches, mut assigned, mut reasons, mut trail, Reference { code }, other, falsified, level
+            )
+            if outcome == WATCH_MOVED { continue }
+            if outcome == WATCH_CONFLICT {
+                watches.keep_rest(literal.id(), at, kept)
+                return ClauseConflict { is_conflict: true, failed: other.unflagged(), reference: Reference { code } }
+            }
         }
         watches.words[kept] = code
         kept += 1
-        if other_value == VALUE_FREE {
-            assigned[other.variable()] = level << 4 | other.true_value()
-            reasons[other.variable()] = because_of(reference)
-            trail.push(other.unflagged())
-            continue
-        }
-        while at < end {
-            watches.words[kept] = watches.words[at]
-            kept += 1
-            at += 1
-        }
-        watches.spans[list].len = kept - span.start
-        return ClauseConflict { is_conflict: true, failed: other, reference }
     }
-    watches.spans[list].len = kept - span.start
+    watches.spans[literal.id()].len = kept - span.start
     NO_CLAUSE_CONFLICT
 }
 
+const WATCH_MOVED: u32 = 0
+const WATCH_IMPLIED: u32 = 1
+const WATCH_CONFLICT: u32 = 2
+
+/// Watches a literal that is not false instead of the false one. If there is none, the other watched literal is implied.
+///
+/// This is not really cold, but then the compiler keeps the registers for the loop that calls it.
+@cold
+fn watch_another(
+    mut words: [u32], mut watches: Lists, mut assigned: [u32], mut reasons: [Antecedent], mut trail: Vec<Literal>,
+    reference: Reference, other: Literal, falsified: Literal, level: u32
+) -> u32 {
+    let clause = reference.offset()
+    let head = clause + CLAUSE_HEAD
+    let watched = literal_at(words, head + 2)
+    if assigned[watched.variable()] & 3 != watched.false_value() {
+        words[head + 2] = falsified.code
+    } else {
+        watched = replace_from_tail(mut words, assigned, clause, falsified)
+    }
+    if !watched.is_sentinel() {
+        let is_second: u32 = if words[head + 1] ^ falsified.code < 2 { 1 } else { 0 }
+        words[head + is_second] = watched.code
+        watches.push(watched.not().id(), reference.code)
+        return WATCH_MOVED
+    }
+    let variable = other.variable()
+    if assigned[variable] & 3 != VALUE_FREE { return WATCH_CONFLICT }
+    assigned[variable] = level << 4 | other.true_value()
+    reasons[variable] = because_of(reference)
+    trail.push(other.unflagged())
+    WATCH_IMPLIED
+}
+
 /// Swaps a literal after the first three that is not false with `falsified` and gives it back, or `LITERAL_TRUE`.
-@inline
+@inline(always)
 fn replace_from_tail(mut words: [u32], assigned: [u32], clause: u32, falsified: Literal) -> Literal {
     let local = words[clause]
     if local & CLAUSE_LONG == 0 {

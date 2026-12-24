@@ -29,16 +29,16 @@ pub fn Assignment.new() -> Assignment {
     Assignment { trail: [], assigned: [], reasons: [], phases: [] }
 }
 
-@inline
+@inline(always)
 pub fn Assignment.value(assignment: Assignment, variable: u32) -> u32 { assignment.assigned[variable] & 3 }
 
-@inline
+@inline(always)
 pub fn Assignment.level(assignment: Assignment, variable: u32) -> u32 { assignment.assigned[variable] >> 4 }
 
-@inline
+@inline(always)
 pub fn Assignment.variables_len(assignment: Assignment) -> u32 { assignment.assigned.len().to_u32() }
 
-@inline
+@inline(always)
 pub fn Assignment.is_eliminated(assignment: Assignment, variable: u32) -> bool {
     assignment.assigned[variable] >= ELIMINATED
 }
@@ -60,7 +60,7 @@ pub fn Assignment.resize(mut assignment: Assignment, count: u32) {
 }
 
 /// Needs a free variable.
-@inline
+@inline(always)
 pub fn Assignment.put(mut assignment: Assignment, literal: Literal, level: u32, antecedent: Antecedent) {
     let variable = literal.variable()
     assignment.assigned[variable] = level << 4 | literal.true_value()
@@ -69,7 +69,7 @@ pub fn Assignment.put(mut assignment: Assignment, literal: Literal, level: u32, 
 }
 
 /// Whether the literal is true now.
-@inline
+@inline(always)
 pub fn Assignment.assign(mut assignment: Assignment, literal: Literal, level: u32, antecedent: Antecedent) -> bool {
     let value = assignment.value(literal.variable())
     if value == VALUE_FREE {
@@ -102,14 +102,14 @@ pub fn Assignment.undo_trail(mut assignment: Assignment, start: u32, should_save
     assignment.front = start
 }
 
-@inline
+@inline(always)
 pub fn Assignment.undo_last(mut assignment: Assignment) {
     let last = assignment.trail.len() - 1
     assignment.assigned[assignment.trail[last].variable()] = 0
     assignment.trail.truncate(last)
 }
 
-@inline
+@inline(always)
 pub fn Assignment.phase(assignment: Assignment, variable: u32) -> u32 {
     if variable < assignment.phases.len() { assignment.phases[variable].to_u32() } else { 0 }
 }

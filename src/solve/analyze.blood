@@ -58,10 +58,10 @@ pub fn Solver.backtrack(mut solver: Solver) -> bool {
     false
 }
 
-@inline
+@inline(always)
 fn Solver.has_level(solver: Solver, level: u32) -> bool { level > 0 && solver.levels[level - 1].is_marked }
 
-@inline
+@inline(always)
 fn Solver.set_level_mark(mut solver: Solver, level: u32, is_marked: bool) {
     if level > 0 { solver.levels[level - 1].is_marked = is_marked }
 }
@@ -152,7 +152,7 @@ fn Solver.last_resolvent(solver: Solver, subsumed: Reference, last: Reference) -
     if solver.learned.len() <= solver.conflict.len() + 1 { clause_or_none(last) } else { NO_REFERENCE }
 }
 
-@inline
+@inline(always)
 fn clause_or_none(reference: Reference) -> Reference {
     if reference.kind() == KIND_CLAUSE { reference } else { NO_REFERENCE }
 }
@@ -273,7 +273,7 @@ priv fn Solver.minimize_learned(mut solver: Solver, mut removed: Vec<Literal>) -
 }
 
 /// Whether minimization looks at such a reason.
-@inline
+@inline(always)
 fn Solver.is_minimized_through(solver: Solver, antecedent: Antecedent) -> bool {
     !antecedent.is_null() && solver.settings.antecedents.to_u64() <= antecedent.tag()
 }
@@ -305,14 +305,14 @@ priv fn Solver.is_removable(mut solver: Solver, literal: Literal) -> bool {
     state == EPOCH_REMOVABLE
 }
 
-@inline
+@inline(always)
 fn Solver.epoch_state(solver: Solver, variable: u32) -> u32 {
     let epoch = solver.epoch[variable]
     if epoch <= solver.epoch_open { EPOCH_OPEN } else { epoch - solver.epoch_open }
 }
 
 /// Whether a true literal is part of the learned clause, or might be implied by it: then it is on the list.
-@inline
+@inline(always)
 fn Solver.is_covered(mut solver: Solver, literal: Literal) -> bool {
     if solver.is_seen(literal.variable()) { return true }
     if !solver.settings.is_minimization_recursive || !solver.has_level(solver.level_of(literal)) { return false }

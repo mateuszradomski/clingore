@@ -10,16 +10,16 @@ pub struct WeightedSum {
     pub reach: i64 = 0
 }
 
-@inline
+@inline(always)
 pub fn WeightedSum.len(sum: WeightedSum) -> u64 { sum.literals.len() - sum.start }
 
-@inline
+@inline(always)
 pub fn WeightedSum.is_true(sum: WeightedSum) -> bool { sum.bound <= 0 }
 
-@inline
+@inline(always)
 pub fn WeightedSum.is_false(sum: WeightedSum) -> bool { sum.reach < sum.bound }
 
-@inline
+@inline(always)
 pub fn WeightedSum.has_weights(sum: WeightedSum) -> bool {
     sum.len() > 0 && sum.literals[sum.start].weight > 1
 }

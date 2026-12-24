@@ -150,13 +150,13 @@ fn store_weight(
     reference
 }
 
-@inline
+@inline(always)
 fn weight_flags(solver: Solver, block: u32) -> u32 { solver.arena.words[block + WEIGHT_FLAGS] }
 
-@inline
+@inline(always)
 fn is_weighted(solver: Solver, block: u32) -> bool { weight_flags(solver, block) & WEIGHT_WEIGHTED != 0 }
 
-@inline
+@inline(always)
 fn active_of(solver: Solver, block: u32) -> u32 { weight_flags(solver, block) & WEIGHT_ACTIVE }
 
 fn set_active(mut solver: Solver, block: u32, active: u32) {
@@ -172,11 +172,11 @@ fn set_watched(mut solver: Solver, block: u32, watched: u32) {
     solver.arena.words[block + WEIGHT_FLAGS] = kept | watched << WEIGHT_WATCHED_SHIFT
 }
 
-@inline
+@inline(always)
 fn weight_size(solver: Solver, block: u32) -> u32 { solver.arena.words[block + WEIGHT_SIZE] }
 
 /// Where the literal is in the arena.
-@inline
+@inline(always)
 fn weight_at(solver: Solver, block: u32, index: u32) -> u32 {
     let cap = solver.arena.words[block + WEIGHT_CAP]
     if is_weighted(solver, block) {
@@ -193,38 +193,38 @@ fn set_weight_literal(mut solver: Solver, block: u32, index: u32, literal: Liter
 }
 
 /// What makes the constraint `which` true, if that happens to the literal.
-@inline
+@inline(always)
 fn weight_literal(solver: Solver, block: u32, index: u32, which: u32) -> Literal {
     Literal { code: solver.arena.words[weight_at(solver, block, index)] ^ which << 1 }
 }
 
-@inline
+@inline(always)
 fn weight_of(solver: Solver, block: u32, index: u32) -> i32 {
     if !is_weighted(solver, block) { return 1 }
     solver.arena.words[weight_at(solver, block, index) + 1].cast_signed()
 }
 
-@inline
+@inline(always)
 fn bound_of(solver: Solver, block: u32, which: u32) -> i32 {
     solver.arena.words[block + WEIGHT_BOUND + which].cast_signed()
 }
 
-@inline
+@inline(always)
 fn set_bound(mut solver: Solver, block: u32, which: u32, bound: i32) {
     solver.arena.words[block + WEIGHT_BOUND + which] = bound.cast_unsigned()
 }
 
-@inline
+@inline(always)
 fn is_weight_seen(solver: Solver, block: u32, index: u32) -> bool {
     solver.arena.words[block + WEIGHT_UNDO + index] & 1 != 0
 }
 
-@inline
+@inline(always)
 fn toggle_weight_seen(mut solver: Solver, block: u32, index: u32) {
     solver.arena.words[block + WEIGHT_UNDO + index] = solver.arena.words[block + WEIGHT_UNDO + index] ^ 1
 }
 
-@inline
+@inline(always)
 fn undo_start(solver: Solver, block: u32) -> u32 { if is_weighted(solver, block) { 1 } else { 0 } }
 
 /// The literals before this index are decided or too light to be implied.

@@ -34,7 +34,7 @@ pub fn Lists.resize(mut lists: Lists, count: u32) {
     while lists.spans.len() < count { lists.spans.push(SPAN_EMPTY) }
 }
 
-@inline
+@inline(always)
 pub fn Lists.push(mut lists: Lists, list: u32, word: u32) {
     let span = lists.spans[list]
     if span.len == span.cap {
@@ -45,7 +45,7 @@ pub fn Lists.push(mut lists: Lists, list: u32, word: u32) {
     lists.spans[list].len = span.len + 1
 }
 
-@inline
+@inline(always)
 pub fn Lists.push_pair(mut lists: Lists, list: u32, first: u32, second: u32) {
     let span = lists.spans[list]
     if span.len + 2 > span.cap {
@@ -94,17 +94,17 @@ pub fn Lists.release(mut lists: Lists, list: u32) {
     lists.spans[list] = SPAN_EMPTY
 }
 
-@inline
+@inline(always)
 pub fn Lists.len(lists: Lists, list: u32) -> u32 { lists.spans[list].len }
 
-@inline
+@inline(always)
 pub fn Lists.at(lists: Lists, list: u32, index: u32) -> u32 {
     let span = lists.spans[list]
     assert index < span.len
     lists.words[span.start + index]
 }
 
-@inline
+@inline(always)
 pub fn Lists.truncate(mut lists: Lists, list: u32, len: u32) {
     assert len <= lists.spans[list].len
     lists.spans[list].len = len
@@ -128,6 +128,16 @@ pub fn Lists.remove_record(mut lists: Lists, list: u32, word: u32, width: u32) -
     if index == span.len { return false }
     lists.cut(list, index, width)
     true
+}
+
+/// Moves everything from the word `at` on to the word `kept`, where the list ends otherwise.
+pub fn Lists.keep_rest(mut lists: Lists, list: u32, at: u32, kept: u32) {
+    let span = lists.spans[list]
+    assert span.start <= kept
+    assert kept <= at
+    let rest = span.start + span.len - at
+    lists.words.copy_within(kept.to_u64(), at.to_u64(), rest.to_u64())
+    lists.spans[list].len = kept - span.start + rest
 }
 
 priv fn Lists.cut(mut lists: Lists, list: u32, index: u32, count: u32) {
