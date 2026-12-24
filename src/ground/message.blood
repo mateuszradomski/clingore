@@ -18,6 +18,8 @@ pub fn Location.to(first: Location, last: Location) -> Location {
 pub struct Source {
     pub name: str
     pub text: Vec<u8>
+    /// How many bytes at the start of the first line are not from the user.
+    pub added_count: u32 = 0
 }
 
 /// In the order of the options that turn them off.
@@ -114,6 +116,8 @@ pub fn Messages.push_location(mut messages: Messages, location: Location) {
     let source = messages.sources[location.file.to_u64()]
     let start = position_in(source.text, location.start)
     let end = position_in(source.text, location.end)
+    if start.line == 1 { start.column -= std.num.min(source.added_count, start.column - 1) }
+    if end.line == 1 { end.column -= std.num.min(source.added_count, end.column - 1) }
     messages.out.push_str(source.name)
     messages.out.push_byte(':')
     messages.out.push_u64(start.line.to_u64())

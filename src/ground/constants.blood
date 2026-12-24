@@ -18,6 +18,11 @@ pub fn Constants.new() -> Constants { Constants { items: [], index_by_name: Map.
 
 pub fn Constants.is_empty(constants: Constants) -> bool { constants.items.len() == 0 }
 
+pub fn Constants.lookup(constants: Constants, name: StringId) -> Option<TermId> {
+    let index = constants.index_by_name.lookup(name) ?? return .None
+    .Some(constants.items[index].value)
+}
+
 fn Context.write_definition(mut context: Context, name: StringId, value: TermId) {
     context.messages.out.push_str("  #const ")
     context.messages.out.push_bytes(context.symbols.text(name))
@@ -86,8 +91,7 @@ fn Context.report_cycle(mut context: Context, constants: Constants, component: [
 fn Context.constant_value(context: Context, constants: Constants, part: TermId) -> Option<TermId> {
     let .Value(symbol) = context.terms.kind(part) else { return .None }
     if symbol.kind() != .Constant { return .None }
-    let index = constants.index_by_name.lookup(context.symbols.signature(symbol).name) ?? return .None
-    .Some(constants.items[index].value)
+    constants.lookup(context.symbols.signature(symbol).name)
 }
 
 /// `is_value` is false for an atom, whose name is not a constant. The one of `-a` is, as in gringo.
