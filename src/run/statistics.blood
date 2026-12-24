@@ -15,7 +15,7 @@ fn Reporter.push_count(mut reporter: Reporter, key: str, value: u64) {
 fn Reporter.push_statistics(mut reporter: Reporter, solving: clok.solve.Solving, is_final: bool) {
     if reporter.options.format == FORMAT_JSON { return reporter.push_json_statistics(solving, is_final) }
     reporter.push_blank()
-    reporter.push_search_statistics(solving.solver.statistics)
+    reporter.push_search_statistics(reporter.search_statistics(solving))
     reporter.push_blank()
     reporter.push_program_statistics(solving.program_statistics)
     reporter.push_problem_statistics(solving.solver)
@@ -96,6 +96,13 @@ fn Reporter.push_problem_statistics(mut reporter: Reporter, solver: clok.solve.S
         reporter.push_count("Acyc-Edges", solver.edges_len().to_u64())
         reporter.out.push_byte('\n')
     }
+}
+
+/// With more than the basic statistics, clasp resets them once more before it solves.
+fn Reporter.search_statistics(reporter: Reporter, solving: clok.solve.Solving) -> clok.solve.Statistics {
+    let statistics = solving.solver.statistics
+    if reporter.options.statistics == 1 { statistics.conflicts += solving.setup_conflicts }
+    statistics
 }
 
 fn Reporter.push_search_statistics(mut reporter: Reporter, s: clok.solve.Statistics) {

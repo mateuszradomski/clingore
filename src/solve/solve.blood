@@ -57,6 +57,8 @@ pub struct Solving {
     pub is_updated: bool = false
     /// All answers were found, or proven not to exist.
     pub is_exhausted: bool = false
+    /// Conflicts that already showed while the program was translated.
+    pub setup_conflicts: u64 = 0
 }
 
 pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving {
@@ -66,6 +68,7 @@ pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving 
     let warnings: Vec<str> = []
     let failure = std.mem.take(mut program.failure)
     let models_max: i64 = 0
+    let setup_conflicts: u64 = 0
     if failure.is_empty() {
         problem = program.translate_into(mut solver)
         solver.attach_edges(problem.edges)
@@ -76,6 +79,7 @@ pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving 
             models_max = solver.init_enumeration(options.enumeration, visible, problem.assumptions, mut warnings)
             let _ = solver.finish_constraints()
         } else {
+            setup_conflicts = solver.statistics.conflicts
             solver.statistics = Statistics {}
         }
         failure = solver.failure()
@@ -84,8 +88,9 @@ pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving 
     let is_over = !failure.is_empty()
     let is_projection_explicit = options.enumeration.is_projection_explicit(problem.has_projection)
     Solving {
-        is_projection_explicit, solver, problem, program_statistics: program.statistics, failure, warnings, search, limits: options.limits, pause_steps: options.pause_steps
-        bound_to_stop: options.bound_to_stop.clone(), models_max: models_max.to_u64(), is_over
+        is_projection_explicit, solver, problem, program_statistics: program.statistics, failure, warnings, search,
+        limits: options.limits, pause_steps: options.pause_steps, bound_to_stop: options.bound_to_stop.clone(),
+        models_max: models_max.to_u64(), is_over, setup_conflicts
     }
 }
 

@@ -4,7 +4,7 @@ namespace clok.run
 fn Reporter.push_json_statistics(mut reporter: Reporter, solving: clok.solve.Solving, is_final: bool) {
     reporter.close_json_until(if is_final { 1 } else { 3 })
     reporter.open_json("Stats", '{', false)
-    let s = solving.solver.statistics
+    let s = reporter.search_statistics(solving)
     reporter.open_json("Core", '{', false)
     reporter.json_count("Choices", s.choices)
     reporter.json_count("Conflicts", s.conflicts)
