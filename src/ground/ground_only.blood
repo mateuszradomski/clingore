@@ -1,0 +1,71 @@
+/// Grounds a program without solving it, like gringo.
+namespace clok.ground
+
+/// What `Failure` means for the user, after the messages about it.
+pub fn Failure.text(failure: Failure) -> str {
+    match failure {
+        .None => ""
+        .Parsing => "parsing failed"
+        .Preparing => "grounding stopped because of errors"
+        .Script => "fatal error"
+        .TooManyMessages => "too many messages."
+    }
+}
+
+/// Gives the user the messages that came up since the last time.
+pub fn Session.flush_messages(mut session: Session) needs { std.sys.Stdio } {
+    let messages = std.mem.take(mut session.grounder.context.messages.out)
+    if messages.len() == 0 { return }
+    std.sys.Stdio.write_err_bytes(messages.view_of()) catch { std.sys.IoError { .. } => {} }
+}
+
+/// Where the ground program goes.
+priv struct GroundPrinter {
+    writer: clok.program.AspifWriter
+    is_text: bool
+}
+
+fn GroundPrinter.print_step(
+    mut printer: GroundPrinter
+    mut session: Session
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if printer.is_text {
+        std.sys.Stdio.write_out(session.grounder.output.text.view_of())?
+        session.grounder.output.text.clear()
+        return
+    }
+    printer.writer.write_step(session.grounder.output.program)
+    std.sys.Stdio.write_out(printer.writer.out.view_of())?
+    printer.writer.out.clear()
+}
+
+/// Grounds the program and prints every step of it.
+pub fn ground_only(
+    options: GroundOptions
+) -> Failure needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let opened = Session.open(options)
+    let session = opened.0
+    session.flush_messages()
+    if !(opened.1 is .None) { return opened.1 }
+    let is_incremental = session.input.has_incmode
+    let printer = GroundPrinter {
+        writer: clok.program.AspifWriter.new(is_incremental && !options.is_single_shot)
+        is_text: options.format is .Text
+    }
+    if !is_incremental {
+        let failure = session.ground([Part { name: "base", arguments: [] }])
+        session.flush_messages()
+        if failure is .None { printer.print_step(mut session)? }
+        return failure
+    }
+    let steps = IncrementalLoop.start(mut session)
+    // Without a solver nobody knows the result of a step.
+    while steps.has_next(.Unknown) {
+        let failure = steps.ground_step(mut session)
+        session.flush_messages()
+        if !(failure is .None) { return failure }
+        printer.print_step(mut session)?
+        session.end_step()
+    }
+    .None
+}

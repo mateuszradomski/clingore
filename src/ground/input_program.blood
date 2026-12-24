@@ -41,6 +41,8 @@ pub struct InputProgram {
     pub signatures: Set<Signature>
     pub shown: ShownSignatures
     pub has_incmode: bool
+    /// Make rules of weak constraints.
+    pub rewrites_minimize: bool = false
     priv simplifier: Simplifier
     /// The rules that project arguments away.
     pub projection_statements: Vec<Statement>
@@ -93,9 +95,13 @@ pub fn InputProgram.add_statement(mut program: InputProgram, mut context: Contex
     }
 }
 
-/// `is_active` is false if the signature is only for the grounder.
 pub fn ShownSignatures.add(mut shown: ShownSignatures, location: Location, signature: Signature) {
     shown.is_active = true
+    shown.add_quietly(location, signature)
+}
+
+/// Shows the signature, but only if the program says what to show.
+fn ShownSignatures.add_quietly(mut shown: ShownSignatures, location: Location, signature: Signature) {
     for item in shown.items { if item.signature == signature { return } }
     shown.items.push(ShownSignature { location, signature })
 }

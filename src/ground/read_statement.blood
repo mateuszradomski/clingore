@@ -90,6 +90,27 @@ fn directive(location: Location, kind: DirectiveKind, terms: Vec<TermId>, body: 
     Statement { location, head: .Directive { kind, location, terms: terms.clone() }, body: body.clone() }
 }
 
+/// Adds a weak constraint, or what `--rewrite-minimize` makes of it: a rule for `_criteria(priority,weight,tuple)`.
+fn InputProgram.add_minimize(
+    mut program: InputProgram
+    mut context: Context
+    location: Location
+    terms: Vec<TermId>
+    body: Vec<BodyItem>
+) {
+    assert terms.len() >= 2
+    if !program.rewrites_minimize {
+        program.add_statement(mut context, directive(location, .Minimize, terms, body))
+        return
+    }
+    let name = context.symbols.intern(std.bytes.of_str("_criteria"))
+    let tuple = context.terms.function(STRING_EMPTY, terms.view_of()[2..], location)
+    let atom = context.terms.function(name, [terms[1], terms[0], tuple], location)
+    let head: Head = .Single(atom_literal(location, .Positive, atom))
+    program.add_statement(mut context, Statement { location, head, body: body.clone() })
+    program.shown.add_quietly(location, Signature { name, arity: 3, is_negative: false })
+}
+
 fn Reader.read_optimize(
     reader: Reader
     mut context: Context
@@ -107,7 +128,7 @@ fn Reader.read_optimize(
         let list = tree.node(element).first_child
         let terms = reader.read_weighted_tuple(mut context, tree, list, is_maximized)
         let body = reader.read_body(mut context, tree, source, tree.node(list).next_sibling)
-        program.add_statement(mut context, directive(location, .Minimize, terms, body))
+        program.add_minimize(mut context, location, terms, body)
         element = tree.node(element).next_sibling
     }
 }
@@ -409,7 +430,7 @@ pub fn Reader.read_statement(
             let list = tree.node(nodes.annotation).first_child
             let terms = reader.read_weighted_tuple(mut context, tree, list, false)
             let body = reader.read_body(mut context, tree, source, nodes.body)
-            program.add_statement(mut context, directive(location, .Minimize, terms, body))
+            program.add_minimize(mut context, location, terms, body)
         }
         .OptimizeStatement => reader.read_optimize(mut context, mut program, tree, source, nodes)
         .ShowStatement => reader.read_show(mut context, mut program, tree, source, nodes)
