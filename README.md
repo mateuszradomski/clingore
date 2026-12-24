@@ -5,8 +5,14 @@
   </picture>
 </h1>
 
-A formatter and linter for [clingo](https://potassco.org/clingo/) programs (`.lp`), written in
-[Blood](https://blood-lang.org/) with no third-party dependencies.
+Runs, lints and formats [clingo](https://potassco.org/clingo/) programs (`.lp`). One small binary, written in
+[Blood](https://blood-lang.org/) from the grounder up, with no third-party dependencies.
+
+```sh
+clok run queens.lp -c n=8 0     # as clingo would: same options, same output
+clok lint                       # look for mistakes
+clok format --write             # one layout for all files
+```
 
 ```prolog
 % before
@@ -29,7 +35,21 @@ reachable(X, Y) :-
 }.
 ```
 
-## Use
+## Run
+
+```sh
+clok run a.lp b.lp              # ground and solve; `-` or no file reads stdin
+clok run --mode=gringo a.lp     # only ground, to aspif; `--text` for people
+clok run --mode=clasp a.aspif   # only solve
+clok run --help
+```
+
+`clok run` is a port of clingo 5.8.0, that is of gringo and clasp, not a wrapper around them. It takes clingo's options,
+prints what clingo prints, and ends with its exit codes: 10 with an answer, 20 without one, 30 when all were found, 65
+for an error. It keeps clingo's bugs as well, so that a program does not change its meaning with the tool. See
+[Compared to clingo](#compared-to-clingo) for what differs.
+
+## Lint and format
 
 ```sh
 clok format                     # check every .lp file below here, show a diff
@@ -346,7 +366,21 @@ Two differences from clingo's own grammar: terms nest at most 256 levels deep, a
 placeholders (`&key`, `&$key:raw|quote|orNil`) are accepted wherever a term may start. Where a literal starts, `&key`
 and `&key { .. }` are theory atoms, as in clingo; `&key = 1` and `&key|orNil` are placeholders.
 
-## Speed
+## Compared to clingo
+
+What a valid program means is the same. This is different:
+
+- **No scripts.** `#script (python)` and `#script (lua)` are errors, as in a clingo that was built without them.
+  `#include <incmode>` works.
+- **Incremental programs are solved from the start in each step.** The answers are the same, the first one that is found
+  can be another one, and what was learnt in earlier steps is lost.
+- **One thread.** `--parallel-mode` is accepted and has no effect.
+- **Syntax errors** are found in the same places but described in clok's words.
+- `#shows/3.`, which clingo reads as `#show s/3.`, is an error.
+
+<!-- comparison -->
+
+## Speed of the formatter and linter
 
 On one core of a Ryzen 5 5600H, from stdin to `/dev/null`, process start and the comparison with
 the source included:
@@ -403,8 +437,12 @@ settings from JSON took 17 KB of 125.
 
 Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test build.
 
+`tests/stable_model_tests.blood` looks for the answer sets of random programs by brute force, straight from the
+definition of a stable model, and `clok run` has to find the same with any of its options. `tests/instantiation_tests.blood`
+does the same for variables. `tests/clingo_tests.blood` has outputs of clingo 5.8.0, to the byte.
+
 Some tests make up programs from the grammar (`tests/generator_tests.blood`) and check what has to hold for any of them.
-They run 8 seeds; after a change to the parser or the formatter, try more. A failure shows the smallest program found:
+They run 8 seeds; after a change to what they test, try more. A failure shows the smallest program found:
 
 ```sh
 blood test --release tests/property_tests.blood tests/lint_property_tests.blood --seeds 1000:200
@@ -421,6 +459,10 @@ races, memory errors and leaks, and tries more random programs.
 | `src/syntax` | Tokenizer, parser and the syntax tree. Knows nothing about formatting |
 | `src/diagnostic` | Diagnostics with severity, category, hint and code frame |
 | `src/directive` | Reads `% clok-ignore` comments |
+| `src/ground` | The grounder, after gringo: rewrites rules, orders them by dependency, instantiates them |
+| `src/program` | Ground programs, and the `aspif` format they are read from and written to |
+| `src/solve` | The solver, after clasp: preprocessing, conflict-driven search, unfounded sets, optimization, enumeration |
+| `src/run` | `clok run`: clingo's options and what it prints |
 | `src/pretty` | Wadler-style documents and the printer. Knows nothing about clingo |
 | `src/format` | Lays statements out in lines or as a document, places comments, checks the result |
 | `src/lint` | The rules, their suppressions, and the loop that runs them over a file |

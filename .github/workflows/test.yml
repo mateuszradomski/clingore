@@ -36,6 +36,11 @@ jobs:
       - name: Build
         run: blood build -o clok
 
+      - name: Run a program
+        run: |
+          echo '1 { a; b } 1. :- a.' | ./clok run - 0 --verbose=0 > answers.txt || test $? = 30
+          printf 'b\nSATISFIABLE\n' | diff - answers.txt
+
       - name: Format a program
         run: |
           printf 'a(X):-b(X,Y),not c.' | ./clok format - > formatted.lp
