@@ -527,5 +527,3 @@ fn LogicProgram.add_conditional_edges(mut program: LogicProgram, solver: Solver,
         }
     }
 }
-
-fn LogicProgram.build_dependencies(mut program: LogicProgram, mut solver: Solver) {}

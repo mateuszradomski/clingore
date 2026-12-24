@@ -1,0 +1,751 @@
+/// The check for unfounded sets: atoms in cycles that only support each other have to be false.
+///
+/// Each atom has a source, a body that supports it without going through the atom itself. If a source is lost and there
+/// is no other one, the atom is in an unfounded set, together with the atoms that were looked at on the way.
+namespace clok.solve
+
+const UNFOUNDED: Reference = Reference { code: KIND_UNFOUNDED }
+
+const SOURCE_NONE: u32 = (1 << 29) - 1
+/// Flags above the number of the body in `sources`.
+const SOURCE_TODO: u32 = 1 << 29
+const SOURCE_UNFOUNDED: u32 = 1 << 30
+const SOURCE_VALID: u32 = 1 << 31
+
+/// What the low two bits of a watch say about the literal that became true.
+const WATCH_BODY_FALSE: u32 = 0
+const WATCH_HEAD_FALSE: u32 = 1
+const WATCH_GOAL_FALSE: u32 = 3
+
+const SET_NONE: u32 = 0
+const SET_BY_SOURCES: u32 = 1
+/// Found by a tester.
+const SET_NON_HCF: u32 = 2
+
+struct Queue {
+    items: Vec<u32>
+    front: u32 = 0
+}
+
+@inline
+fn Queue.is_empty(queue: Queue) -> bool { queue.front == queue.items.len() }
+
+@inline
+fn Queue.pop(mut queue: Queue) -> u32 {
+    queue.front += 1
+    queue.items[queue.front - 1]
+}
+
+fn Queue.clear(mut queue: Queue) {
+    queue.items.clear()
+    queue.front = 0
+}
+
+/// The state of a body with a bound.
+@derive(Copy)
+struct ExtendedBody {
+    /// How much weight is missing until the body can be a source.
+    lower: i32
+    /// By how much the sum of all weights exceeds the bound.
+    slack: i32
+    /// In `counted`: a bit per goal.
+    counted: u32
+}
+
+/// The goal `data >> 1` of an extended body, with a low bit that says whether it is outside of the component.
+@derive(Copy)
+struct GoalWatch {
+    body: u32
+    data: u32
+}
+
+pub struct Unfounded {
+    pub is_active: bool = false
+    graph: DependencyGraph
+    /// By atom of the graph: a body and `SOURCE_*`.
+    sources: Vec<u32>
+    /// By body: for how many atoms it is the source.
+    dependents: Vec<u32>
+    /// By body: how many goals have no source, or for an extended one the index in `extended`.
+    missing: Vec<u32>
+    is_picked: Vec<bool>
+    extended: Vec<ExtendedBody>
+    counted: Vec<u32>
+    goal_watches: Vec<GoalWatch>
+    todo: Queue
+    set: Queue
+    /// What `propagate_unfounded_watch` was told and did not look at yet.
+    invalid: Vec<u32>
+    source_queue: Vec<u32>
+    picked: Vec<u32>
+    loop_atoms: Vec<Literal>
+    clause: Vec<Literal>
+    info: u32 = 0
+    /// By variable, only for `LOOPS_ONLY_REASON`.
+    reasons: Vec<Vec<Literal>>
+}
+
+pub fn Unfounded.new() -> Unfounded {
+    Unfounded {
+        graph: DependencyGraph.new(), sources: [], dependents: [], missing: [], is_picked: [], extended: []
+        counted: [], goal_watches: [], todo: Queue { items: [] }, set: Queue { items: [] }, invalid: []
+        source_queue: [], picked: [], loop_atoms: [], clause: [], reasons: []
+    }
+}
+
+// Pass 1: setup.
+
+fn init_unfounded(mut solver: Solver) -> bool {
+    let atoms_len = solver.unfounded.graph.atoms.len()
+    let bodies_len = solver.unfounded.graph.bodies.len().to_u32()
+    if solver.settings.loops == LOOPS_ONLY_REASON {
+        for _ in 0..=solver.variables_len() { solver.unfounded.reasons.push([]) }
+    }
+    solver.unfounded.sources = Vec.filled(atoms_len, SOURCE_NONE)
+    solver.unfounded.sources[0] = SOURCE_NONE | SOURCE_VALID | SOURCE_TODO | SOURCE_UNFOUNDED
+    solver.unfounded.dependents = Vec.filled(bodies_len.to_u64(), 0)
+    solver.unfounded.missing = Vec.filled(bodies_len.to_u64(), 0)
+    solver.unfounded.is_picked = Vec.filled(bodies_len.to_u64(), false)
+    for body in 0..bodies_len {
+        let node = solver.unfounded.graph.bodies[body]
+        if node.is_extended() { init_extended_body(mut solver, body) } else { init_normal_body(mut solver, body) }
+        solver.watch(node.literal.not(), UNFOUNDED, body << 2 | WATCH_BODY_FALSE)
+    }
+    propagate_sources(mut solver)
+    for atom in 1..atoms_len.to_u32() {
+        let node = solver.unfounded.graph.atoms[atom]
+        if !has_source(solver, atom) && !solver.force(node.literal.not(), NO_ANTECEDENT) { return false }
+        if node.flags & GRAPH_IN_CHOICE != 0 {
+            solver.watch(node.literal.not(), UNFOUNDED, atom << 2 | WATCH_HEAD_FALSE)
+        }
+    }
+    init_testers(mut solver)
+    true
+}
+
+fn init_normal_body(mut solver: Solver, body: u32) {
+    let count = solver.unfounded.graph.bodies[body].goals_len
+    solver.unfounded.missing[body] = count
+    init_heads(mut solver, body, count.cast_signed())
+}
+
+fn init_extended_body(mut solver: Solver, body: u32) {
+    let node = solver.unfounded.graph.bodies[body]
+    let state = ExtendedBody {
+        lower: node.bound, slack: -node.bound, counted: solver.unfounded.counted.len().to_u32()
+    }
+    let index = solver.unfounded.extended.len().to_u32()
+    solver.unfounded.extended.push(state)
+    solver.unfounded.missing[body] = index
+    for _ in 0..(node.goals_len + 31) / 32 { solver.unfounded.counted.push(0) }
+    let stride = node.stride()
+    let at = node.goals
+    let goal: u32 = 0
+    for is_external in [false, true] {
+        while solver.unfounded.graph.words[at] != GRAPH_END {
+            let word = solver.unfounded.graph.words[at]
+            let literal = if is_external { Literal { code: word } } else { solver.unfounded.graph.atoms[word].literal }
+            let weight = if stride == 2 { solver.unfounded.graph.words[at + 1].cast_signed() } else { 1 }
+            solver.unfounded.extended[index].slack += weight
+            let watch = solver.unfounded.goal_watches.len().to_u32()
+            solver.watch(literal.not(), UNFOUNDED, watch << 2 | WATCH_GOAL_FALSE)
+            let data = goal << 1 | (if is_external { 1 } else { 0 })
+            solver.unfounded.goal_watches.push(GoalWatch { body, data })
+            if is_external && !solver.is_false(literal) { count_goal(mut solver.unfounded, index, goal, weight) }
+            at += stride
+            goal += 1
+        }
+        at += 1
+    }
+    init_heads(mut solver, body, solver.unfounded.extended[index].lower)
+}
+
+/// The body becomes the source of atoms of other components, and of its own if nothing is missing.
+fn init_heads(mut solver: Solver, body: u32, lower: i32) {
+    let node = solver.unfounded.graph.bodies[body]
+    if solver.is_false(node.literal) { return }
+    for at in node.heads..node.goals {
+        let atom = solver.unfounded.graph.words[at]
+        if solver.unfounded.graph.atoms[atom].component != node.component || lower <= 0 {
+            set_source(mut solver, atom, body)
+        }
+    }
+}
+
+// Pass 2: sources.
+
+@inline
+fn has_source(solver: Solver, atom: u32) -> bool { solver.unfounded.sources[atom] & SOURCE_VALID != 0 }
+
+@inline
+fn source_of(solver: Solver, atom: u32) -> u32 { solver.unfounded.sources[atom] & SOURCE_NONE }
+
+@inline
+fn mark_source_invalid(mut solver: Solver, atom: u32) {
+    solver.unfounded.sources[atom] = solver.unfounded.sources[atom] & (U32_MAX ^ SOURCE_VALID)
+}
+
+@inline
+fn is_atom_false(solver: Solver, atom: u32) -> bool { solver.is_false(solver.unfounded.graph.atoms[atom].literal) }
+
+@inline
+fn is_body_false(solver: Solver, body: u32) -> bool { solver.is_false(solver.unfounded.graph.bodies[body].literal) }
+
+fn set_source(mut solver: Solver, atom: u32, body: u32) {
+    if has_source(solver, atom) || is_atom_false(solver, atom) { return }
+    let old = source_of(solver, atom)
+    if old != SOURCE_NONE { solver.unfounded.dependents[old] = solver.unfounded.dependents[old] - 1 }
+    let flags = solver.unfounded.sources[atom] & (U32_MAX ^ SOURCE_NONE)
+    solver.unfounded.sources[atom] = flags | SOURCE_VALID | body
+    solver.unfounded.dependents[body] = solver.unfounded.dependents[body] + 1
+    solver.unfounded.source_queue.push(atom)
+}
+
+@inline
+fn is_counted(unfounded: Unfounded, index: u32, goal: u32) -> bool {
+    unfounded.counted[unfounded.extended[index].counted + goal / 32] >> (goal & 31) & 1 != 0
+}
+
+@inline
+fn count_goal(mut unfounded: Unfounded, index: u32, goal: u32, weight: i32) {
+    let at = unfounded.extended[index].counted + goal / 32
+    assert unfounded.counted[at] >> (goal & 31) & 1 == 0
+    unfounded.counted[at] = unfounded.counted[at] | 1 << (goal & 31)
+    unfounded.extended[index].lower -= weight
+}
+
+@inline
+fn uncount_goal(mut unfounded: Unfounded, index: u32, goal: u32, weight: i32) {
+    if !is_counted(unfounded, index, goal) { return }
+    let at = unfounded.extended[index].counted + goal / 32
+    unfounded.counted[at] = unfounded.counted[at] ^ 1 << (goal & 31)
+    unfounded.extended[index].lower += weight
+}
+
+/// Tells the bodies about atoms that got or lost a source, and the atoms about these bodies, and so on.
+fn propagate_sources(mut solver: Solver) {
+    let i: u64 = 0
+    while i < solver.unfounded.source_queue.len() {
+        let atom = solver.unfounded.source_queue[i]
+        if has_source(solver, atom) { add_source(mut solver, atom) } else { remove_source(mut solver, atom, false) }
+        i += 1
+    }
+    solver.unfounded.source_queue.clear()
+}
+
+fn add_source(mut solver: Solver, atom: u32) {
+    let at = solver.unfounded.graph.atoms[atom].uses
+    while solver.unfounded.graph.words[at] != GRAPH_END {
+        let body = solver.unfounded.graph.words[at]
+        solver.unfounded.missing[body] = solver.unfounded.missing[body] - 1
+        if solver.unfounded.missing[body] == 0 && !is_body_false(solver, body) { forward_source(mut solver, body) }
+        at += 1
+    }
+    if solver.unfounded.graph.atoms[atom].flags & GRAPH_IN_EXTENDED == 0 { return }
+    at += 1
+    while solver.unfounded.graph.words[at] != GRAPH_END {
+        let body = solver.unfounded.graph.words[at]
+        let goal = solver.unfounded.graph.words[at + 1]
+        let index = solver.unfounded.missing[body]
+        if solver.unfounded.extended[index].lower > 0 || solver.unfounded.dependents[body] == 0 {
+            let weight = solver.unfounded.graph.weight(body, goal, false)
+            count_goal(mut solver.unfounded, index, goal, weight)
+        }
+        if !is_body_false(solver, body) && solver.unfounded.extended[index].lower <= 0 {
+            forward_source(mut solver, body)
+        }
+        at += 2
+    }
+}
+
+fn remove_source(mut solver: Solver, atom: u32, adds_todo: bool) {
+    let at = solver.unfounded.graph.atoms[atom].uses
+    while solver.unfounded.graph.words[at] != GRAPH_END {
+        let body = solver.unfounded.graph.words[at]
+        solver.unfounded.missing[body] = solver.unfounded.missing[body] + 1
+        if solver.unfounded.missing[body] == 1 && solver.unfounded.dependents[body] != 0 {
+            forward_loss(mut solver, body, adds_todo)
+        }
+        at += 1
+    }
+    if solver.unfounded.graph.atoms[atom].flags & GRAPH_IN_EXTENDED == 0 { return }
+    at += 1
+    while solver.unfounded.graph.words[at] != GRAPH_END {
+        let body = solver.unfounded.graph.words[at]
+        let goal = solver.unfounded.graph.words[at + 1]
+        let index = solver.unfounded.missing[body]
+        let weight = solver.unfounded.graph.weight(body, goal, false)
+        uncount_goal(mut solver.unfounded, index, goal, weight)
+        if solver.unfounded.extended[index].lower > 0 && solver.unfounded.dependents[body] > 0 {
+            forward_loss(mut solver, body, true)
+        }
+        at += 2
+    }
+}
+
+fn forward_source(mut solver: Solver, body: u32) {
+    let node = solver.unfounded.graph.bodies[body]
+    for at in node.heads..node.goals { set_source(mut solver, solver.unfounded.graph.words[at], body) }
+}
+
+/// The body is no source for atoms of its own component any more.
+fn forward_loss(mut solver: Solver, body: u32, adds_todo: bool) {
+    let node = solver.unfounded.graph.bodies[body]
+    for at in node.heads..node.goals {
+        let atom = solver.unfounded.graph.words[at]
+        if atom == 0 { continue }
+        if solver.unfounded.graph.atoms[atom].component != node.component { break }
+        if source_of(solver, atom) != body { continue }
+        if has_source(solver, atom) {
+            mark_source_invalid(mut solver, atom)
+            solver.unfounded.source_queue.push(atom)
+        }
+        if adds_todo { push_todo(mut solver, atom) }
+    }
+}
+
+fn push_todo(mut solver: Solver, atom: u32) {
+    if solver.unfounded.sources[atom] & SOURCE_TODO != 0 { return }
+    solver.unfounded.sources[atom] = solver.unfounded.sources[atom] | SOURCE_TODO
+    solver.unfounded.todo.items.push(atom)
+}
+
+fn push_unfounded(mut solver: Solver, atom: u32) {
+    if solver.unfounded.sources[atom] & SOURCE_UNFOUNDED != 0 { return }
+    solver.unfounded.sources[atom] = solver.unfounded.sources[atom] | SOURCE_UNFOUNDED
+    solver.unfounded.set.items.push(atom)
+}
+
+fn clear_source_flag(mut solver: Solver, atom: u32, flag: u32) {
+    solver.unfounded.sources[atom] = solver.unfounded.sources[atom] & (U32_MAX ^ flag)
+}
+
+/// The body can not be true, or has not enough goals left.
+fn lose_body(mut solver: Solver, body: u32) {
+    let node = solver.unfounded.graph.bodies[body]
+    for at in node.heads..node.goals {
+        let atom = solver.unfounded.graph.words[at]
+        if source_of(solver, atom) != body { continue }
+        if has_source(solver, atom) {
+            mark_source_invalid(mut solver, atom)
+            solver.unfounded.source_queue.push(atom)
+        }
+        push_todo(mut solver, atom)
+    }
+    propagate_sources(mut solver)
+}
+
+// Pass 3: propagation.
+
+fn propagate_unfounded_watch(mut solver: Solver, literal: Literal, data: u32) -> Reaction {
+    if data & 3 != WATCH_BODY_FALSE || solver.unfounded.dependents[data >> 2] > 0 { solver.unfounded.invalid.push(data) }
+    Reaction { is_ok: true }
+}
+
+fn propagate_unfounded(mut solver: Solver, stop: Reference) -> bool {
+    let checks_testers = stop.is_none() && should_test_partially(mut solver)
+    while true {
+        let kind = find_unfounded(mut solver, checks_testers)
+        if kind == SET_NONE { return true }
+        if !falsify_unfounded(mut solver, kind) {
+            while !solver.unfounded.todo.is_empty() {
+                clear_source_flag(mut solver, solver.unfounded.todo.pop(), SOURCE_TODO)
+            }
+            solver.unfounded.todo.clear()
+            return false
+        }
+    }
+    assert false
+}
+
+fn reset_unfounded(mut solver: Solver) {
+    assert solver.unfounded.loop_atoms.is_empty()
+    assert solver.unfounded.source_queue.is_empty()
+    assert solver.unfounded.set.is_empty()
+    assert solver.unfounded.todo.is_empty()
+    if solver.level() > 0 { solver.unfounded.invalid.clear() }
+}
+
+fn is_unfounded_model(mut solver: Solver) -> bool {
+    if find_non_hcf_set(mut solver) == SET_NONE { return true }
+    let is_ok = falsify_unfounded(mut solver, SET_NON_HCF)
+    assert !is_ok || solver.is_setup_done
+    false
+}
+
+fn update_unfounded(mut solver: Solver) {
+    assert solver.unfounded.source_queue.is_empty()
+    assert solver.unfounded.set.is_empty()
+    assert solver.unfounded.picked.is_empty()
+    for i in 0..solver.unfounded.invalid.len() {
+        let data = solver.unfounded.invalid[i]
+        let index = data >> 2
+        match data & 3 {
+            WATCH_BODY_FALSE => lose_body(mut solver, index)
+            WATCH_HEAD_FALSE => lose_head(mut solver, index)
+            WATCH_GOAL_FALSE => lose_goal(mut solver, solver.unfounded.goal_watches[index])
+            _ => assert false
+        }
+    }
+    clear_picked(mut solver)
+    solver.unfounded.invalid.clear()
+}
+
+fn clear_picked(mut solver: Solver) {
+    for body in solver.unfounded.picked { solver.unfounded.is_picked[body] = false }
+    solver.unfounded.picked.clear()
+}
+
+/// A choice does not make its atom true, so the atom can be false with a true source.
+fn lose_head(mut solver: Solver, atom: u32) {
+    if !has_source(solver, atom) || is_body_false(solver, source_of(solver, atom)) { return }
+    mark_source_invalid(mut solver, atom)
+    remove_source(mut solver, atom, true)
+    propagate_sources(mut solver)
+}
+
+fn lose_goal(mut solver: Solver, watch: GoalWatch) {
+    let body = watch.body
+    let index = solver.unfounded.missing[body]
+    let goal = watch.data >> 1
+    let weight = solver.unfounded.graph.weight(body, goal, watch.data & 1 != 0)
+    uncount_goal(mut solver.unfounded, index, goal, weight)
+    if solver.unfounded.extended[index].lower <= 0 || solver.unfounded.dependents[body] == 0 { return }
+    if solver.unfounded.is_picked[body] || is_body_false(solver, body) { return }
+    lose_body(mut solver, body)
+    solver.unfounded.picked.push(body)
+    solver.unfounded.is_picked[body] = true
+}
+
+/// Leaves an unfounded set in `set`, if there is one.
+fn find_unfounded(mut solver: Solver, checks_testers: bool) -> u32 {
+    update_unfounded(mut solver)
+    while !solver.unfounded.todo.is_empty() {
+        let atom = solver.unfounded.todo.pop()
+        clear_source_flag(mut solver, atom, SOURCE_TODO)
+        if !has_source(solver, atom) && !is_atom_false(solver, atom) && !find_source(mut solver, atom) {
+            return SET_BY_SOURCES
+        }
+        assert solver.unfounded.source_queue.is_empty()
+    }
+    solver.unfounded.todo.clear()
+    if checks_testers { find_non_hcf_set(mut solver) } else { SET_NONE }
+}
+
+/// Looks for a source of the atom, and of atoms in the way. False if `set` has some without one afterwards.
+fn find_source(mut solver: Solver, start: u32) -> bool {
+    assert solver.unfounded.set.is_empty()
+    assert solver.unfounded.invalid.is_empty()
+    let found: u64 = 0
+    push_unfounded(mut solver, start)
+    while !solver.unfounded.set.is_empty() {
+        let atom = solver.unfounded.set.pop()
+        if !has_source(solver, atom) && !find_direct_source(mut solver, atom) {
+            solver.unfounded.invalid.push(atom)
+            continue
+        }
+        found += 1
+        clear_source_flag(mut solver, atom, SOURCE_UNFOUNDED)
+    }
+    solver.unfounded.set.front = 0
+    if found != 0 {
+        let visited = solver.unfounded.set.items.len()
+        solver.unfounded.set.clear()
+        if visited != found {
+            for i in 0..solver.unfounded.invalid.len() {
+                let atom = solver.unfounded.invalid[i]
+                clear_source_flag(mut solver, atom, SOURCE_UNFOUNDED)
+                if !has_source(solver, atom) { push_unfounded(mut solver, atom) }
+            }
+        }
+    }
+    solver.unfounded.invalid.clear()
+    solver.unfounded.set.is_empty()
+}
+
+fn find_direct_source(mut solver: Solver, atom: u32) -> bool {
+    let node = solver.unfounded.graph.atoms[atom]
+    for at in node.bodies..node.uses {
+        let body = solver.unfounded.graph.words[at]
+        if is_body_false(solver, body) { continue }
+        if solver.unfounded.graph.bodies[body].component != node.component || is_valid_source(mut solver, body) {
+            clear_source_flag(mut solver, atom, SOURCE_UNFOUNDED)
+            set_source(mut solver, atom, body)
+            propagate_sources(mut solver)
+            return true
+        }
+        push_goals_without_source(mut solver, body)
+    }
+    false
+}
+
+fn is_valid_source(mut solver: Solver, body: u32) -> bool {
+    let node = solver.unfounded.graph.bodies[body]
+    let index = solver.unfounded.missing[body]
+    if !node.is_extended() { return index == 0 }
+    if solver.unfounded.extended[index].lower <= 0 { return true }
+    let stride = node.stride()
+    let at = node.goals
+    let goal: u32 = 0
+    for is_external in [false, true] {
+        while solver.unfounded.graph.words[at] != GRAPH_END {
+            let word = solver.unfounded.graph.words[at]
+            let is_usable = if is_external {
+                !solver.is_false(Literal { code: word })
+            } else {
+                has_source(solver, word) && !is_atom_false(solver, word)
+            }
+            if is_usable && !is_counted(solver.unfounded, index, goal) {
+                let weight = if stride == 2 { solver.unfounded.graph.words[at + 1].cast_signed() } else { 1 }
+                count_goal(mut solver.unfounded, index, goal, weight)
+            }
+            at += stride
+            goal += 1
+        }
+        at += 1
+    }
+    solver.unfounded.extended[index].lower <= 0
+}
+
+fn push_goals_without_source(mut solver: Solver, body: u32) {
+    let node = solver.unfounded.graph.bodies[body]
+    let at = node.goals
+    while solver.unfounded.graph.words[at] != GRAPH_END {
+        let atom = solver.unfounded.graph.words[at]
+        if !has_source(solver, atom) && !is_atom_false(solver, atom) { push_unfounded(mut solver, atom) }
+        at += node.stride()
+    }
+}
+
+// Pass 4: making the atoms of the set false, and why.
+
+fn falsify_unfounded(mut solver: Solver, kind: u32) -> bool {
+    solver.unfounded.clause.clear()
+    let reason_level: u32 = 0
+    while !solver.unfounded.set.is_empty() {
+        let atom = solver.unfounded.set.items[solver.unfounded.set.front]
+        let literal = solver.unfounded.graph.atoms[atom].literal
+        if !solver.is_false(literal) && !(assert_unfounded(mut solver, literal, kind) && solver.propagate_until(UNFOUNDED)) {
+            if kind == SET_NON_HCF { schedule_test(mut solver, false) }
+            break
+        }
+        assert solver.is_false(literal)
+        clear_source_flag(mut solver, solver.unfounded.set.pop(), SOURCE_UNFOUNDED)
+        if solver.unfounded.set.front == 1 {
+            reason_level = solver.level()
+        } else if solver.level() != reason_level {
+            break
+        }
+    }
+    if !solver.unfounded.loop_atoms.is_empty() { create_loop(mut solver) }
+    while !solver.unfounded.set.is_empty() {
+        clear_source_flag(mut solver, solver.unfounded.set.pop(), SOURCE_UNFOUNDED)
+    }
+    solver.unfounded.set.clear()
+    solver.unfounded.clause.clear()
+    !solver.has_conflict()
+}
+
+fn assert_unfounded(mut solver: Solver, atom: Literal, kind: u32) -> bool {
+    let strategy = solver.settings.loops
+    if solver.is_true(atom) || strategy == LOOPS_DISTINCT || solver.unfounded.clause.is_empty() {
+        if !solver.unfounded.loop_atoms.is_empty() { create_loop(mut solver) }
+        solver.unfounded.clause.clear()
+        solver.unfounded.clause.push(atom.not())
+        compute_reason(mut solver, kind)
+    }
+    solver.unfounded.clause[0] = atom.not()
+    let is_tainted = solver.unfounded.info & (INFO_TAGGED | INFO_AUXILIARY) != 0
+    let is_shared = strategy == LOOPS_SHARED && solver.unfounded.clause.len() > 3 && !is_tainted
+    if solver.is_true(atom) || strategy == LOOPS_ONLY_REASON || is_shared {
+        if !solver.force(atom.not(), because_of(UNFOUNDED)) { return false }
+        if strategy == LOOPS_ONLY_REASON {
+            let reason: Vec<Literal> = solver.unfounded.clause.slice(1, solver.unfounded.clause.len())
+            solver.unfounded.reasons[atom.variable()] = reason
+        } else {
+            solver.unfounded.loop_atoms.push(atom.not())
+        }
+        return true
+    }
+    let clause = solver.unfounded.clause.clone()
+    solver.create_clause(mut clause, solver.unfounded.info, CLAUSE_NO_PREPARE).is_ok()
+}
+
+/// Learns why the atoms in `loop_atoms` are false, and makes that their reason.
+fn create_loop(mut solver: Solver) {
+    assert solver.unfounded.clause.len() > 3
+    let clause = std.mem.take(mut solver.unfounded.clause)
+    let atoms = std.mem.take(mut solver.unfounded.loop_atoms)
+    let info = solver.unfounded.info
+    clause[0] = atoms[0]
+    let reference = if atoms.len() == 1 {
+        solver.create_clause(mut clause, info, CLAUSE_NO_PREPARE).reference
+    } else {
+        assert info & (INFO_TAGGED | INFO_AUXILIARY) == 0
+        let added = solver.new_loop(clause, atoms, info)
+        solver.learnts.push(added)
+        solver.count_learnt(atoms.len() + clause.len(), TYPE_LOOP)
+        added
+    }
+    for literal in atoms {
+        assert solver.is_true(literal)
+        solver.set_reason(literal, because_of(reference))
+    }
+    atoms.clear()
+    solver.unfounded.clause = clause
+    solver.unfounded.loop_atoms = atoms
+}
+
+fn push_unfounded_reason(solver: Solver, literal: Literal, mut out: Vec<Literal>) {
+    if solver.unfounded.clause.len() > 0 && solver.unfounded.clause[0] == literal {
+        for i in 1..solver.unfounded.clause.len() { out.push(solver.unfounded.clause[i].not()) }
+        return
+    }
+    assert solver.settings.loops == LOOPS_ONLY_REASON
+    for other in solver.unfounded.reasons[literal.variable()] { out.push(other.not()) }
+}
+
+/// Leaves in `clause` the literals of all bodies that could support the set from outside, which are all false.
+fn compute_reason(mut solver: Solver, kind: u32) {
+    let front = solver.unfounded.set.items[solver.unfounded.set.front]
+    let component = solver.unfounded.graph.atoms[front].component
+    for i in solver.unfounded.set.front.to_u64()..solver.unfounded.set.items.len() {
+        let node = solver.unfounded.graph.atoms[solver.unfounded.set.items[i]]
+        if solver.is_false(node.literal) { continue }
+        assert node.component == component
+        for at in node.bodies..node.uses {
+            let body = solver.unfounded.graph.words[at]
+            let has_disjunction = solver.unfounded.graph.bodies[body].flags & GRAPH_HAS_DISJUNCTION != 0
+            if kind == SET_NON_HCF && has_disjunction {
+                add_disjunction_reason(mut solver, body, component)
+            } else {
+                add_body_reason(mut solver, body, component)
+            }
+        }
+    }
+    clear_picked(mut solver)
+    let clause_len = solver.unfounded.clause.len()
+    let is_long = clause_len > 100 && clause_len > solver.level().to_u64() * 10
+    let replaces = is_long && !solver.is_false(solver.unfounded.clause[0])
+    let level = finalize_reason(mut solver, if replaces { REPLACE_DECISION } else { REPLACE_NONE })
+    assert kind == SET_NON_HCF || level == solver.level()
+    if level < solver.level() && solver.level() > solver.backtrack_level {
+        if solver.acyclicity.is_active { reset_acyclicity(mut solver) }
+        solver.unfounded.invalid.clear()
+        let _ = solver.undo_until(level)
+    }
+}
+
+/// Clears the marks and sets `info`. The highest level of the reason.
+fn finalize_reason(mut solver: Solver, replacement: u32) -> u32 {
+    let saved_info = solver.learned_info
+    std.mem.swap(mut solver.learned, mut solver.unfounded.clause)
+    let level = solver.finalize_learned(replacement)
+    std.mem.swap(mut solver.learned, mut solver.unfounded.clause)
+    solver.unfounded.info = with_type(solver.learned_info, TYPE_LOOP)
+    solver.learned_info = saved_info
+    level
+}
+
+fn add_reason_literal(mut solver: Solver, literal: Literal) {
+    if solver.is_literal_seen(literal) { return }
+    solver.mark_literal_seen(literal)
+    let level = solver.level_of(literal)
+    solver.set_level_mark(level, true)
+    solver.unfounded.clause.push(literal)
+    if level > solver.level_of(solver.unfounded.clause[1]) {
+        solver.unfounded.clause.swap(1, solver.unfounded.clause.len() - 1)
+    }
+}
+
+@inline
+fn is_in_set(solver: Solver, atom: u32) -> bool {
+    solver.unfounded.sources[atom] & SOURCE_UNFOUNDED != 0 && !is_atom_false(solver, atom)
+}
+
+/// What is left of `slack` without the goals that are in the set. Below 0 the body needs one of them.
+fn slack_without_set(solver: Solver, body: u32, slack: i32) -> i32 {
+    let node = solver.unfounded.graph.bodies[body]
+    let result = slack
+    if node.component == COMPONENT_NONE { return result }
+    let at = node.goals
+    while result >= 0 && solver.unfounded.graph.words[at] != GRAPH_END {
+        if is_in_set(solver, solver.unfounded.graph.words[at]) {
+            result -= if node.stride() == 2 { solver.unfounded.graph.words[at + 1].cast_signed() } else { 1 }
+        }
+        at += node.stride()
+    }
+    result
+}
+
+fn add_body_reason(mut solver: Solver, body: u32, component: u32) {
+    let node = solver.unfounded.graph.bodies[body]
+    let is_false = solver.is_false(node.literal)
+    if !node.is_extended() || node.component != component {
+        if !is_false || solver.is_literal_seen(node.literal) { return }
+        if node.component != component || slack_without_set(solver, body, 0) >= 0 {
+            add_reason_literal(mut solver, node.literal)
+        }
+        return
+    }
+    if solver.unfounded.is_picked[body] { return }
+    let slack = slack_without_set(solver, body, solver.unfounded.extended[solver.unfounded.missing[body]].slack)
+    if slack >= 0 {
+        if is_false { add_reason_literal(mut solver, node.literal) } else { add_false_goals(mut solver, body, slack) }
+    }
+    solver.unfounded.is_picked[body] = true
+    solver.unfounded.picked.push(body)
+}
+
+/// False goals of an extended body until the rest is not enough for its bound.
+fn add_false_goals(mut solver: Solver, body: u32, slack: i32) {
+    let node = solver.unfounded.graph.bodies[body]
+    let rest = slack
+    let at = node.goals
+    for is_external in [false, true] {
+        while solver.unfounded.graph.words[at] != GRAPH_END {
+            let word = solver.unfounded.graph.words[at]
+            let literal = if is_external { Literal { code: word } } else { solver.unfounded.graph.atoms[word].literal }
+            if rest >= 0 && solver.is_false(literal) {
+                rest -= if node.stride() == 2 { solver.unfounded.graph.words[at + 1].cast_signed() } else { 1 }
+                add_reason_literal(mut solver, literal)
+            }
+            at += node.stride()
+        }
+        at += 1
+    }
+}
+
+/// A disjunction with a true atom outside of the set does not support the set.
+fn add_disjunction_reason(mut solver: Solver, body: u32, component: u32) {
+    if solver.unfounded.is_picked[body] { return }
+    let node = solver.unfounded.graph.bodies[body]
+    let body_level = if solver.is_false(node.literal) { solver.level_of(node.literal) } else { solver.level() + 1 }
+    let at = node.heads
+    while at < node.goals {
+        let first = solver.unfounded.graph.words[at]
+        at += 1
+        if first != 0 {
+            if solver.unfounded.graph.atoms[first].component == component { add_body_reason(mut solver, body, component) }
+            continue
+        }
+        let level = body_level
+        let literal = node.literal
+        let is_in_set = false
+        while solver.unfounded.graph.words[at] != 0 {
+            let atom = solver.unfounded.graph.words[at]
+            let truth = solver.unfounded.graph.atoms[atom].literal
+            if solver.unfounded.sources[atom] & SOURCE_UNFOUNDED != 0 {
+                is_in_set = true
+            } else if solver.is_true(truth) && solver.level_of(truth) < level {
+                literal = truth.not()
+                level = solver.level_of(truth)
+            }
+            at += 1
+        }
+        at += 1
+        if is_in_set && level > 0 && level <= solver.level() { add_reason_literal(mut solver, literal) }
+    }
+    solver.unfounded.is_picked[body] = true
+    solver.unfounded.picked.push(body)
+}

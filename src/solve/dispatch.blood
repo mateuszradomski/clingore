@@ -35,7 +35,7 @@ pub fn Solver.push_reason(
         KIND_WEIGHT => push_weight_reason(solver, antecedent, mut out)
         KIND_MINIMIZE => push_minimize_reason(solver, antecedent, literal, mut out)
         KIND_CORES => push_cores_reason(solver, antecedent, literal, mut out)
-        KIND_UNFOUNDED => push_unfounded_reason(solver, mut out)
+        KIND_UNFOUNDED => push_unfounded_reason(solver, literal, mut out)
         KIND_ACYCLICITY => push_acyclicity_reason(solver, literal, mut out)
         KIND_TESTER => push_tester_reason(mut solver, reference.index(), literal, mut out)
         _ => assert false
@@ -118,7 +118,7 @@ fn Solver.propagate_others(mut solver: Solver, stop: Reference) -> bool {
         return false
     }
     if stop.kind() == KIND_UNFOUNDED { return true }
-    if solver.unfounded.is_active && !propagate_unfounded(mut solver) { return false }
+    if solver.unfounded.is_active && !propagate_unfounded(mut solver, stop) { return false }
     if stop.kind() == KIND_ACYCLICITY { return true }
     if solver.acyclicity.is_active && !propagate_acyclicity(mut solver) { return false }
     if stop.kind() == KIND_TESTER || !solver.tester.is_active { return true }

@@ -149,7 +149,7 @@ pub fn Solver.new(settings: Settings) -> Solver {
         clause_watches: Lists.new(), other_watches: Lists.new()
         conflict: [], learned: [], learned_info: info_of(TYPE_CONFLICT), scratch: [], bumped: [], epoch: [], todo: []
         conflict_stamps: [], order: Order.new(settings), limiter: Limiter {}, model: []
-        minimize: Minimize {}, cores: Cores {}, unfounded: Unfounded {}, acyclicity: Acyclicity {}
+        minimize: Minimize {}, cores: Cores {}, unfounded: Unfounded.new(), acyclicity: Acyclicity {}
         enumeration: Enumeration {}, tester: Tester {}, preprocessor: Preprocessor {}
     }
     let sentinel = solver.add_variable(VARIABLE_FROZEN)

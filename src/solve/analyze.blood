@@ -444,7 +444,7 @@ struct Learned {
 }
 
 /// Clears the marks and computes the info of the clause. The level to go back to.
-priv fn Solver.finalize_learned(mut solver: Solver, replacement: u32) -> u32 {
+fn Solver.finalize_learned(mut solver: Solver, replacement: u32) -> u32 {
     let learned = Learned { variable_max: solver.learned[0].variable() }
     let on_root = false
     let asserting_level: u32 = 0

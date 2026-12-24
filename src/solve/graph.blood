@@ -1,0 +1,256 @@
+/// The positive dependency graph of the atoms that are in cycles, and of the bodies next to them. Everything else can
+/// not be unfounded once unit propagation is done.
+namespace clok.solve
+
+const GRAPH_END: u32 = U32_MAX
+
+const GRAPH_IN_CHOICE: u32 = 1
+const GRAPH_IN_DISJUNCTION: u32 = 2
+/// Some bodies with the atom are sums or counts.
+const GRAPH_IN_EXTENDED: u32 = 4
+const GRAPH_IN_NON_HCF: u32 = 8
+
+const GRAPH_HAS_BOUND: u32 = 1
+const GRAPH_HAS_WEIGHTS: u32 = 2
+/// Some heads of the body are disjunctions.
+const GRAPH_HAS_DISJUNCTION: u32 = 4
+
+/// In `words`: the bodies that support the atom, those of its own component last. Then the bodies of its component in
+/// which it occurs, up to `GRAPH_END`. Then, if there are extended ones, these with the position of the atom in them,
+/// up to another `GRAPH_END`.
+@derive(Copy)
+struct GraphAtom {
+    literal: Literal
+    component: u32
+    flags: u32 = 0
+    bodies: u32 = 0
+    uses: u32 = 0
+}
+
+/// In `words`: the heads, those of its own component first. A disjunction is a list of atoms between two atoms 0.
+/// Then the goals of its component up to `GRAPH_END`, each followed by its weight if there are weights. Then, if the
+/// body is extended, the codes of all other literals in the same way.
+@derive(Copy)
+struct GraphBody {
+    literal: Literal
+    component: u32
+    flags: u32 = 0
+    bound: i32 = 0
+    heads: u32 = 0
+    goals: u32 = 0
+    goals_len: u32 = 0
+}
+
+@inline
+fn GraphBody.is_extended(body: GraphBody) -> bool { body.flags & GRAPH_HAS_BOUND != 0 }
+
+@inline
+fn GraphBody.stride(body: GraphBody) -> u32 { if body.flags & GRAPH_HAS_WEIGHTS != 0 { 2 } else { 1 } }
+
+pub struct DependencyGraph {
+    /// Atom 0 stands for no atom.
+    atoms: Vec<GraphAtom>
+    bodies: Vec<GraphBody>
+    words: Vec<u32>
+}
+
+fn DependencyGraph.new() -> DependencyGraph {
+    DependencyGraph {
+        atoms: [GraphAtom { literal: LITERAL_FALSE, component: COMPONENT_NONE }], bodies: [], words: [GRAPH_END]
+    }
+}
+
+/// The weight of a goal, by its position among all goals. Those outside of the component come last.
+fn DependencyGraph.weight(graph: DependencyGraph, body: u32, index: u32, is_external: bool) -> i32 {
+    let entry = graph.bodies[body]
+    if entry.flags & GRAPH_HAS_WEIGHTS == 0 { return 1 }
+    let skipped: u32 = if is_external { 1 } else { 0 }
+    graph.words[entry.goals + index * 2 + 1 + skipped].cast_signed()
+}
+
+struct GraphBuilder {
+    graph: DependencyGraph
+    /// By atom, body and disjunction of the program: its number in the graph, or `NODE_NONE`.
+    atom_nodes: Vec<u32>
+    body_nodes: Vec<u32>
+    /// By body of the graph: whether the atom at hand has it already.
+    is_seen: Vec<bool>
+}
+
+fn LogicProgram.build_dependencies(mut program: LogicProgram, mut solver: Solver) {
+    if program.component_atoms.is_empty() { return }
+    let builder = GraphBuilder {
+        graph: DependencyGraph.new(), atom_nodes: Vec.filled(program.atoms.len(), NODE_NONE)
+        body_nodes: Vec.filled(program.bodies.len(), NODE_NONE), is_seen: []
+    }
+    for atom in program.component_atoms {
+        if !program.is_in_graph(solver, atom) { continue }
+        let head = program.atoms[atom]
+        builder.atom_nodes[atom] = builder.graph.atoms.len().to_u32()
+        builder.graph.atoms.push(GraphAtom { literal: head.node.literal, component: head.component })
+        solver.set_frozen(head.node.literal.variable(), true)
+    }
+    for atom in program.component_atoms {
+        if program.is_in_graph(solver, atom) { program.add_graph_atom(mut solver, mut builder, atom) }
+    }
+    program.statistics.unfounded_nodes = (builder.graph.atoms.len() + builder.graph.bodies.len()).to_u32()
+    solver.unfounded.graph = std.mem.replace(mut builder.graph, DependencyGraph.new())
+    solver.unfounded.is_active = true
+}
+
+fn LogicProgram.is_in_graph(program: LogicProgram, solver: Solver, atom: u32) -> bool {
+    let head = program.atoms[atom]
+    if head.node.ignores_component || !head.is_upper || head.component == COMPONENT_NONE { return false }
+    !solver.is_false(head.node.literal)
+}
+
+fn LogicProgram.add_graph_atom(mut program: LogicProgram, mut solver: Solver, mut builder: GraphBuilder, atom: u32) {
+    let head = edge_to_atom(atom, EDGE_NORMAL)
+    let component = program.atoms[atom].component
+    let flags: u32 = 0
+    let external: Vec<u32> = []
+    let internal: Vec<u32> = []
+    for i in 0..program.supports_len(head) {
+        let support = program.support(head, i)
+        let body = NODE_NONE
+        if support.is_body() && !support.is_gamma() {
+            body = program.graph_body(mut solver, mut builder, support.node())
+        } else if support.is_disjunction() {
+            let supporting = program.support(edge_to_disjunction(support.node(), EDGE_NORMAL), 0).node()
+            body = program.graph_body(mut solver, mut builder, supporting)
+            flags = flags | GRAPH_IN_DISJUNCTION
+        }
+        if body == NODE_NONE { continue }
+        if support.is_choice() { flags = flags | GRAPH_IN_CHOICE }
+        if builder.is_seen[body] { continue }
+        builder.is_seen[body] = true
+        if builder.graph.bodies[body].component == component { internal.push(body) } else { external.push(body) }
+    }
+    for body in external { builder.is_seen[body] = false }
+    for body in internal { builder.is_seen[body] = false }
+    let node = builder.atom_nodes[atom]
+    let normal: Vec<u32> = []
+    let extended: Vec<u32> = []
+    program.collect_uses(mut solver, mut builder, atom, mut normal, mut extended)
+    if !extended.is_empty() { flags = flags | GRAPH_IN_EXTENDED }
+    builder.graph.atoms[node].flags = flags
+    builder.graph.atoms[node].bodies = builder.graph.words.len().to_u32()
+    for body in external { builder.graph.words.push(body) }
+    for body in internal { builder.graph.words.push(body) }
+    builder.graph.atoms[node].uses = builder.graph.words.len().to_u32()
+    for body in normal { builder.graph.words.push(body) }
+    builder.graph.words.push(GRAPH_END)
+    if extended.is_empty() { return }
+    for word in extended { builder.graph.words.push(word) }
+    builder.graph.words.push(GRAPH_END)
+}
+
+/// The bodies of its component that have the atom as a positive goal.
+fn LogicProgram.collect_uses(
+    mut program: LogicProgram, mut solver: Solver, mut builder: GraphBuilder, atom: u32
+    mut normal: Vec<u32>, mut extended: Vec<u32>
+) {
+    let node = builder.atom_nodes[atom]
+    for i in 0..program.atom_uses.len(atom) {
+        let use = Literal { code: program.atom_uses.at(atom, i) }
+        if use.is_negative() || solver.is_false(program.bodies[use.variable()].node.literal) { continue }
+        if program.component_of_body(use.variable()) != program.atoms[atom].component { continue }
+        let body = program.graph_body(mut solver, mut builder, use.variable())
+        let entry = builder.graph.bodies[body]
+        if !entry.is_extended() {
+            normal.push(body)
+            continue
+        }
+        let index: u32 = 0
+        while builder.graph.words[entry.goals + index * entry.stride()] != node { index += 1 }
+        extended.push(body)
+        extended.push(index)
+    }
+}
+
+/// The number of the body in the graph, or `NODE_NONE` if it is false.
+fn LogicProgram.graph_body(mut program: LogicProgram, mut solver: Solver, mut builder: GraphBuilder, body: u32) -> u32 {
+    let entry = program.bodies[body]
+    if solver.is_false(entry.node.literal) { return NODE_NONE }
+    if builder.body_nodes[body] != NODE_NONE { return builder.body_nodes[body] }
+    let component = program.component_of_body(body)
+    let added = GraphBody { literal: entry.node.literal, component, heads: builder.graph.words.len().to_u32() }
+    if component != COMPONENT_NONE && entry.kind != BODY_NORMAL {
+        added.flags = if entry.kind == BODY_SUM { GRAPH_HAS_BOUND | GRAPH_HAS_WEIGHTS } else { GRAPH_HAS_BOUND }
+        added.bound = entry.bound
+    }
+    if program.push_graph_heads(solver, mut builder, body, component) {
+        added.flags = added.flags | GRAPH_HAS_DISJUNCTION
+    }
+    added.goals = builder.graph.words.len().to_u32()
+    if component != COMPONENT_NONE { added.goals_len = program.push_graph_goals(solver, mut builder, body, component) }
+    let node = builder.graph.bodies.len().to_u32()
+    builder.graph.bodies.push(added)
+    builder.is_seen.push(false)
+    builder.body_nodes[body] = node
+    solver.set_frozen(entry.node.literal.variable(), true)
+    node
+}
+
+/// Whether there is a disjunction. Heads of other components come last and in reverse.
+fn LogicProgram.push_graph_heads(program: LogicProgram, solver: Solver, mut builder: GraphBuilder, body: u32, component: u32) -> bool {
+    let external: Vec<u32> = []
+    let has_disjunction = false
+    for i in 0..program.body_heads.len(body) {
+        let edge = program.head_edge(body, i)
+        if edge.is_atom() {
+            if edge.is_gamma() || !program.is_in_graph(solver, edge.node()) { continue }
+            let node = builder.atom_nodes[edge.node()]
+            if program.atoms[edge.node()].component == component {
+                builder.graph.words.push(node)
+            } else {
+                external.push(node)
+            }
+            continue
+        }
+        has_disjunction = true
+        let nodes: Vec<u32> = [0]
+        let head_component = COMPONENT_NONE
+        for j in 0..program.disjunctions[edge.node()].atoms_len {
+            let atom = program.disjunction_atom(edge.node(), j)
+            if !program.is_in_graph(solver, atom) { continue }
+            nodes.push(builder.atom_nodes[atom])
+            head_component = program.atoms[atom].component
+        }
+        nodes.push(0)
+        for node in nodes {
+            if head_component == component { builder.graph.words.push(node) } else { external.push(node) }
+        }
+    }
+    for i in 0..external.len() { builder.graph.words.push(external[external.len() - 1 - i]) }
+    has_disjunction
+}
+
+/// How many goals there are.
+fn LogicProgram.push_graph_goals(program: LogicProgram, solver: Solver, mut builder: GraphBuilder, body: u32, component: u32) -> u32 {
+    let entry = program.bodies[body]
+    let has_weights = entry.kind == BODY_SUM
+    let count: u32 = 0
+    for i in 0..entry.len {
+        let goal = program.goal(body, i)
+        if goal.is_negative() { break }
+        let atom = goal.variable()
+        if !program.is_in_graph(solver, atom) || program.atoms[atom].component != component { continue }
+        builder.graph.words.push(builder.atom_nodes[atom])
+        if has_weights { builder.graph.words.push(program.weight(body, i).cast_unsigned()) }
+        count += 1
+    }
+    builder.graph.words.push(GRAPH_END)
+    if entry.kind == BODY_NORMAL { return count }
+    for i in 0..entry.len {
+        let goal = program.goal(body, i)
+        if !goal.is_negative() && program.atoms[goal.variable()].component == component { continue }
+        let literal = program.solver_literal(goal)
+        if solver.is_false(literal) { continue }
+        builder.graph.words.push(literal.code)
+        if has_weights { builder.graph.words.push(program.weight(body, i).cast_unsigned()) }
+        count += 1
+    }
+    builder.graph.words.push(GRAPH_END)
+    count
+}

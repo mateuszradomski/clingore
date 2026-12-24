@@ -27,6 +27,9 @@ pub fn info_of(kind: u32) -> u32 { kind << TYPE_SHIFT }
 pub fn type_of(info: u32) -> u32 { info >> TYPE_SHIFT & 3 }
 
 @inline
+pub fn with_type(info: u32, kind: u32) -> u32 { info & (U32_MAX ^ 3 << TYPE_SHIFT) | kind << TYPE_SHIFT }
+
+@inline
 pub fn is_learnt(info: u32) -> bool { info >> TYPE_SHIFT & 3 != TYPE_STATIC }
 
 @inline
