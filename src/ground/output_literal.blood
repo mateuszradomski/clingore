@@ -1,0 +1,214 @@
+/// Literals of the ground program, and the sets of tuples and of clauses that are made of them.
+namespace clok.ground
+
+/// The kind of atom that a literal is about. The order decides about the order of literals.
+pub const ATOM_BODY_AGGREGATE: u64 = 0
+pub const ATOM_ASSIGNMENT: u64 = 1
+pub const ATOM_HEAD_AGGREGATE: u64 = 2
+pub const ATOM_DISJUNCTION: u64 = 3
+pub const ATOM_CONJUNCTION: u64 = 4
+pub const ATOM_THEORY: u64 = 5
+pub const ATOM_PREDICATE: u64 = 6
+pub const ATOM_AUXILIARY: u64 = 7
+
+/// Sign, kind, domain and offset, from the lowest bits to the highest. Literals are sorted by these bits.
+@derive(Copy, Eq, Hash)
+pub struct LiteralId {
+    pub bits: u64
+}
+
+pub const LITERAL_NONE: LiteralId = LiteralId { bits: 0xFFFF_FFFF_FFFF_FFFF }
+
+@inline
+pub fn literal_id(kind: u64, domain: u32, offset: u32) -> LiteralId {
+    LiteralId { bits: (offset.to_u64() << 32) | (domain.to_u64() << 8) | (kind << 2) }
+}
+
+@inline
+pub fn LiteralId.is_none(literal: LiteralId) -> bool { literal.bits == LITERAL_NONE.bits }
+
+@inline
+pub fn LiteralId.offset(literal: LiteralId) -> u32 { (literal.bits >> 32).to_u32() }
+
+@inline
+pub fn LiteralId.domain(literal: LiteralId) -> u32 { ((literal.bits >> 8) & 0xFF_FFFF).to_u32() }
+
+@inline
+pub fn LiteralId.kind(literal: LiteralId) -> u64 { (literal.bits >> 2) & 63 }
+
+/// 0 for a positive literal, 1 for `not` and 2 for `not not`.
+@inline
+pub fn LiteralId.sign(literal: LiteralId) -> u64 { literal.bits & 3 }
+
+@inline
+pub fn LiteralId.with_sign(literal: LiteralId, sign: u64) -> LiteralId {
+    assert sign < 3
+    LiteralId { bits: (literal.bits & 0xFFFF_FFFF_FFFF_FFFC) | sign }
+}
+
+pub fn LiteralId.with_negation(literal: LiteralId, negation: Negation) -> LiteralId {
+    literal.with_sign(match negation {
+        .Positive => 0
+        .Not => 1
+        .NotNot => 2
+    })
+}
+
+/// `not a` becomes `not not a`, which is not the same as `a` if the program is recursive.
+pub fn LiteralId.negated(literal: LiteralId) -> LiteralId {
+    literal.with_sign(if literal.sign() == 1 { 2 } else { 1 })
+}
+
+/// An array in an `ArraySet`: its position among the arrays of the same size, and its size. Sorted by both.
+@derive(Copy, Eq, Hash)
+pub struct ArrayId {
+    pub bits: u64
+}
+
+@inline
+pub fn ArrayId.size(id: ArrayId) -> u64 { id.bits & 0xFFFF_FFFF }
+
+pub const ARRAY_EMPTY: ArrayId = ArrayId { bits: 0 }
+
+/// The arrays of one size.
+priv struct SizeClass {
+    size: u64
+    values: Vec<u64>
+    /// Open addressing; the position of the array plus one, or 0.
+    slots: Vec<u32>
+    count: u64
+}
+
+/// Arrays, each one stored once.
+pub struct ArraySet {
+    /// The position in `classes` plus one, by size.
+    priv by_size: Vec<u32>
+    priv classes: Vec<SizeClass>
+    /// The array without values.
+    priv nothing: Vec<u64>
+}
+
+pub fn ArraySet.new() -> ArraySet { ArraySet { by_size: [], classes: [], nothing: [] } }
+
+@inline
+fn hash_values(values: [u64]) -> u64 {
+    let hash: u64 = 0
+    for value in values { hash = hash_mix(hash, value) }
+    hash
+}
+
+fn ArraySet.class_of(mut set: ArraySet, size: u64) -> u64 {
+    while set.by_size.len() <= size { set.by_size.push(0) }
+    if set.by_size[size] == 0 {
+        set.classes.push(SizeClass { size, values: [], slots: Vec.filled(8, 0), count: 0 })
+        set.by_size[size] = set.classes.len().to_u32()
+    }
+    set.by_size[size].to_u64() - 1
+}
+
+pub fn ArraySet.insert(mut set: ArraySet, values: [u64]) -> ArrayId {
+    if values.len() == 0 { return ARRAY_EMPTY }
+    let class = set.class_of(values.len())
+    ArrayId { bits: (set.classes[class].insert(values) << 32) | values.len() }
+}
+
+@inline
+pub fn ArraySet.view(set: ArraySet, id: ArrayId) -> [u64] from { set } {
+    if id.size() == 0 { return set.nothing.view_of() }
+    let class = set.by_size[id.size()].to_u64() - 1
+    let start = (id.bits >> 32) * id.size()
+    set.classes[class].values.view_of()[start..start + id.size()]
+}
+
+fn SizeClass.insert(mut class: SizeClass, values: [u64]) -> u64 {
+    assert values.len() == class.size
+    let mask = class.slots.len() - 1
+    let slot = hash_values(values) & mask
+    while class.slots[slot] != 0 {
+        let position = class.slots[slot].to_u64() - 1
+        if class.is_at(position, values) { return position }
+        slot = (slot + 1) & mask
+    }
+    for value in values { class.values.push(value) }
+    class.count += 1
+    class.slots[slot] = class.count.to_u32()
+    if class.count * 2 > class.slots.len() { class.grow() }
+    class.count - 1
+}
+
+@inline
+fn SizeClass.is_at(class: SizeClass, position: u64, values: [u64]) -> bool {
+    let start = position * class.size
+    for i in 0..values.len() { if class.values[start + i] != values[i] { return false } }
+    true
+}
+
+@cold
+fn SizeClass.grow(mut class: SizeClass) {
+    let mask = class.slots.len() * 4 - 1
+    let slots: Vec<u32> = Vec.filled(mask + 1, 0)
+    for position in 0..class.count {
+        let start = position * class.size
+        let slot = hash_values(class.values.view_of()[start..start + class.size]) & mask
+        while slots[slot] != 0 { slot = (slot + 1) & mask }
+        slots[slot] = position.to_u32() + 1
+    }
+    class.slots = slots
+}
+
+/// Sorts literals and drops those that are there twice.
+pub fn sort_literals(mut literals: Vec<u64>) {
+    if literals.len() < 2 { return }
+    literals.sort()
+    let count: u64 = 1
+    for i in 1..literals.len() {
+        if literals[i] == literals[count - 1] { continue }
+        literals[count] = literals[i]
+        count += 1
+    }
+    literals.truncate(count)
+}
+
+/// A number for each pair of a compound atom and one of its elements, which is known by a tuple or by a symbol.
+pub struct ElementTable {
+    priv owners: Vec<u32>
+    priv keys: Vec<u64>
+    pub values: Vec<u32>
+    priv slots: Vec<u32>
+}
+
+pub fn ElementTable.new() -> ElementTable {
+    ElementTable { owners: [], keys: [], values: [], slots: Vec.filled(64, 0) }
+}
+
+/// The position in `values` of the element. It has `value` if it is new.
+pub fn ElementTable.find_or_add(mut table: ElementTable, owner: u32, key: u64, value: u32) -> Defined {
+    let mask = table.slots.len() - 1
+    let slot = hash_mix(owner.to_u64(), key) & mask
+    while table.slots[slot] != 0 {
+        let position = table.slots[slot].to_u64() - 1
+        if table.keys[position] == key && table.owners[position] == owner {
+            return Defined { offset: position.to_u32(), is_new: false }
+        }
+        slot = (slot + 1) & mask
+    }
+    table.owners.push(owner)
+    table.keys.push(key)
+    table.values.push(value)
+    let count = table.values.len()
+    table.slots[slot] = count.to_u32()
+    if count * 2 > table.slots.len() { table.grow() }
+    Defined { offset: count.to_u32() - 1, is_new: true }
+}
+
+@cold
+fn ElementTable.grow(mut table: ElementTable) {
+    let mask = table.slots.len() * 4 - 1
+    let slots: Vec<u32> = Vec.filled(mask + 1, 0)
+    for position in 0..table.keys.len() {
+        let slot = hash_mix(table.owners[position].to_u64(), table.keys[position]) & mask
+        while slots[slot] != 0 { slot = (slot + 1) & mask }
+        slots[slot] = position.to_u32() + 1
+    }
+    table.slots = slots
+}

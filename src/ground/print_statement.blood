@@ -30,6 +30,14 @@ fn Context.write_term(mut context: Context, term: TermId) {
     context.terms.push_term(context.symbols, mut context.messages.out, term)
 }
 
+fn Context.write_theory_term(mut context: Context, term: TermId) {
+    if context.terms.is_theory_term(term) { context.write_term(term) } else {
+        context.write("(")
+        context.write_term(term)
+        context.write(")")
+    }
+}
+
 fn Context.write(mut context: Context, text: str) { context.messages.out.push_str(text) }
 
 fn Context.write_literal(mut context: Context, literal: Literal) {
@@ -108,7 +116,10 @@ fn Context.write_element(mut context: Context, element: Element, kind: GroupKind
                 context.write(" : ")
                 return
             }
-            context.write_terms(element.tuple)
+            for i in 0..element.tuple.len() {
+                if i > 0 { context.write(",") }
+                context.write_theory_term(element.tuple[i])
+            }
             if element.condition.len() > 0 {
                 context.write(": ")
                 context.write_clause(element.condition, ",")
@@ -156,7 +167,7 @@ pub fn Context.write_group(mut context: Context, group: Group, is_head: bool) {
             context.write("}")
             if guard is .Some(term) {
                 context.messages.out.push_bytes(context.symbols.text(operator))
-                context.write_term(term)
+                context.write_theory_term(term)
             }
         }
     }

@@ -250,6 +250,16 @@ pub fn Symbols.arguments_of(symbols: Symbols, symbol: Symbol) -> [Symbol] from {
     symbols.arguments.view_of()[start..start + function.signature.arity.to_u64()]
 }
 
+/// For `argument_at`, or 0 if there are none.
+@inline
+pub fn Symbols.arguments_start(symbols: Symbols, symbol: Symbol) -> u32 {
+    if symbol.bits >> 32 != 5 { return 0 }
+    symbols.functions[symbol.bits & 0xFFFF_FFFF].arguments_start
+}
+
+@inline
+pub fn Symbols.argument_at(symbols: Symbols, position: u32) -> Symbol { symbols.arguments[position.to_u64()] }
+
 /// `-symbol` for a function; `-a` becomes `a`.
 pub fn Symbols.negate_function(mut symbols: Symbols, symbol: Symbol) -> Symbol {
     if symbol.bits >> 32 == 2 { return Symbol { bits: symbol.bits + (1 << 32) } }

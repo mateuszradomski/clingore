@@ -16,9 +16,9 @@ fn push_quoted(mut out: std.bytes.Bytes, text: [u8]) {
 
 /// What is left to print, the next part last.
 @derive(Copy)
-priv enum Part { Whole(Symbol), Byte(u8) }
+priv enum SymbolPart { Whole(Symbol), Byte(u8) }
 
-fn Symbols.push_function(symbols: Symbols, mut out: std.bytes.Bytes, mut parts: Vec<Part>, symbol: Symbol) {
+fn Symbols.push_function(symbols: Symbols, mut out: std.bytes.Bytes, mut parts: Vec<SymbolPart>, symbol: Symbol) {
     let signature = symbols.signature(symbol)
     if signature.is_negative { out.push_byte('-') }
     out.push_bytes(symbols.text(signature.name))
@@ -36,7 +36,7 @@ fn Symbols.push_function(symbols: Symbols, mut out: std.bytes.Bytes, mut parts: 
 }
 
 pub fn Symbols.push_symbol(symbols: Symbols, mut out: std.bytes.Bytes, symbol: Symbol) {
-    let parts: Vec<Part> = [.Whole(symbol)]
+    let parts: Vec<SymbolPart> = [.Whole(symbol)]
     while parts.try_pop() is .Some(part) {
         match part {
             .Byte(byte) => out.push_byte(byte)
@@ -58,4 +58,11 @@ fn Symbols.push_constant(symbols: Symbols, mut out: std.bytes.Bytes, symbol: Sym
     if signature.is_negative { out.push_byte('-') }
     // The empty tuple is the constant without a name.
     if signature.name == STRING_EMPTY { out.push_str("()") } else { out.push_bytes(symbols.text(signature.name)) }
+}
+
+pub fn Symbols.push_signature(symbols: Symbols, mut out: std.bytes.Bytes, signature: Signature) {
+    if signature.is_negative { out.push_byte('-') }
+    out.push_bytes(symbols.text(signature.name))
+    out.push_byte('/')
+    out.push_u64(signature.arity.to_u64())
 }

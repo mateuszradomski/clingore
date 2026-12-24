@@ -126,6 +126,23 @@ pub struct TheoryAtom {
     pub guard: Option<TheoryGuard>
 }
 
+/// One statement, for writing them all in the order in which they were made.
+@derive(Copy)
+pub enum Statement {
+    Rule
+    Minimize
+    Projection
+    Output
+    External
+    Assumption
+    Heuristic
+    Edge
+    /// By their numbers, which do not follow the order.
+    TheoryTerm(u32)
+    TheoryElement(u32)
+    TheoryAtom
+}
+
 pub struct Program {
     pub is_incremental: bool = false
     /// The highest number of an atom so far.
@@ -151,13 +168,15 @@ pub struct Program {
     pub theory_terms: Vec<TheoryTerm>
     pub theory_elements: Vec<TheoryElement>
     pub theory_atoms: Vec<TheoryAtom>
+    /// Empty if nobody is interested in the order.
+    pub sequence: Vec<Statement>
 }
 
 pub fn Program.new() -> Program {
     Program {
         atoms: [], literals: [], weighted: [], text: std.bytes.Bytes.new()
         rules: [], minimizes: [], outputs: [], projections: [], externals: [], assumptions: [], heuristics: [], edges: []
-        theory_ids: [], theory_terms: [], theory_elements: [], theory_atoms: []
+        theory_ids: [], theory_terms: [], theory_elements: [], theory_atoms: [], sequence: []
     }
 }
 

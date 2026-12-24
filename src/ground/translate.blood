@@ -1,0 +1,481 @@
+/// Translates ground rules with aggregates, conditional literals and disjunctions of conjunctions to plain rules.
+///
+/// There are three levels, each of which only uses the ones before: `write_rule` writes a rule with plain literals,
+/// `add_rule` also takes `not not a` and negated heads, and `translate_literal` makes rules for compound atoms.
+namespace clok.ground
+
+/// Writes a rule whose heads are atoms and whose body has no `not not`.
+fn Output.write_rule(mut output: Output, mut domains: Domains, is_choice: bool, heads: [LiteralId], body: [LiteralId]) {
+    let head_start = output.program.atoms.len().to_u32()
+    for head in heads {
+        assert head.sign() == 0
+        let atom = output.number_of(mut domains, head)
+        output.program.atoms.push(atom.to_u32())
+    }
+    let head = clok.program.Range { start: head_start, end: output.program.atoms.len().to_u32() }
+    let range = output.write_condition(mut domains, body)
+    let head_kind: clok.program.HeadKind = if is_choice { .Choice } else { .Disjunction }
+    output.program.rules.push(clok.program.Rule { head_kind, body_kind: .Normal, head, body: range })
+    output.program.sequence.push(.Rule)
+}
+
+/// A literal without `not not` that stands for a plain literal.
+fn Output.simple_literal(mut output: Output, mut domains: Domains, literal: LiteralId) -> LiteralId {
+    if literal.sign() != 2 { return literal }
+    let auxiliary = output.new_auxiliary()
+    output.write_rule(mut domains, false, [auxiliary], [literal.with_sign(1)])
+    auxiliary.negated()
+}
+
+/// Adds a rule of plain literals. A negated head goes to the body, unless the rule is a choice.
+fn Output.add_rule(mut output: Output, mut domains: Domains, is_choice: bool, heads: [LiteralId], body: [LiteralId]) {
+    let atoms: Vec<LiteralId> = []
+    let literals = body.to_vec()
+    for head in heads {
+        if head.sign() == 0 { atoms.push(head) } else if !is_choice { literals.push(head.negated()) }
+    }
+    for i in 0..literals.len() { literals[i] = output.simple_literal(mut domains, literals[i]) }
+    output.write_rule(mut domains, is_choice, atoms, literals)
+}
+
+/// Whether the atom is known from an earlier step, so that it can not be derived in this one.
+fn Domains.is_from_earlier_step(domains: Domains, literal: LiteralId) -> bool {
+    if literal.kind() != ATOM_PREDICATE { return false }
+    literal.offset() < domains.items[domains.index_of(literal)].step_start
+}
+
+fn Domains.without_earlier_heads(domains: Domains, heads: [LiteralId]) -> Vec<LiteralId> {
+    let changed: Vec<LiteralId> = []
+    for head in heads { changed.push(if domains.is_from_earlier_step(head) { head.negated().negated() } else { head }) }
+    changed
+}
+
+/// A literal that holds if all literals of the clause do, or if some of them does if not `is_conjunction`. With
+/// `is_equivalent` it also is only derived together with them.
+pub fn Output.equal_clause(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    clause: ArrayId
+    is_conjunction: bool
+    is_equivalent: bool
+) -> LiteralId {
+    if clause.size() == 0 {
+        let truth = output.true_literal()
+        return if is_conjunction { truth } else { truth.negated() }
+    }
+    let literals = output.clause(clause)
+    if literals.len() == 1 { return literals[0] }
+    let way: u8 = (if is_conjunction { 1 } else { 0 }) | (if is_equivalent { 2 } else { 0 })
+    if output.clause_literals.lookup((clause, way)) is .Some(known) { return known }
+
+    let auxiliary = output.new_auxiliary()
+    if is_conjunction {
+        if is_equivalent {
+            for literal in literals {
+                output.add_rule(mut domains, false, domains.without_earlier_heads([literal]), [auxiliary])
+            }
+        }
+        output.add_rule(mut domains, false, [auxiliary], literals)
+    } else {
+        for literal in literals { output.add_rule(mut domains, false, [auxiliary], [literal]) }
+        if is_equivalent {
+            output.add_rule(mut domains, false, domains.without_earlier_heads(literals), [auxiliary])
+        }
+    }
+    output.clause_literals.insert((clause, way), auxiliary)
+    auxiliary
+}
+
+/// A literal that stands for a disjunction of conjunctions, or the other way round if `is_conjunction`.
+pub fn Output.equal_formula(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    clauses: [ArrayId]
+    is_conjunction: bool
+    is_equivalent: bool
+) -> LiteralId {
+    let literals: Vec<LiteralId> = []
+    for clause in clauses {
+        literals.push(output.equal_clause(mut domains, symbols, clause, !is_conjunction, is_equivalent))
+    }
+    let clause = output.insert_clause(literals)
+    output.equal_clause(mut domains, symbols, clause, is_conjunction, is_equivalent)
+}
+
+pub fn Output.translate_literals(mut output: Output, mut domains: Domains, symbols: Symbols, mut literals: Vec<LiteralId>) {
+    for i in 0..literals.len() { literals[i] = output.translate_literal(mut domains, symbols, literals[i]) }
+}
+
+/// The plain literal that stands for the literal. Makes the rules for a compound atom if there are none yet.
+pub fn Output.translate_literal(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    literal: LiteralId
+) -> LiteralId {
+    let kind = literal.kind()
+    if kind >= ATOM_PREDICATE { return output.simple_literal(mut domains, literal) }
+    if kind == ATOM_THEORY { return output.translate_theory(mut domains, symbols, literal) }
+    let index = output.compound_of(mut domains, literal)
+    if output.compounds.items[index].is_translated { return output.compounds.items[index].literal }
+    output.compounds.items[index].is_translated = true
+    if kind == ATOM_BODY_AGGREGATE || kind == ATOM_ASSIGNMENT {
+        output.translate_body_aggregate(mut domains, symbols, literal, index)
+    } else if kind == ATOM_CONJUNCTION { output.translate_conjunction(mut domains, symbols, index) } else {
+        assert kind == ATOM_HEAD_AGGREGATE || kind == ATOM_DISJUNCTION
+        if output.compounds.items[index].literal.is_none() {
+            output.compounds.items[index].literal = output.new_auxiliary()
+        }
+        if kind == ATOM_DISJUNCTION { output.translate_disjunction(mut domains, symbols, index) } else {
+            output.translate_head_aggregate(mut domains, symbols, index)
+        }
+    }
+    output.compounds.items[index].literal
+}
+
+/// Whether the literal can be the head of a rule.
+fn Output.is_head_atom(mut output: Output, mut domains: Domains, literal: LiteralId) -> bool {
+    let kind = literal.kind()
+    if kind >= ATOM_PREDICATE { return literal.sign() == 0 }
+    if kind != ATOM_THEORY { return false }
+    let index = output.compound_of(mut domains, literal)
+    domains.atom_of(literal).is_defined() && output.compounds.items[index].place != .Body
+}
+
+fn Output.translate_rule(mut output: Output, mut domains: Domains, symbols: Symbols, rule: OutputRule) {
+    let heads: Vec<LiteralId> = []
+    let body = rule.body.clone()
+    for head in rule.heads {
+        if output.is_head_atom(mut domains, head) { heads.push(head) } else if !rule.is_choice {
+            body.push(head.negated())
+        }
+    }
+    output.translate_literals(mut domains, symbols, mut heads)
+    output.translate_literals(mut domains, symbols, mut body)
+    output.write_rule(mut domains, rule.is_choice, heads, body)
+}
+
+/// Lets `literal` stand for the compound atom, by a rule if there is already a delayed literal for it.
+fn Output.set_literal(mut output: Output, mut domains: Domains, index: u64, literal: LiteralId) {
+    let old = output.compounds.items[index].literal
+    if old.is_none() { output.compounds.items[index].literal = literal } else {
+        assert old.sign() == 0
+        output.add_rule(mut domains, false, [old], [literal])
+    }
+}
+
+/// For an atom that was asked for but never derived.
+fn Output.set_false(mut output: Output, mut domains: Domains, index: u64, sign: u64) {
+    let truth = output.true_literal()
+    output.set_literal(mut domains, index, if sign == 1 { truth } else { truth.negated() })
+}
+
+fn Output.translate_body_aggregate(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    literal: LiteralId
+    index: u64
+) {
+    let atom = domains.atom_of(literal)
+    if !atom.is_defined() {
+        output.set_false(mut domains, index, literal.sign())
+        return
+    }
+    let data = index
+    let bounds = IntervalSet.new()
+    let range = everything()
+    if literal.kind() == ATOM_ASSIGNMENT {
+        data = output.compounds.items[index].data.to_u64()
+        let arguments = symbols.arguments_of(atom.symbol)
+        let value = arguments[arguments.len() - 1]
+        bounds.add(symbols, closed_interval(value, value))
+        range = output.compounds.items[data].assignment_range(symbols)
+    } else {
+        bounds = output.compounds.items[index].bounds.clone()
+        range = output.compounds.items[index].range()
+    }
+    let elements = output.compounds.items[data].grouped_elements(false)
+    let aggregate = AggregateUse {
+        function: output.compounds.items[data].function, sign: literal.sign(), bounds, range
+        is_recursive: output.compounds.items[index].is_recursive
+    }
+    let equal = output.equal_aggregate(mut domains, symbols, aggregate, elements)
+    output.set_literal(mut domains, index, equal)
+}
+
+/// Whether the element is a literal, so that it does not need rules.
+fn Output.is_simple_element(output: Output, element: ConditionalElement) -> bool {
+    if element.bodies.len() != 1 { return false }
+    if element.bodies[0] == ARRAY_EMPTY { return element.heads.len() <= 1 }
+    if element.heads.len() > 0 || element.bodies[0].size() != 1 { return false }
+    output.clause(element.bodies[0])[0].sign() != 0
+}
+
+fn Output.translate_conjunction(mut output: Output, mut domains: Domains, symbols: Symbols, index: u64) {
+    let literals: Vec<LiteralId> = []
+    let elements = output.compounds.items[index].elements.clone()
+    let is_true = output.compounds.items[index].is_true_conjunction()
+    let is_nonmonotone = !is_true && output.compounds.items[index].is_condition_recursive
+    for element in elements {
+        if is_empty_clause_only(element.heads) || element.bodies.len() == 0 { continue }
+        if !output.is_simple_element(element) {
+            literals.push(output.translate_conjunction_element(mut domains, symbols, element, is_nonmonotone))
+            continue
+        }
+        if element.bodies[0] != ARRAY_EMPTY {
+            literals.push(output.clause(element.bodies[0])[0].negated())
+            continue
+        }
+        if element.heads.len() == 0 {
+            // It never holds.
+            if output.compounds.items[index].literal.is_none() {
+                output.compounds.items[index].literal = output.new_auxiliary()
+            }
+            return
+        }
+        literals.push(output.clause(element.heads[0])[0])
+    }
+    if literals.len() == 1 && output.compounds.items[index].literal.is_none() {
+        output.compounds.items[index].literal = output.simple_literal(mut domains, literals[0])
+        return
+    }
+    if output.compounds.items[index].literal.is_none() {
+        output.compounds.items[index].literal = output.new_auxiliary()
+    }
+    output.add_rule(mut domains, false, [output.compounds.items[index].literal], literals)
+}
+
+fn Output.translate_conjunction_element(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    element: ConditionalElement
+    is_nonmonotone: bool
+) -> LiteralId {
+    let auxiliary = output.new_auxiliary()
+    let head_literal = output.new_auxiliary()
+    for head in element.heads {
+        output.add_rule(mut domains, false, [head_literal], output.clause(head))
+        output.add_rule(mut domains, false, [auxiliary], [head_literal])
+    }
+    let needs_choice = is_nonmonotone && element.heads.len() > 0
+    let check = output.equal_formula(mut domains, symbols, element.bodies, false, needs_choice)
+    output.add_rule(mut domains, false, [auxiliary], [check.negated()])
+    if needs_choice {
+        output.add_rule(mut domains, false, [auxiliary, check, head_literal.negated()], [])
+    }
+    auxiliary
+}
+
+fn Output.translate_disjunction(mut output: Output, mut domains: Domains, symbols: Symbols, index: u64) {
+    if output.compounds.items[index].simplify_disjunction() { return }
+    let heads: Vec<LiteralId> = []
+    let body: Vec<LiteralId> = [output.compounds.items[index].literal]
+    let elements = output.compounds.items[index].elements.clone()
+    for element in elements {
+        assert element.bodies.len() > 0
+        let condition = LITERAL_NONE
+        if !is_empty_clause_only(element.bodies) {
+            condition = output.equal_formula(mut domains, symbols, element.bodies, false, false)
+        }
+        if element.heads.len() == 0 {
+            assert !condition.is_none()
+            body.push(condition.negated())
+        } else if element.heads.len() == 1 {
+            let clause = output.clause(element.heads[0])
+            if condition.is_none() { heads.push(clause[0]) } else {
+                heads.push(output.conditional_head(mut domains, clause, condition))
+            }
+        } else {
+            heads.push(output.conjunctive_head(mut domains, element.heads, condition))
+        }
+    }
+    output.add_rule(mut domains, false, heads, body)
+}
+
+/// An atom that stands for a clause under a condition.
+fn Output.conditional_head(
+    mut output: Output
+    mut domains: Domains
+    clause: [LiteralId]
+    condition: LiteralId
+) -> LiteralId {
+    let atom = output.new_auxiliary()
+    for literal in clause { output.add_rule(mut domains, false, [atom], [literal, condition]) }
+    output.add_rule(mut domains, false, clause, [condition, atom])
+    output.add_rule(mut domains, false, [], [condition.negated(), atom])
+    atom
+}
+
+/// An atom that stands for several clauses, all of which have to hold.
+fn Output.conjunctive_head(
+    mut output: Output
+    mut domains: Domains
+    clauses: [ArrayId]
+    condition: LiteralId
+) -> LiteralId {
+    let conjunction = output.new_auxiliary()
+    let body: Vec<LiteralId> = []
+    for id in clauses {
+        let clause = output.clause(id)
+        if clause.len() == 1 {
+            output.add_rule(mut domains, false, clause, [conjunction])
+            body.push(clause[0])
+            continue
+        }
+        let disjunction = output.new_auxiliary()
+        output.add_rule(mut domains, false, clause, [disjunction])
+        for literal in clause { output.add_rule(mut domains, false, [disjunction], [literal]) }
+        body.push(disjunction)
+    }
+    output.add_rule(mut domains, false, [conjunction], body)
+    if condition.is_none() { return conjunction }
+    let atom = output.new_auxiliary()
+    output.add_rule(mut domains, false, [atom], [conjunction, condition])
+    output.add_rule(mut domains, false, [conjunction], [atom, condition])
+    output.add_rule(mut domains, false, [], [condition.negated(), atom])
+    atom
+}
+
+/// One element of an aggregate in a head, by its condition.
+@derive(Copy)
+priv struct ConditionedHead {
+    condition: ArrayId
+    tuple: ArrayId
+    head: LiteralId
+}
+
+fn compare_conditioned(left: ConditionedHead, right: ConditionedHead) -> Ordering {
+    let order = compare_numbers(left.condition.bits, right.condition.bits)
+    if !(order is .Equal) { return order }
+    let tuple_order = compare_numbers(left.tuple.bits, right.tuple.bits)
+    if tuple_order is .Equal { compare_numbers(left.head.bits, right.head.bits) } else { tuple_order }
+}
+
+fn Output.sorted_heads(output: Output, index: u64) -> Vec<ConditionedHead> {
+    let heads: Vec<ConditionedHead> = []
+    for element in output.compounds.items[index].aggregate_elements {
+        heads.push(ConditionedHead { condition: element.condition, tuple: element.tuple, head: element.head })
+    }
+    heads.sort_by() { left, right => compare_conditioned(left, right) }
+    let distinct: Vec<ConditionedHead> = []
+    for head in heads {
+        if distinct.len() > 0 && compare_conditioned(distinct[distinct.len() - 1], head) is .Equal { continue }
+        distinct.push(head)
+    }
+    distinct
+}
+
+fn Output.translate_head_aggregate(mut output: Output, mut domains: Domains, symbols: Symbols, index: u64) {
+    let literal = output.compounds.items[index].literal
+    if !output.compounds.items[index].is_satisfiable(symbols) {
+        output.add_rule(mut domains, false, [], [literal])
+        return
+    }
+    let sorted = output.sorted_heads(index)
+    let positions: Map<ArrayId, u64> = Map.new()
+    let elements: Vec<GroupedElement> = []
+    let i: u64 = 0
+    while i < sorted.len() {
+        let condition = sorted[i].condition
+        let condition_literal = LITERAL_NONE
+        if condition.size() > 0 {
+            condition_literal = output.equal_clause(mut domains, symbols, condition, true, false)
+        }
+        let heads: Vec<LiteralId> = []
+        while i < sorted.len() && sorted[i].condition == condition {
+            let tuple = sorted[i].tuple
+            let clause: Vec<LiteralId> = []
+            if !condition_literal.is_none() { clause.push(condition_literal) }
+            if !sorted[i].head.is_none() {
+                heads.push(sorted[i].head)
+                clause.push(sorted[i].head)
+            }
+            if !positions.contains(tuple) {
+                positions.insert(tuple, elements.len())
+                elements.push(GroupedElement { tuple, heads: [], conditions: [] })
+            }
+            elements[positions.lookup(tuple) ?? 0].conditions.push(output.insert_clause(clause))
+            i += 1
+        }
+        if heads.len() == 0 { continue }
+        let body: Vec<LiteralId> = [literal]
+        if !condition_literal.is_none() { body.push(condition_literal) }
+        output.add_rule(mut domains, true, heads, body)
+    }
+    let range = output.compounds.items[index].range()
+    if output.compounds.items[index].bounds.contains(symbols, range) { return }
+    let aggregate = AggregateUse {
+        function: output.compounds.items[index].function, sign: 1
+        bounds: output.compounds.items[index].bounds.clone(), range, is_recursive: false
+    }
+    let violated = output.equal_aggregate(mut domains, symbols, aggregate, elements)
+    output.add_rule(mut domains, false, [], [literal, violated])
+}
+
+/// Sorts the elements of a theory atom, each of which counts once.
+fn Compound.sort_theory_elements(mut compound: Compound) {
+    let sorted: Vec<u64> = []
+    for element in compound.theory_elements { sorted.push(element.to_u64()) }
+    sort_literals(mut sorted)
+    compound.theory_elements.clear()
+    for element in sorted { compound.theory_elements.push(element.to_u32()) }
+}
+
+pub fn Output.translate_theory(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    literal: LiteralId
+) -> LiteralId {
+    let index = output.compound_of(mut domains, literal)
+    if !output.compounds.items[index].is_translated {
+        output.compounds.items[index].is_translated = true
+        if domains.atom_of(literal).is_defined() { output.add_theory_atom(mut domains, index) } else {
+            output.set_false(mut domains, index, literal.sign())
+        }
+    }
+    let known = output.compounds.items[index].literal
+    if known.is_none() { return known }
+    output.simple_literal(mut domains, known.with_sign(literal.sign()))
+}
+
+fn Output.add_theory_atom(mut output: Output, mut domains: Domains, index: u64) {
+    output.compounds.items[index].sort_theory_elements()
+    for element in output.compounds.items[index].theory_elements.clone() {
+        let condition = output.theory.elements[element.to_u64()].condition.clone()
+        for i in 0..condition.len() { condition[i] = output.simple_literal(mut domains, condition[i]) }
+        output.theory.set_condition(element, condition)
+    }
+    let term = output.compounds.items[index].name
+    let elements = output.compounds.items[index].theory_elements.clone()
+    let guard: Option<(u32, u32)> = .None
+    if output.compounds.items[index].guard is .Some(right) {
+        guard = .Some((output.compounds.items[index].operator, right))
+    }
+    let is_directive = output.compounds.items[index].place is .Directive
+    let atom: u32 = 0
+    if output.theory.find_atom(term, elements, guard) is .Some(known) { atom = known } else {
+        if !is_directive {
+            if output.compounds.items[index].literal.is_none() {
+                output.compounds.items[index].literal = output.new_auxiliary()
+            }
+            atom = output.compounds.items[index].literal.offset()
+        }
+        output.theory.add_atom(atom, term, elements, guard)
+    }
+    if atom == 0 { return }
+    let literal = literal_id(ATOM_AUXILIARY, 0, atom)
+    let old = output.compounds.items[index].literal
+    if old.is_none() {
+        output.compounds.items[index].literal = literal
+        return
+    }
+    if old.offset() == atom { return }
+    if output.compounds.items[index].place is .Head { output.add_rule(mut domains, false, [literal], [old]) } else {
+        output.add_rule(mut domains, false, [old], [literal])
+    }
+}

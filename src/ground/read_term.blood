@@ -370,6 +370,7 @@ pub fn Reader.read_fact(
                     let list = extents[index - 1]
                     assert list.kind is .TermList
                     // Anything else is a pool.
+                    if list.token_start == list.token_end { return .None }
                     if list.token_start != extent.token_start + 1 { return .None }
                     if list.token_end != extent.token_end - 1 { return .None }
                 }

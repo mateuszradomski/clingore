@@ -1,0 +1,506 @@
+/// Takes the ground statements, and either prints them or translates them to what the solver knows.
+///
+/// Statements about compound atoms that can still change are put off until all is grounded: a delayed literal stands for
+/// them in the meantime.
+namespace clok.ground
+
+pub struct OutputOptions {
+    /// Print ground statements instead of translating them.
+    pub is_text: bool
+    /// Leave facts in bodies.
+    pub keeps_facts: bool
+    /// Show facts with their atoms.
+    pub preserves_facts: bool
+}
+
+pub struct Output {
+    pub options: OutputOptions
+    pub text: std.bytes.Bytes
+    pub program: clok.program.Program
+    pub atom_count: u32
+    pub tuples: ArraySet
+    pub clauses: ArraySet
+    pub compounds: Compounds
+    pub theory: TheoryData
+    /// Compound literals whose statements are put off.
+    priv delayed: Vec<LiteralId>
+    /// An auxiliary atom that never holds, negated.
+    priv true_literal: LiteralId
+    /// The literals that stand for clauses, by the clause and by how it was translated.
+    priv clause_literals: Map<(ArrayId, u8), LiteralId>
+    priv minimize: Vec<WeakLiteral>
+    /// What stands for each tuple in earlier steps.
+    priv minimize_literals: Map<ArrayId, LiteralId>
+    /// The conditions of each `#show term: body.` in this step.
+    priv shown_terms: Map<Symbol, Vec<ArrayId>>
+    priv shown_literals: Map<Symbol, LiteralId>
+    priv node_ids: Map<Symbol, u32>
+}
+
+/// A tuple of `#minimize` with the literal that adds its weight.
+@derive(Copy)
+priv struct WeakLiteral {
+    tuple: ArrayId
+    literal: LiteralId
+}
+
+pub struct OutputRule {
+    pub is_choice: bool
+    pub heads: Vec<LiteralId>
+    pub body: Vec<LiteralId>
+}
+
+pub fn Output.new(options: OutputOptions) -> Output {
+    Output {
+        options: options.clone(), text: std.bytes.Bytes.new(), program: clok.program.Program.new(), atom_count: 0
+        tuples: ArraySet.new(), clauses: ArraySet.new(), compounds: Compounds.new(), theory: TheoryData.new()
+        delayed: [], true_literal: LITERAL_NONE, clause_literals: Map.new(), minimize: []
+        minimize_literals: Map.new(), shown_terms: Map.new(), shown_literals: Map.new(), node_ids: Map.new()
+    }
+}
+
+/// The position in `Domains.items` of the domain of the literal.
+@inline
+pub fn Domains.index_of(domains: Domains, literal: LiteralId) -> u64 {
+    if literal.kind() == ATOM_PREDICATE { return domains.predicates[literal.domain().to_u64()].to_u64() }
+    assert literal.kind() != ATOM_AUXILIARY
+    domains.compounds[literal.domain().to_u64()].to_u64()
+}
+
+@inline
+pub fn Domains.atom_of(domains: Domains, literal: LiteralId) -> Atom {
+    domains.items[domains.index_of(literal)].atoms[literal.offset().to_u64()]
+}
+
+/// The position in `Compounds.items` of what is known about the atom of the literal.
+pub fn Output.compound_of(mut output: Output, mut domains: Domains, literal: LiteralId) -> u64 {
+    output.compounds.of(mut domains, domains.index_of(literal).to_u32(), literal.offset()).to_u64()
+}
+
+pub fn Output.insert_clause(mut output: Output, literals: [LiteralId]) -> ArrayId {
+    let values: Vec<u64> = []
+    for literal in literals { values.push(literal.bits) }
+    sort_literals(mut values)
+    output.clauses.insert(values)
+}
+
+pub fn Output.clause(output: Output, id: ArrayId) -> Vec<LiteralId> {
+    let literals: Vec<LiteralId> = []
+    for bits in output.clauses.view(id) { literals.push(LiteralId { bits }) }
+    literals
+}
+
+pub fn Output.insert_tuple(mut output: Output, symbols: [Symbol]) -> ArrayId {
+    let values: Vec<u64> = []
+    for symbol in symbols { values.push(symbol.bits) }
+    output.tuples.insert(values)
+}
+
+/// The weight and the priority are the first two symbols of a tuple of `#minimize`.
+@inline
+fn Output.tuple_symbol(output: Output, tuple: ArrayId, index: u64) -> Symbol {
+    Symbol { bits: output.tuples.view(tuple)[index] }
+}
+
+pub fn Output.new_atom(mut output: Output) -> u32 {
+    output.atom_count += 1
+    output.atom_count
+}
+
+pub fn Output.new_auxiliary(mut output: Output) -> LiteralId { literal_id(ATOM_AUXILIARY, 0, output.new_atom()) }
+
+pub fn Output.true_literal(mut output: Output) -> LiteralId {
+    if output.true_literal.is_none() { output.true_literal = output.new_auxiliary().negated() }
+    output.true_literal
+}
+
+/// Whether the elements of the compound atom can still change.
+fn Output.is_incomplete(mut output: Output, mut domains: Domains, literal: LiteralId) -> bool {
+    let kind = literal.kind()
+    if kind >= ATOM_PREDICATE { return false }
+    if kind == ATOM_HEAD_AGGREGATE { return true }
+    let index = output.compound_of(mut domains, literal)
+    if kind != ATOM_CONJUNCTION { return output.compounds.items[index].is_recursive }
+    if output.compounds.items[index].is_true_conjunction() { return false }
+    output.compounds.items[index].is_recursive || output.compounds.items[index].is_condition_recursive
+}
+
+/// Puts delayed literals in the place of those that can still change.
+fn Output.replace_delayed(mut output: Output, mut domains: Domains, mut literals: Vec<LiteralId>) {
+    for i in 0..literals.len() {
+        let literal = literals[i]
+        if !output.is_incomplete(mut domains, literal) { continue }
+        let index = output.compound_of(mut domains, literal)
+        let is_theory = literal.kind() == ATOM_THEORY
+        if output.compounds.items[index].literal.is_none() {
+            output.compounds.items[index].literal = literal_id(ATOM_AUXILIARY, 1, output.new_atom())
+            output.delayed.push(if is_theory { literal.with_sign(0) } else { literal })
+        }
+        let delayed = output.compounds.items[index].literal
+        literals[i] = if is_theory { delayed.with_sign(literal.sign()) } else { delayed }
+    }
+}
+
+pub fn Output.add_rule_statement(mut output: Output, mut domains: Domains, symbols: Symbols, mut rule: OutputRule) {
+    output.replace_delayed(mut domains, mut rule.heads)
+    output.replace_delayed(mut domains, mut rule.body)
+    if output.options.is_text { output.print_rule(mut domains, symbols, rule) } else {
+        output.translate_rule(mut domains, symbols, rule)
+    }
+}
+
+/// `head.`
+pub fn Output.add_fact(mut output: Output, mut domains: Domains, symbols: Symbols, head: LiteralId) {
+    output.add_rule_statement(mut domains, symbols, mut OutputRule { is_choice: false, heads: [head], body: [] })
+}
+
+pub fn Output.add_external(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    atom: LiteralId
+    value: clok.program.ExternalValue
+) {
+    if output.options.is_text {
+        output.print_external(domains, symbols, atom, value)
+        return
+    }
+    let number = output.number_of(mut domains, atom).to_u32()
+    output.program.atom_max = std.num.max(output.program.atom_max, number)
+    output.program.externals.push(clok.program.External { atom: number, value })
+    output.program.sequence.push(.External)
+}
+
+pub fn Output.add_shown_term(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    term: Symbol
+    mut body: Vec<LiteralId>
+) {
+    output.replace_delayed(mut domains, mut body)
+    if output.options.is_text {
+        output.print_shown_term(mut domains, symbols, term, body)
+        return
+    }
+    output.translate_literals(mut domains, symbols, mut body)
+    let clause = output.insert_clause(body)
+    output.shown_terms.push_entry(term, clause)
+}
+
+pub fn Output.add_projection(mut output: Output, mut domains: Domains, symbols: Symbols, atom: LiteralId) {
+    if output.options.is_text {
+        output.print_projection(domains, symbols, atom)
+        return
+    }
+    let number = output.number_of(mut domains, atom).to_u32()
+    output.program.atom_max = std.num.max(output.program.atom_max, number)
+    output.program.has_projection = true
+    output.program.projections.push(number)
+    output.program.sequence.push(.Projection)
+}
+
+pub struct HeuristicStatement {
+    pub atom: LiteralId
+    pub value: i32
+    pub priority: i32
+    pub modifier: clok.program.HeuristicModifier
+    pub body: Vec<LiteralId>
+}
+
+pub fn Output.add_heuristic(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    mut statement: HeuristicStatement
+) {
+    output.replace_delayed(mut domains, mut statement.body)
+    if output.options.is_text {
+        output.print_heuristic(mut domains, symbols, statement)
+        return
+    }
+    output.translate_literals(mut domains, symbols, mut statement.body)
+    let atom = output.number_of(mut domains, statement.atom).to_u32()
+    let condition = output.write_condition(mut domains, statement.body)
+    output.program.atom_max = std.num.max(output.program.atom_max, atom)
+    output.program.heuristics.push(clok.program.Heuristic {
+        modifier: statement.modifier, atom, bias: statement.value, priority: statement.priority.to_u32(), condition
+    })
+    output.program.sequence.push(.Heuristic)
+}
+
+pub fn Output.add_edge(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    source: Symbol
+    target: Symbol
+    mut body: Vec<LiteralId>
+) {
+    output.replace_delayed(mut domains, mut body)
+    if output.options.is_text {
+        output.print_edge(mut domains, symbols, source, target, body)
+        return
+    }
+    output.translate_literals(mut domains, symbols, mut body)
+    let source_id = output.node_id(source)
+    let target_id = output.node_id(target)
+    let condition = output.write_condition(mut domains, body)
+    output.program.edges.push(clok.program.Edge { source: source_id, target: target_id, condition })
+    output.program.sequence.push(.Edge)
+}
+
+fn Output.node_id(mut output: Output, node: Symbol) -> i32 {
+    if output.node_ids.lookup(node) is .Some(id) { return id.to_i32() }
+    let id = output.node_ids.len().to_u32()
+    output.node_ids.insert(node, id)
+    id.to_i32()
+}
+
+/// The first two symbols of the tuple are the weight and the priority.
+pub fn Output.add_weak_constraint(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    tuple: [Symbol]
+    mut body: Vec<LiteralId>
+) {
+    output.replace_delayed(mut domains, mut body)
+    if output.options.is_text {
+        output.print_weak_constraint(mut domains, symbols, tuple, body)
+        return
+    }
+    output.translate_literals(mut domains, symbols, mut body)
+    let clause = output.insert_clause(body)
+    let id = output.insert_tuple(tuple)
+    let literal = output.equal_clause(mut domains, symbols, clause, true, false)
+    output.minimize.push(WeakLiteral { tuple: id, literal })
+}
+
+pub fn Output.add_theory_directive(mut output: Output, mut domains: Domains, symbols: Symbols, atom: LiteralId) {
+    if output.options.is_text { output.print_theory_directive(mut domains, symbols, atom) } else {
+        let _ = output.translate_theory(mut domains, symbols, atom)
+    }
+}
+
+/// The number of the literal in the output, negative if it is negated. Gives a number to an atom that has none.
+@inline
+pub fn Output.number_of(mut output: Output, mut domains: Domains, literal: LiteralId) -> i32 {
+    assert literal.sign() < 2
+    let number = literal.offset().to_i32()
+    if literal.kind() != ATOM_AUXILIARY {
+        assert literal.kind() == ATOM_PREDICATE
+        let domain = domains.predicates[literal.domain().to_u64()].to_u64()
+        let offset = literal.offset().to_u64()
+        if domains.items[domain].atoms[offset].number == 0 {
+            // One more than the number, so that 0 can stand for no number.
+            domains.items[domain].atoms[offset].number = output.new_atom() + 1
+        }
+        number = domains.items[domain].atoms[offset].number.to_i32() - 1
+    }
+    if literal.sign() == 1 { -number } else { number }
+}
+
+pub fn Output.write_condition(mut output: Output, mut domains: Domains, literals: [LiteralId]) -> clok.program.Range {
+    let start = output.program.literals.len().to_u32()
+    for literal in literals {
+        let number = output.number_of(mut domains, literal)
+        output.program.literals.push(number)
+    }
+    output.program.atom_max = std.num.max(output.program.atom_max, output.atom_count)
+    clok.program.Range { start, end: output.program.literals.len().to_u32() }
+}
+
+/// Rules out that an atom holds together with its classical negation.
+fn Output.add_contradictions(mut output: Output, mut domains: Domains, mut symbols: Symbols) {
+    for i in 0..domains.predicates.len() {
+        let negative = domains.predicates[i].to_u64()
+        if !domains.items[negative].signature.is_negative { continue }
+        let found = domains.find_predicate(domains.items[negative].signature.negated())
+        let .Some(positive_index) = found else { continue }
+        let positive = positive_index.to_u64()
+        let negative_start = domains.items[negative].step_start.to_u64()
+        for offset in negative_start..domains.items[negative].atoms.len() {
+            let other = symbols.negate_function(domains.items[negative].atoms[offset].symbol)
+            let position = domains.table.find(other)
+            if position == OFFSET_NONE || !domains.items[positive].atoms[position.to_u64()].is_defined() { continue }
+            output.add_contradiction(mut domains, symbols, positive, position, negative, offset.to_u32())
+        }
+        for offset in domains.items[positive].step_start.to_u64()..domains.items[positive].atoms.len() {
+            let other = symbols.negate_function(domains.items[positive].atoms[offset].symbol)
+            let position = domains.table.find(other)
+            if position == OFFSET_NONE || position.to_u64() >= negative_start { continue }
+            if !domains.items[negative].atoms[position.to_u64()].is_defined() { continue }
+            output.add_contradiction(mut domains, symbols, positive, offset.to_u32(), negative, position)
+        }
+    }
+}
+
+fn Output.add_contradiction(
+    mut output: Output
+    mut domains: Domains
+    symbols: Symbols
+    positive: u64
+    positive_offset: u32
+    negative: u64
+    negative_offset: u32
+) {
+    let first = literal_id(ATOM_PREDICATE, domains.items[positive].offset, positive_offset)
+    let second = literal_id(ATOM_PREDICATE, domains.items[negative].offset, negative_offset)
+    output.add_rule_statement(mut domains, symbols, mut OutputRule { is_choice: false, heads: [], body: [first, second] })
+}
+
+/// Writes what was put off, and what is shown.
+pub fn Output.finish_step(mut output: Output, mut domains: Domains, mut symbols: Symbols, shown: ShownSignatures) {
+    output.add_contradictions(mut domains, mut symbols)
+    let delayed = std.mem.take(mut output.delayed)
+    if output.options.is_text {
+        for literal in delayed { output.print_delayed(mut domains, symbols, literal) }
+        output.print_shown_signatures(symbols, shown)
+        return
+    }
+    for literal in delayed { output.translate_literal(mut domains, symbols, literal) }
+    output.write_theory(mut domains, symbols)
+    output.translate_minimize(mut domains, symbols)
+    output.write_shown_atoms(mut domains, symbols, shown)
+    output.write_shown_terms(mut domains, symbols)
+}
+
+/// Theories start from nothing in every step.
+pub fn Output.end_step(mut output: Output) {
+    output.theory = TheoryData.new()
+    output.clause_literals = Map.new()
+}
+
+fn ShownSignatures.sorted(shown: ShownSignatures, symbols: Symbols) -> Vec<Signature> {
+    let sorted: Vec<Signature> = []
+    for item in shown.items { sorted.push(item.signature) }
+    sorted.sort_by() { left, right => symbols.compare_signatures(left, right) }
+    sorted
+}
+
+fn Output.write_shown_atoms(mut output: Output, mut domains: Domains, symbols: Symbols, shown: ShownSignatures) {
+    if shown.is_active {
+        for signature in shown.sorted(symbols) {
+            if domains.find_predicate(signature) is .Some(domain) { output.write_domain(mut domains, symbols, domain) }
+        }
+        return
+    }
+    for i in 0..domains.predicates.len() {
+        let name = symbols.text(domains.items[domains.predicates[i].to_u64()].signature.name)
+        if name.len() > 0 && name[0] == '#' { continue }
+        output.write_domain(mut domains, symbols, domains.predicates[i])
+    }
+}
+
+/// Shows the atoms that were not shown in an earlier step.
+fn Output.write_domain(mut output: Output, mut domains: Domains, symbols: Symbols, domain: u32) {
+    let index = domain.to_u64()
+    for offset in domains.items[index].show_start.to_u64()..domains.items[index].atoms.len() {
+        let atom = domains.items[index].atoms[offset]
+        if !atom.is_defined() { continue }
+        let literal = literal_id(ATOM_PREDICATE, domains.items[index].offset, offset.to_u32())
+        // An atom gets its number even if it is a fact and shown without it.
+        output.number_of(mut domains, literal)
+        let start = output.program.text.len().to_u32()
+        symbols.push_symbol(mut output.program.text, atom.symbol)
+        let name = clok.program.Range { start, end: output.program.text.len().to_u32() }
+        let condition: Vec<LiteralId> = []
+        if !atom.is_fact || output.options.preserves_facts { condition.push(literal) }
+        let range = output.write_condition(mut domains, condition)
+        output.program.outputs.push(clok.program.Output { name, condition: range })
+        output.program.sequence.push(.Output)
+    }
+    domains.items[index].show_start = domains.items[index].atoms.len().to_u32()
+}
+
+fn Output.write_shown_terms(mut output: Output, mut domains: Domains, symbols: Symbols) {
+    let shown = std.mem.take(mut output.shown_terms)
+    for term in shown.keys_view() {
+        let conditions = shown.lookup(term) ?? []
+        let condition: LiteralId = LITERAL_NONE
+        if output.shown_literals.lookup(term) is .Some(old) {
+            let new = output.equal_formula(mut domains, symbols, conditions, false, false)
+            let either = output.insert_clause([old, new])
+            let combined = output.equal_clause(mut domains, symbols, either, false, false)
+            let only_new = output.insert_clause([old.negated(), new])
+            condition = output.equal_clause(mut domains, symbols, only_new, true, false)
+            output.shown_literals.insert(term, combined)
+        } else {
+            condition = output.equal_formula(mut domains, symbols, conditions, false, false)
+            output.shown_literals.insert(term, condition)
+        }
+        let literals: Vec<LiteralId> = [condition]
+        output.translate_literals(mut domains, symbols, mut literals)
+        let start = output.program.text.len().to_u32()
+        symbols.push_symbol(mut output.program.text, term)
+        let name = clok.program.Range { start, end: output.program.text.len().to_u32() }
+        let range = output.write_condition(mut domains, literals)
+        output.program.outputs.push(clok.program.Output { name, condition: range })
+        output.program.sequence.push(.Output)
+    }
+}
+
+/// Orders tuples by priority.
+fn Output.is_weak_before(output: Output, symbols: Symbols, left: WeakLiteral, right: WeakLiteral) -> Ordering {
+    let left_priority = output.tuple_symbol(left.tuple, 1)
+    let right_priority = output.tuple_symbol(right.tuple, 1)
+    if left_priority != right_priority { return symbols.compare(left_priority, right_priority) }
+    if left.tuple.bits != right.tuple.bits { return compare_numbers(left.tuple.bits, right.tuple.bits) }
+    compare_numbers(left.literal.bits, right.literal.bits)
+}
+
+fn compare_numbers(left: u64, right: u64) -> Ordering {
+    if left < right { return .Less }
+    if left == right { .Equal } else { .Greater }
+}
+
+fn Output.translate_minimize(mut output: Output, mut domains: Domains, symbols: Symbols) {
+    let weak = std.mem.take(mut output.minimize)
+    weak.sort_by() { left, right => output.is_weak_before(symbols, left, right) }
+    let i: u64 = 0
+    while i < weak.len() {
+        let priority = output.tuple_symbol(weak[i].tuple, 1).number()
+        let literals: Vec<LiteralId> = []
+        let weights: Vec<i32> = []
+        while i < weak.len() && output.tuple_symbol(weak[i].tuple, 1).number() == priority {
+            let tuple = weak[i].tuple
+            let conditions: Vec<LiteralId> = []
+            while i < weak.len() && weak[i].tuple == tuple {
+                conditions.push(weak[i].literal)
+                i += 1
+            }
+            let weight = output.tuple_symbol(tuple, 0).number()
+            if output.minimize_literals.lookup(tuple) is .Some(old) {
+                literals.push(old)
+                weights.push(0i32.wrapping_sub(weight))
+                conditions.push(old)
+            }
+            let clause = output.insert_clause(conditions)
+            let literal = output.equal_clause(mut domains, symbols, clause, false, false)
+            output.minimize_literals.insert(tuple, literal)
+            literals.push(literal)
+            weights.push(weight)
+        }
+        output.translate_literals(mut domains, symbols, mut literals)
+        let range = output.write_weighted(mut domains, literals, weights)
+        output.program.minimizes.push(clok.program.Minimize { priority, literals: range })
+        output.program.sequence.push(.Minimize)
+    }
+}
+
+pub fn Output.write_weighted(
+    mut output: Output
+    mut domains: Domains
+    literals: [LiteralId]
+    weights: [i32]
+) -> clok.program.Range {
+    assert literals.len() == weights.len()
+    let start = output.program.weighted.len().to_u32()
+    for i in 0..literals.len() {
+        let literal = output.number_of(mut domains, literals[i])
+        output.program.weighted.push(clok.program.WeightedLiteral { literal, weight: weights[i] })
+    }
+    output.program.atom_max = std.num.max(output.program.atom_max, output.atom_count)
+    clok.program.Range { start, end: output.program.weighted.len().to_u32() }
+}

@@ -139,7 +139,7 @@ fn Terms.push_theory_node(terms: Terms, symbols: Symbols, mut out: std.bytes.Byt
             let i = children.len()
             while i > 0 {
                 i -= 1
-                parts.push(.Whole(children[i]))
+                terms.push_theory_child(mut parts, children[i])
             }
         }
         .TheoryTuple(shape) => {
@@ -151,16 +151,46 @@ fn Terms.push_theory_node(terms: Terms, symbols: Symbols, mut out: std.bytes.Byt
             out.push_byte(brackets.0)
             parts.push(.Byte(brackets.1))
             if shape is .Parenthesis && children.len() == 1 { parts.push(.Byte(',')) }
-            push_children(mut parts, children, ',')
+            terms.push_theory_children(mut parts, children)
         }
-        .TheoryFunction(name) => push_function(mut out, mut parts, symbols.text(name), children)
+        .TheoryFunction(name) => {
+            out.push_bytes(symbols.text(name))
+            out.push_byte('(')
+            parts.push(.Byte(')'))
+            terms.push_theory_children(mut parts, children)
+        }
         .TheoryOperation(name) => {
             out.push_byte('(')
             parts.push(.Byte(')'))
-            parts.push(.Whole(children[children.len() - 1]))
+            terms.push_theory_child(mut parts, children[children.len() - 1])
             parts.push(.Text(name))
-            if children.len() == 2 { parts.push(.Whole(children[0])) }
+            if children.len() == 2 { terms.push_theory_child(mut parts, children[0]) }
         }
         _ => assert false
+    }
+}
+
+/// Like `push_children`, but with parentheses around the ordinary terms in a theory term.
+fn Terms.push_theory_children(terms: Terms, mut parts: Vec<TermPart>, children: [TermId]) {
+    let i = children.len()
+    while i > 0 {
+        i -= 1
+        terms.push_theory_child(mut parts, children[i])
+        if i > 0 { parts.push(.Byte(',')) }
+    }
+}
+
+fn Terms.push_theory_child(terms: Terms, mut parts: Vec<TermPart>, id: TermId) {
+    if terms.is_theory_term(id) { parts.push(.Whole(id)) } else {
+        parts.push(.Byte(')'))
+        parts.push(.Whole(id))
+        parts.push(.Byte('('))
+    }
+}
+
+pub fn Terms.is_theory_term(terms: Terms, id: TermId) -> bool {
+    match terms.kind(id) {
+        .TheorySequence | .TheoryOperator(_) | .TheoryTuple(_) | .TheoryFunction(_) | .TheoryOperation(_) => true
+        _ => false
     }
 }
