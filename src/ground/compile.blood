@@ -146,6 +146,9 @@ pub fn Terms.has_unbound(terms: Terms, bound: Set<StringId>, id: TermId) -> bool
 /// are in, so that the same pattern with other names is the same code.
 pub struct IndexPattern {
     pub operations: Vec<PatternOperation>
+    /// Of all variables. gringo shares an index only between patterns whose levels agree, and an index that was filled
+    /// while atoms were still derived has another order than a new one.
+    pub levels: Vec<u32>
     /// The slots of the variables that make up the key.
     pub key_slots: Vec<u32>
     pub slot_count: u32
@@ -180,7 +183,9 @@ pub fn Evaluator.compile_index(
         if all[i] is .Bind { slot, .. } { if !is_needed[slot.to_u64()] { continue } }
         operations.push(all[i].in_root_register(all[0] is .Open { .. }))
     }
-    IndexPattern { operations, key_slots, slot_count: slots.len() }
+    let levels: Vec<u32> = []
+    for part in terms.bottom_up(id) { if terms.kind(part) is .Variable { level, .. } { levels.push(level) } }
+    IndexPattern { operations, levels, key_slots, slot_count: slots.len() }
 }
 
 /// Without the first `Open`, its register is register 0.

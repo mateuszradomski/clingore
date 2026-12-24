@@ -419,7 +419,8 @@ priv fn KeyIndex.grow(mut index: KeyIndex, width: u64) {
 }
 
 priv fn is_same_pattern(left: IndexPattern, right: IndexPattern) -> bool {
-    left.key_slots == right.key_slots && left.operations == right.operations
+    if left.key_slots != right.key_slots || left.levels != right.levels { return false }
+    left.operations == right.operations
 }
 
 /// An index for the pattern. There may already be one from another statement.

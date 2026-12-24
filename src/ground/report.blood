@@ -659,8 +659,8 @@ priv fn Grounder.complete_assignment(mut grounder: Grounder, aggregate: u64, dat
 
 priv fn Grounder.complete_head(mut grounder: Grounder, compound: u64) {
     if !grounder.output.compounds.items[compound].is_satisfiable(grounder.context.symbols) { return }
-    for element in grounder.output.compounds.items[compound].aggregate_elements {
-        if !element.head.is_none() { grounder.domains.define_literal(element.head) }
+    for element in grounder.output.compounds.items[compound].grouped_elements(true) {
+        for head in element.heads { if !head.is_none() { grounder.domains.define_literal(head) } }
     }
 }
 
