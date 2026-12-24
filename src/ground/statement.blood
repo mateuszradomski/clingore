@@ -1,0 +1,232 @@
+/// Statements with variables: what the parser makes, and what the passes before grounding rewrite.
+namespace clok.ground
+
+@derive(Copy, Eq)
+pub enum AggregateFunction { Count, Sum, SumPlus, Minimum, Maximum }
+
+/// Where a theory lets an atom be.
+@derive(Copy, Eq)
+pub enum TheoryAtomKind { Head, Body, Any, Directive }
+
+/// A literal with its condition: `literal: condition`.
+pub struct Alternative {
+    pub literal: Literal
+    pub condition: Vec<Literal>
+}
+
+/// What is between two `;` of anything in braces, of a disjunction or of a conjunction.
+pub struct Element {
+    pub tuple: Vec<TermId>
+    /// One for a set or for an aggregate in a head, none for one in a body. A disjunction may have several. In a
+    /// conjunction each is a clause: the literal is `Void`, and all of `condition` has to hold.
+    pub alternatives: Vec<Alternative>
+    pub condition: Vec<Literal>
+}
+
+@derive(Copy)
+pub enum GroupKind {
+    /// `#sum { tuple: condition }`. A set that became one of these `is_translated`.
+    Tuples { function: AggregateFunction, is_translated: bool, is_assignment_removed: bool }
+    /// `{ literal: condition }`
+    Set(AggregateFunction)
+    /// A disjunction in a head and a conjunction in a body.
+    Conditional
+    /// `is_rewritten` if the atom was in a head and the rest of the grounder finds it in the body.
+    Theory { name: TermId, operator: StringId, guard: Option<TermId>, place: TheoryAtomKind, is_rewritten: bool }
+}
+
+pub struct Group {
+    pub location: Location
+    pub kind: GroupKind
+    pub negation: Negation
+    pub guards: Vec<Guard>
+    pub elements: Vec<Element>
+}
+
+pub enum BodyItem {
+    Single(Literal)
+    Many(Group)
+}
+
+/// Heads that are no more than a list of terms.
+@derive(Copy, Eq)
+pub enum DirectiveKind {
+    /// Weight, priority and the rest of the tuple.
+    Minimize
+    /// The two nodes.
+    Edge
+    /// The atom.
+    Project
+    /// The atom and its value.
+    External
+    /// The atom, the value, the priority and the modifier.
+    Heuristic
+    /// The term.
+    Show
+}
+
+pub enum Head {
+    Single(Literal)
+    Many(Group)
+    Directive { kind: DirectiveKind, location: Location, terms: Vec<TermId> }
+}
+
+pub struct Statement {
+    pub location: Location
+    pub head: Head
+    pub body: Vec<BodyItem>
+}
+
+pub fn Terms.collect_element(terms: Terms, element: Element, mut out: Vec<Occurrence>) {
+    terms.collect_all(element.tuple, false, mut out)
+    for alternative in element.alternatives {
+        terms.collect_literal(alternative.literal, false, mut out)
+        terms.collect_clause(alternative.condition, false, mut out)
+    }
+    terms.collect_clause(element.condition, false, mut out)
+}
+
+/// The variables of a theory atom outside of its elements, or of the guards.
+pub fn Terms.collect_outside(terms: Terms, group: Group, is_bound: bool, mut out: Vec<Occurrence>) {
+    if group.kind is .Theory { name, guard, .. } {
+        terms.collect(name, false, mut out)
+        if guard is .Some(term) { terms.collect(term, false, mut out) }
+    }
+    for guard in group.guards {
+        terms.collect(guard.term, is_bound && guard.relation is .Equal && group.negation is .Positive, mut out)
+    }
+}
+
+pub fn Terms.collect_group(terms: Terms, group: Group, is_bound: bool, mut out: Vec<Occurrence>) {
+    terms.collect_outside(group, is_bound, mut out)
+    for element in group.elements { terms.collect_element(element, mut out) }
+}
+
+pub fn Terms.collect_item(terms: Terms, item: BodyItem, mut out: Vec<Occurrence>) {
+    match item {
+        .Single(literal) => terms.collect_literal(literal, true, mut out)
+        .Many(group) => terms.collect_group(group, true, mut out)
+    }
+}
+
+/// Gives each variable that is outside of all elements level 0, and one that is only inside of elements level 1.
+/// `block_variables` are those of the parameters of the program that the statement is in.
+pub fn Terms.assign_levels(mut terms: Terms, statement: Statement, block_variables: [TermId]) {
+    let outside: Vec<Occurrence> = []
+    let inside: Vec<Occurrence> = []
+    match statement.head {
+        .Single(literal) => terms.collect_literal(literal, false, mut outside)
+        .Many(group) => {
+            terms.collect_outside(group, false, mut outside)
+            for element in group.elements { terms.collect_element(element, mut inside) }
+        }
+        .Directive { terms: parts, .. } => terms.collect_all(parts, false, mut outside)
+    }
+    for item in statement.body {
+        match item {
+            .Single(literal) => terms.collect_literal(literal, false, mut outside)
+            .Many(group) => {
+                terms.collect_outside(group, false, mut outside)
+                for element in group.elements { terms.collect_element(element, mut inside) }
+            }
+        }
+    }
+    let names: Set<StringId> = Set.new()
+    for variable in block_variables {
+        if terms.kind(variable) is .Variable { name, .. } { names.insert(name) }
+    }
+    for occurrence in outside {
+        terms.set_level(occurrence, 0)
+        names.insert(occurrence.name)
+    }
+    for occurrence in inside {
+        // Each `_` is a variable of its own.
+        let is_outside = occurrence.name != STRING_ANONYMOUS && names.contains(occurrence.name)
+        terms.set_level(occurrence, if is_outside { 0 } else { 1 })
+    }
+}
+
+/// Changes the variable in place. Terms that come from the parser do not share their variables.
+fn Terms.set_level(mut terms: Terms, occurrence: Occurrence, level: u32) {
+    terms.nodes[occurrence.term.index.to_u64()].kind = .Variable { name: occurrence.name, level }
+}
+
+pub fn has_pool_literal(terms: Terms, literal: Literal) -> bool {
+    match literal.kind {
+        .Atom { atom, .. } => terms.has_pool(atom)
+        .Comparison { left, right, .. } => {
+            if terms.has_pool(left) { return true }
+            for guard in right { if terms.has_pool(guard.term) { return true } }
+            false
+        }
+        _ => false
+    }
+}
+
+fn has_pool_clause(terms: Terms, clause: [Literal]) -> bool {
+    for literal in clause { if has_pool_literal(terms, literal) { return true } }
+    false
+}
+
+fn has_pool_group(terms: Terms, group: Group) -> bool {
+    if group.kind is .Theory { name, .. } { if terms.has_pool(name) { return true } }
+    let is_theory = group.kind is .Theory { .. }
+    for guard in group.guards { if terms.has_pool(guard.term) { return true } }
+    for element in group.elements {
+        if !is_theory {
+            for term in element.tuple { if terms.has_pool(term) { return true } }
+        }
+        for alternative in element.alternatives {
+            if has_pool_literal(terms, alternative.literal) { return true }
+            if has_pool_clause(terms, alternative.condition) { return true }
+        }
+        if has_pool_clause(terms, element.condition) { return true }
+    }
+    false
+}
+
+pub fn Terms.has_pool_statement(terms: Terms, statement: Statement) -> bool {
+    for item in statement.body {
+        match item {
+            .Single(literal) => if has_pool_literal(terms, literal) { return true }
+            .Many(group) => if has_pool_group(terms, group) { return true }
+        }
+    }
+    match statement.head {
+        .Single(literal) => has_pool_literal(terms, literal)
+        .Many(group) => has_pool_group(terms, group)
+        .Directive { terms: parts, .. } => {
+            for term in parts { if terms.has_pool(term) { return true } }
+            false
+        }
+    }
+}
+
+/// The fact that the statement is, if it is one without variables and without anything to calculate.
+pub fn Context.fact_of(mut context: Context, statement: Statement) -> Option<Symbol> {
+    if statement.body.len() > 0 { return .None }
+    let .Single(literal) = statement.head else { return .None }
+    let .Atom { negation, atom, .. } = literal.kind else { return .None }
+    if !(negation is .Positive) { return .None }
+    context.symbol_of(atom)
+}
+
+/// The symbol that a term of nothing but functions and symbols stands for.
+pub fn Context.symbol_of(mut context: Context, term: TermId) -> Option<Symbol> {
+    if context.terms.kind(term) is .Value(symbol) { return .Some(symbol) }
+    let stack: Vec<Symbol> = []
+    for part in context.terms.bottom_up(term) {
+        match context.terms.kind(part) {
+            .Value(symbol) => stack.push(symbol)
+            .Function(name) => {
+                let start = stack.len() - context.terms.child_count(part).to_u64()
+                let symbol = context.symbols.function(name, stack.view_of()[start..])
+                stack.truncate(start)
+                stack.push(symbol)
+            }
+            _ => return .None
+        }
+    }
+    assert stack.len() == 1
+    .Some(stack[0])
+}

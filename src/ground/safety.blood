@@ -1,0 +1,77 @@
+/// Which literal gives which variable a value, and which needs one. From this follow the variables that never get a value
+/// and an order in which the literals can be used.
+namespace clok.ground
+
+/// Entities are what gives and needs values, usually literals. Both are numbered in the order in which they were added.
+pub struct SafetyGraph {
+    /// The variables that each entity gives a value to.
+    pub provided: Vec<Vec<u32>>
+    /// How many values each entity still waits for.
+    priv missing: Vec<u32>
+    /// The entities that wait for each variable.
+    priv waiting: Vec<Vec<u32>>
+    pub is_bound: Vec<bool>
+}
+
+pub fn SafetyGraph.new() -> SafetyGraph { SafetyGraph { provided: [], missing: [], waiting: [], is_bound: [] } }
+
+pub fn SafetyGraph.add_entity(mut graph: SafetyGraph) -> u32 {
+    graph.provided.push([])
+    graph.missing.push(0)
+    graph.missing.len().to_u32() - 1
+}
+
+pub fn SafetyGraph.add_variable(mut graph: SafetyGraph) -> u32 {
+    graph.waiting.push([])
+    graph.is_bound.push(false)
+    graph.is_bound.len().to_u32() - 1
+}
+
+pub fn SafetyGraph.add_need(mut graph: SafetyGraph, entity: u32, variable: u32) {
+    graph.waiting[variable.to_u64()].push(entity)
+    graph.missing[entity.to_u64()] += 1
+}
+
+pub fn SafetyGraph.add_provision(mut graph: SafetyGraph, entity: u32, variable: u32) {
+    graph.provided[entity.to_u64()].push(variable)
+}
+
+/// The entities that need nothing, the last one first as in gringo.
+pub fn SafetyGraph.open_entities(graph: SafetyGraph) -> Vec<u32> {
+    let open: Vec<u32> = []
+    let entity = graph.missing.len()
+    while entity > 0 {
+        entity -= 1
+        if graph.missing[entity] == 0 { open.push(entity.to_u32()) }
+    }
+    open
+}
+
+/// The entities that never got what they need, the last one first.
+pub fn SafetyGraph.stuck_entities(graph: SafetyGraph) -> Vec<u32> {
+    let stuck: Vec<u32> = []
+    let entity = graph.missing.len()
+    while entity > 0 {
+        entity -= 1
+        if graph.missing[entity] > 0 { stuck.push(entity.to_u32()) }
+    }
+    stuck
+}
+
+/// Uses the entity and appends those that can be used now.
+pub fn SafetyGraph.propagate(mut graph: SafetyGraph, entity: u32, mut open: Vec<u32>) {
+    for variable in graph.provided[entity.to_u64()].clone() {
+        if graph.is_bound[variable.to_u64()] { continue }
+        graph.is_bound[variable.to_u64()] = true
+        for waiting in graph.waiting[variable.to_u64()] {
+            graph.missing[waiting.to_u64()] -= 1
+            if graph.missing[waiting.to_u64()] == 0 { open.push(waiting) }
+        }
+    }
+}
+
+/// Gives a value to every variable that can have one.
+pub fn SafetyGraph.propagate_all(mut graph: SafetyGraph) {
+    let open = graph.open_entities()
+    while open.try_pop() is .Some(entity) { graph.propagate(entity, mut open) }
+}

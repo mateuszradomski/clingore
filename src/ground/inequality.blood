@@ -1,0 +1,318 @@
+/// Finds bounds for variables from comparisons. `X > 0, X < 10` alone does not say which values `X` takes, but with the
+/// bounds that follow from it `X` takes those from 1 to 9.
+namespace clok.ground
+
+@derive(Copy)
+priv struct Bounds {
+    has_lower: bool = false
+    has_upper: bool = false
+    lower: i32 = 0
+    upper: i32 = 0
+}
+
+@derive(Copy)
+priv struct Coefficient {
+    /// `None` for the constant part.
+    variable: Option<StringId>
+    /// Where the variable is.
+    term: TermId
+    factor: i64
+}
+
+/// `sum of terms >= bound`
+priv struct Inequality {
+    terms: Vec<Coefficient>
+    bound: i64
+}
+
+/// Bounds by name.
+priv struct BoundsMap {
+    names: Vec<StringId>
+    terms: Vec<TermId>
+    bounds: Vec<Bounds>
+}
+
+/// What follows from the comparisons of a statement, or from those of an element together with its statement.
+pub struct InequalitySolver {
+    priv inequalities: Vec<Inequality>
+    /// What the program already gives as an interval of numbers.
+    priv fixed: BoundsMap
+    priv found: BoundsMap
+}
+
+fn BoundsMap.new() -> BoundsMap { BoundsMap { names: [], terms: [], bounds: [] } }
+
+/// There are only a few variables, so this looks through all of them.
+fn BoundsMap.index_of(mut map: BoundsMap, name: StringId, term: TermId) -> u64 {
+    for i in 0..map.names.len() { if map.names[i] == name { return i } }
+    map.names.push(name)
+    map.terms.push(term)
+    map.bounds.push(Bounds {})
+    map.names.len() - 1
+}
+
+fn BoundsMap.lookup(map: BoundsMap, name: StringId) -> Option<Bounds> {
+    for i in 0..map.names.len() { if map.names[i] == name { return .Some(map.bounds[i]) } }
+    .None
+}
+
+fn Bounds.refine_lower(mut bounds: Bounds, lower: i32) -> bool {
+    if bounds.has_lower && lower <= bounds.lower { return false }
+    bounds.has_lower = true
+    bounds.lower = lower
+    true
+}
+
+fn Bounds.refine_upper(mut bounds: Bounds, upper: i32) -> bool {
+    if bounds.has_upper && upper >= bounds.upper { return false }
+    bounds.has_upper = true
+    bounds.upper = upper
+    true
+}
+
+fn BoundsMap.refine_all(mut map: BoundsMap, other: BoundsMap) {
+    for i in 0..other.names.len() {
+        let index = map.index_of(other.names[i], other.terms[i])
+        let bounds = other.bounds[i]
+        if bounds.has_lower { map.bounds[index].refine_lower(bounds.lower) }
+        if bounds.has_upper { map.bounds[index].refine_upper(bounds.upper) }
+    }
+}
+
+pub fn InequalitySolver.new() -> InequalitySolver {
+    InequalitySolver { inequalities: [], fixed: BoundsMap.new(), found: BoundsMap.new() }
+}
+
+@overflow(wrap)
+fn add_coefficient(mut terms: Vec<Coefficient>, added: Coefficient, factor: i64) {
+    for i in 0..terms.len() {
+        if terms[i].variable == added.variable {
+            terms[i].factor += added.factor * factor
+            return
+        }
+    }
+    terms.push(Coefficient { variable: added.variable, term: added.term, factor: added.factor * factor })
+}
+
+fn add_all(mut terms: Vec<Coefficient>, added: [Coefficient], factor: i64) {
+    for coefficient in added { add_coefficient(mut terms, coefficient, factor) }
+}
+
+fn constant_of(terms: [Coefficient]) -> Option<i64> {
+    let sum: i64 = 0
+    for coefficient in terms {
+        if coefficient.variable.is_some() { return .None }
+        sum += coefficient.factor
+    }
+    .Some(sum)
+}
+
+/// The term as a sum, if it is one.
+fn Terms.linear_sum(terms: Terms, term: TermId) -> Option<Vec<Coefficient>> {
+    let stack: Vec<Vec<Coefficient>> = []
+    for part in terms.bottom_up(term) {
+        let sum: Vec<Coefficient> = []
+        match terms.kind(part) {
+            .Value(symbol) => {
+                if !symbol.is_number() { return .None }
+                sum.push(Coefficient { variable: .None, term: part, factor: symbol.number().to_i64() })
+            }
+            .Variable { name, .. } => sum.push(Coefficient { variable: .Some(name), term: part, factor: 1 })
+            .Linear { factor, offset } => {
+                let variable = stack.pop() catch { NotFound => return .None }
+                add_all(mut sum, variable, factor.to_i64())
+                add_coefficient(mut sum, Coefficient { variable: .None, term: part, factor: offset.to_i64() }, 1)
+            }
+            .Unary(operator) => {
+                let argument = stack.pop() catch { NotFound => return .None }
+                for coefficient in argument {
+                    // gringo gives up on constants here, even though they would do no harm.
+                    if operator != .Negate || coefficient.variable.is_none() { return .None }
+                }
+                add_all(mut sum, argument, -1)
+            }
+            .Binary(operator) => {
+                let right = stack.pop() catch { NotFound => return .None }
+                let left = stack.pop() catch { NotFound => return .None }
+                match operator {
+                    .Add | .Subtract => {
+                        add_all(mut sum, left, 1)
+                        add_all(mut sum, right, if operator is .Add { 1 } else { -1 })
+                    }
+                    .Multiply => if constant_of(left) is .Some(factor) { add_all(mut sum, right, factor) } else {
+                        let factor = constant_of(right) ?? return .None
+                        add_all(mut sum, left, factor)
+                    }
+                    _ => return .None
+                }
+            }
+            _ => return .None
+        }
+        stack.push(sum)
+    }
+    assert stack.len() == 1
+    .Some(stack[0].clone())
+}
+
+fn clamp(number: i64) -> i32 {
+    if number > std.i32.MAX.to_i64() { return std.i32.MAX }
+    if number < std.i32.MIN.to_i64() { return std.i32.MIN }
+    number.to_i32()
+}
+
+/// Adds `sum >= 0`. With `is_fixed`, a bound for a single variable is one that the program already gives.
+@overflow(wrap)
+fn InequalitySolver.add(mut solver: InequalitySolver, sum: [Coefficient], is_fixed: bool) {
+    let terms: Vec<Coefficient> = []
+    let bound: i64 = 0
+    for coefficient in sum {
+        if coefficient.variable.is_none() { bound -= coefficient.factor } else {
+            if coefficient.factor != 0 { terms.push(coefficient) }
+        }
+    }
+    if terms.len() == 1 && is_fixed {
+        if terms[0].variable is .Some(name) {
+            let index = solver.fixed.index_of(name, terms[0].term)
+            if terms[0].factor == 1 { solver.fixed.bounds[index].refine_lower(clamp(bound)) }
+            if terms[0].factor == -1 { solver.fixed.bounds[index].refine_upper(clamp(-bound)) }
+        }
+    }
+    solver.inequalities.push(Inequality { terms, bound })
+}
+
+fn InequalitySolver.add_difference(
+    mut solver: InequalitySolver
+    larger: [Coefficient]
+    smaller: [Coefficient]
+    is_strict: bool
+    is_fixed: bool
+) {
+    let sum = larger.to_vec()
+    add_all(mut sum, smaller, -1)
+    if is_strict { add_coefficient(mut sum, Coefficient { variable: .None, term: TermId { index: 0 }, factor: -1 }, 1) }
+    solver.add(sum, is_fixed)
+}
+
+/// `is_head` for a comparison that must not hold.
+pub fn InequalitySolver.add_literal(mut solver: InequalitySolver, terms: Terms, literal: Literal, is_head: bool) {
+    if literal.kind is .Interval(interval) {
+        if is_head { return }
+        let variable = terms.linear_sum(interval.variable) ?? return
+        if terms.linear_sum(interval.upper) is .Some(upper) { solver.add_difference(upper, variable, false, true) }
+        if terms.linear_sum(interval.lower) is .Some(lower) { solver.add_difference(variable, lower, false, true) }
+        return
+    }
+    let .Comparison { is_negated, left: left_term, right: guards } = literal.kind else { return }
+    if guards.len() != 1 { return }
+    let relation = if is_head != is_negated { guards[0].relation.negated() } else { guards[0].relation }
+    if relation is .NotEqual { return }
+    let left = terms.linear_sum(left_term) ?? return
+    let right = terms.linear_sum(guards[0].term) ?? return
+    match relation {
+        .NotEqual => {}
+        .Equal => {
+            let is_fixed = terms.kind(left_term) is .Variable { .. } && terms.kind(guards[0].term) is .Value(_)
+            solver.add_difference(right, left, false, is_fixed)
+            solver.add_difference(left, right, false, is_fixed)
+        }
+        .Less | .LessEqual => solver.add_difference(right, left, relation is .Less, false)
+        .Greater | .GreaterEqual => solver.add_difference(left, right, relation is .Greater, false)
+    }
+}
+
+/// Rounds down if `is_down`. Otherwise it is meant to round up but goes wrong like in gringo, which makes the interval
+/// larger than it has to be.
+@overflow(wrap)
+fn divide_rounding(number: i64, divisor: i64, is_down: bool) -> i64 {
+    if divisor == -1 { return number.saturating_mul(-1) }
+    let quotient = number / divisor
+    if number % divisor == 0 { return quotient }
+    if (number < 0) == (divisor < 0) { return quotient }
+    if is_down { quotient - 1 } else { quotient + 1 }
+}
+
+/// Refines the bounds with one inequality. Returns `None` if it can not hold, and otherwise whether anything changed.
+fn InequalitySolver.propagate(mut solver: InequalitySolver, index: u64) -> Option<bool> {
+    let slack = solver.inequalities[index].bound
+    let unbounded_count: u32 = 0
+    let positions: Vec<u64> = []
+    for coefficient in solver.inequalities[index].terms {
+        let position = solver.found.index_of(coefficient.variable ?? STRING_EMPTY, coefficient.term)
+        positions.push(position)
+        let bounds = solver.found.bounds[position]
+        let is_bounded = if coefficient.factor > 0 { bounds.has_upper } else { bounds.has_lower }
+        let extreme = if coefficient.factor > 0 { bounds.upper } else { bounds.lower }
+        if is_bounded { slack = slack.saturating_sub(coefficient.factor.saturating_mul(extreme.to_i64())) } else { unbounded_count += 1 }
+    }
+    if unbounded_count == 0 && slack > 0 { return .None }
+    if unbounded_count > 1 { return .Some(false) }
+    let is_changed = false
+    for i in 0..positions.len() {
+        let factor = solver.inequalities[index].terms[i].factor
+        let bounds = solver.found.bounds[positions[i]]
+        let is_bounded = if factor > 0 { bounds.has_upper } else { bounds.has_lower }
+        let extreme = if factor > 0 { bounds.upper } else { bounds.lower }
+        if unbounded_count == 1 && is_bounded { continue }
+        let rest = if unbounded_count == 0 { slack.saturating_add(factor.saturating_mul(extreme.to_i64())) } else { slack }
+        let value = clamp(divide_rounding(rest, factor, factor > 0))
+        let is_refined = if factor > 0 {
+            solver.found.bounds[positions[i]].refine_lower(value)
+        } else { solver.found.bounds[positions[i]].refine_upper(value) }
+        if is_refined { is_changed = true }
+    }
+    .Some(is_changed)
+}
+
+fn InequalitySolver.propagate_all(mut solver: InequalitySolver) {
+    loop {
+        let is_changed = false
+        for index in 0..solver.inequalities.len() {
+            let .Some(is_refined) = solver.propagate(index) else {
+                // No value is left for any variable.
+                for inequality in solver.inequalities {
+                    for coefficient in inequality.terms {
+                        let position = solver.found.index_of(coefficient.variable ?? STRING_EMPTY, coefficient.term)
+                        solver.found.bounds[position] = Bounds { has_lower: true, has_upper: true, lower: 1, upper: 0 }
+                    }
+                }
+                return
+            }
+            if is_refined { is_changed = true }
+        }
+        if !is_changed { return }
+    }
+}
+
+/// An interval for each variable that has bounds which the program does not already give.
+pub fn Context.solve_inequalities(
+    mut context: Context
+    mut solver: InequalitySolver
+    outer: Option<InequalitySolver>
+) -> Vec<Literal> {
+    if outer is .Some(parent) {
+        solver.fixed.refine_all(parent.found)
+        solver.found.refine_all(parent.found)
+    }
+    solver.propagate_all()
+    let order: Vec<u32> = []
+    for i in 0..solver.found.names.len() { order.push(i.to_u32()) }
+    order.sort_by() { a, b =>
+        context.symbols.compare_strings(solver.found.names[a.to_u64()], solver.found.names[b.to_u64()])
+    }
+    let literals: Vec<Literal> = []
+    for position in order {
+        let index = position.to_u64()
+        let bounds = solver.found.bounds[index]
+        if !bounds.has_lower || !bounds.has_upper { continue }
+        if solver.fixed.lookup(solver.found.names[index]) is .Some(fixed) {
+            if !fixed.has_lower || !fixed.has_upper { continue }
+            if fixed.lower >= bounds.lower && bounds.upper >= fixed.upper { continue }
+        }
+        let variable = solver.found.terms[index]
+        let location = context.terms.location(variable)
+        let lower = context.terms.number(bounds.lower, location)
+        let upper = context.terms.number(bounds.upper, location)
+        literals.push(Literal { location, kind: .Interval(IntervalUse { variable, lower, upper }) })
+    }
+    literals
+}
