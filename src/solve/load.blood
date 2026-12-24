@@ -1,0 +1,108 @@
+/// From the ground program of the grounder to the logic program of the solver.
+namespace clok.solve
+
+/// The highest number of an atom that the solver can store.
+pub const ATOMS_MAX: u32 = NODE_NONE - 1
+
+/// Reads all statements. The result has a `failure` if the solver can not represent the program.
+pub fn load_program(ground: clok.program.Program, options: ProgramOptions) -> LogicProgram {
+    let program = LogicProgram.new(options)
+    if ground.atom_max > ATOMS_MAX / 2 {
+        program.failure = "Too many atoms!"
+        return program
+    }
+    for theory_atom in ground.theory_atoms { program.add_theory_atom(theory_atom.atom) }
+    program.load_rules(ground)
+    if !program.failure.is_empty() { return program }
+    for external in ground.externals { program.add_external(external.atom, external_value(external.value)) }
+    program.load_conditions(ground)
+    program.load_minimizes(ground)
+    if ground.has_projection { program.add_projection(ground.projections) }
+    for literal in ground.assumptions { program.assumptions.push(goal_of(literal)) }
+    program
+}
+
+fn goal_of(literal: i32) -> Literal { literal_of(clok.program.atom_of(literal), literal < 0) }
+
+/// In the order of `VALUE_*`, and 3 to release the atom.
+fn external_value(value: clok.program.ExternalValue) -> u32 {
+    match value {
+        .Free => VALUE_FREE
+        .True => VALUE_TRUE
+        .False => VALUE_FALSE
+        .Release => 3
+    }
+}
+
+fn heuristic_modifier(modifier: clok.program.HeuristicModifier) -> u32 {
+    match modifier {
+        .Level => MODIFIER_LEVEL
+        .Sign => MODIFIER_SIGN
+        .Factor => MODIFIER_FACTOR
+        .Init => MODIFIER_INIT
+        .True => MODIFIER_TRUE
+        .False => MODIFIER_FALSE
+    }
+}
+
+fn fill_goals(literals: [i32], mut goals: Vec<Literal>) {
+    goals.clear()
+    for literal in literals { goals.push(goal_of(literal)) }
+}
+
+fn fill_weighted(literals: [clok.program.WeightedLiteral], mut goals: Vec<Literal>, mut weights: Vec<i32>) {
+    goals.clear()
+    weights.clear()
+    for item in literals {
+        goals.push(goal_of(item.literal))
+        weights.push(item.weight)
+    }
+}
+
+fn LogicProgram.load_rules(mut program: LogicProgram, ground: clok.program.Program) {
+    let goals: Vec<Literal> = []
+    let weights: Vec<i32> = []
+    for rule in ground.rules {
+        let is_choice = rule.head_kind == .Choice
+        match rule.body_kind {
+            .Normal => {
+                fill_goals(ground.literals_of(rule.body), mut goals)
+                program.add_normal_rule(is_choice, ground.head_of(rule), goals)
+            }
+            .Sum { bound } => {
+                fill_weighted(ground.weighted_of(rule.body), mut goals, mut weights)
+                program.add_sum_rule(is_choice, ground.head_of(rule), bound, goals, weights)
+                if !program.failure.is_empty() { return }
+            }
+        }
+    }
+}
+
+/// Statements that hold only under a condition, which may need a body of its own.
+fn LogicProgram.load_conditions(mut program: LogicProgram, ground: clok.program.Program) {
+    let goals: Vec<Literal> = []
+    let index: u32 = 0
+    for output in ground.outputs {
+        fill_goals(ground.literals_of(output.condition), mut goals)
+        program.add_output(index, goals)
+        index += 1
+    }
+    for heuristic in ground.heuristics {
+        fill_goals(ground.literals_of(heuristic.condition), mut goals)
+        let modifier = heuristic_modifier(heuristic.modifier)
+        program.add_heuristic(heuristic.atom, modifier, heuristic.bias, heuristic.priority, goals)
+    }
+    for edge in ground.edges {
+        fill_goals(ground.literals_of(edge.condition), mut goals)
+        program.add_edge(edge.source, edge.target, goals)
+    }
+}
+
+fn LogicProgram.load_minimizes(mut program: LogicProgram, ground: clok.program.Program) {
+    let goals: Vec<Literal> = []
+    let weights: Vec<i32> = []
+    for minimize in ground.minimizes {
+        fill_weighted(ground.weighted_of(minimize.literals), mut goals, mut weights)
+        program.add_minimize(minimize.priority, goals, weights)
+    }
+}

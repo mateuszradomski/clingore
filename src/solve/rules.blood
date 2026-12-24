@@ -502,7 +502,7 @@ pub fn LogicProgram.add_heuristic(mut program: LogicProgram, atom: u32, modifier
     program.count_rule(RULE_HEURISTIC, 1)
 }
 
-pub fn LogicProgram.add_edge(mut program: LogicProgram, source: u32, target: u32, goals: [Literal]) {
+pub fn LogicProgram.add_edge(mut program: LogicProgram, source: i32, target: i32, goals: [Literal]) {
     let condition = program.add_condition(goals)
     if condition.code != CONDITION_FALSE.code { program.edges.push(EdgeRule { source, target, condition }) }
     program.count_rule(RULE_EDGE, 1)

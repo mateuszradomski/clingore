@@ -255,8 +255,8 @@ struct HeuristicRule {
 
 @derive(Copy)
 struct EdgeRule {
-    source: u32
-    target: u32
+    source: i32
+    target: i32
     condition: Condition
 }
 
