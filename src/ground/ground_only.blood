@@ -19,43 +19,63 @@ pub fn Session.flush_messages(mut session: Session) needs { std.sys.Stdio } {
     std.sys.Stdio.write_err_bytes(messages.view_of()) catch { std.sys.IoError { .. } => {} }
 }
 
-/// Where the ground program goes.
+/// Where the ground program goes. Only the writer for `format` is used.
 priv struct GroundPrinter {
-    writer: clok.program.AspifWriter
-    is_text: bool
+    format: OutputFormat
+    intermediate: clok.program.AspifWriter
+    reify: ReifyWriter
+    smodels: SmodelsWriter
+}
+
+fn GroundPrinter.new(options: GroundOptions, is_incremental: bool) -> GroundPrinter {
+    GroundPrinter {
+        format: options.format, intermediate: clok.program.AspifWriter.new(is_incremental)
+        reify: ReifyWriter.new(is_incremental, options.reifies_components, options.reifies_steps)
+        smodels: SmodelsWriter.new(is_incremental)
+    }
+}
+
+/// Prints the bytes and forgets them.
+fn print_all(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(out.view_of())?
+    out.clear()
 }
 
 fn GroundPrinter.print_step(
     mut printer: GroundPrinter
-    mut session: Session
-) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if printer.is_text {
-        std.sys.Stdio.write_out(session.grounder.output.text.view_of())?
-        session.grounder.output.text.clear()
-        return
+    mut output: Output
+) needs { std.sys.Stdio } fails { std.sys.IoError, UnsupportedOutput } {
+    match printer.format {
+        .Text => print_all(mut output.text)?
+        .Intermediate => {
+            printer.intermediate.write_step(output.program)
+            print_all(mut printer.intermediate.out)?
+        }
+        .Reify => {
+            printer.reify.write_step(output.program)
+            print_all(mut printer.reify.out)?
+        }
+        .Smodels => {
+            printer.smodels.write_step(output.program)?
+            print_all(mut printer.smodels.out)?
+        }
     }
-    printer.writer.write_step(session.grounder.output.program)
-    std.sys.Stdio.write_out(printer.writer.out.view_of())?
-    printer.writer.out.clear()
 }
 
 /// Grounds the program and prints every step of it.
 pub fn ground_only(
     options: GroundOptions
-) -> Failure needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+) -> Failure needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, UnsupportedOutput } {
     let opened = Session.open(options)
     let session = opened.0
     session.flush_messages()
     if !(opened.1 is .None) { return opened.1 }
     let is_incremental = session.input.has_incmode
-    let printer = GroundPrinter {
-        writer: clok.program.AspifWriter.new(is_incremental && !options.is_single_shot)
-        is_text: options.format is .Text
-    }
+    let printer = GroundPrinter.new(options, is_incremental && !options.is_single_shot)
     if !is_incremental {
         let failure = session.ground([Part { name: "base", arguments: [] }])
         session.flush_messages()
-        if failure is .None { printer.print_step(mut session)? }
+        if failure is .None { printer.print_step(mut session.grounder.output)? }
         return failure
     }
     let steps = IncrementalLoop.start(mut session)
@@ -64,7 +84,7 @@ pub fn ground_only(
         let failure = steps.ground_step(mut session)
         session.flush_messages()
         if !(failure is .None) { return failure }
-        printer.print_step(mut session)?
+        printer.print_step(mut session.grounder.output)?
         session.end_step()
     }
     .None
