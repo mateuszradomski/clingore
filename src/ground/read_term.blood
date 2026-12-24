@@ -367,9 +367,10 @@ pub fn Reader.read_fact(
             }
             .ArgumentList => {
                 if extent.token_end - extent.token_start == 2 { argument_count = 0 } else {
+                    // Anything but a single list is a pool. An empty list has no node.
+                    if extent.first_descendant == index.to_u32() { return .None }
                     let list = extents[index - 1]
                     assert list.kind is .TermList
-                    // Anything else is a pool.
                     if list.token_start == list.token_end { return .None }
                     if list.token_start != extent.token_start + 1 { return .None }
                     if list.token_end != extent.token_end - 1 { return .None }
