@@ -54,6 +54,7 @@ priv struct GroundBuilder {
 }
 
 /// Parts after their children, except for what is calculated, which stays whole.
+@derive(Copy)
 priv enum GroundPart { Visit(TermId, bool), Finish(TermId, bool) }
 
 pub fn Context.ground_term(mut context: Context, id: TermId) -> GroundTerm {
@@ -109,26 +110,26 @@ pub fn Context.ground_term(mut context: Context, id: TermId) -> GroundTerm {
 }
 
 /// Whether minus signs in front of the term only change the sign of a function.
-fn is_negated_function(terms: Terms, id: TermId) -> bool {
+priv fn is_negated_function(terms: Terms, id: TermId) -> bool {
     let current = id
     while terms.kind(current) is .Unary(.Negate) { current = terms.child(current, 0) }
     terms.kind(current) is .Function(_)
 }
 
-fn GroundTerm.add(mut term: GroundTerm, kind: GroundKind) -> u32 {
+priv fn GroundTerm.add(mut term: GroundTerm, kind: GroundKind) -> u32 {
     let end = term.children.len().to_u32()
     term.nodes.push(GroundNode { kind, children_start: end, children_end: end })
     term.nodes.len().to_u32() - 1
 }
 
-fn Context.leaf(context: Context, mut builder: GroundBuilder, id: TermId) -> GroundKind {
+priv fn Context.leaf(context: Context, mut builder: GroundBuilder, id: TermId) -> GroundKind {
     if context.terms.kind(id) is .Linear { factor, offset } {
         return .Linear { variable: context.variable_number(mut builder, context.terms.child(id, 0)), factor, offset }
     }
     .Variable(context.variable_number(mut builder, id))
 }
 
-fn Context.variable_number(context: Context, mut builder: GroundBuilder, id: TermId) -> u32 {
+priv fn Context.variable_number(context: Context, mut builder: GroundBuilder, id: TermId) -> u32 {
     let shape: Vec<u64> = []
     let walk = TermWalk.from_term(id)
     while walk.next(context.terms) is .Some(part) {
@@ -174,7 +175,7 @@ fn Context.variable_number(context: Context, mut builder: GroundBuilder, id: Ter
     number
 }
 
-fn GroundTerm.make_key(term: GroundTerm, builder: GroundBuilder) -> Vec<u64> {
+priv fn GroundTerm.make_key(term: GroundTerm, builder: GroundBuilder) -> Vec<u64> {
     let shapes = builder.numbers.keys_view()
     let key: Vec<u64> = []
     let pending: Vec<u32> = [term.root]
@@ -249,27 +250,27 @@ pub fn GroundTerm.unifies(left: GroundTerm, right: GroundTerm, symbols: Symbols)
 }
 
 @inline
-fn node_at(left: GroundTerm, right: GroundTerm, reference: GroundReference) -> GroundNode {
+priv fn node_at(left: GroundTerm, right: GroundTerm, reference: GroundReference) -> GroundNode {
     if reference.is_right { right.nodes[reference.node.to_u64()] } else { left.nodes[reference.node.to_u64()] }
 }
 
 @inline
-fn child_at(left: GroundTerm, right: GroundTerm, parent: GroundReference, position: u32) -> GroundReference {
+priv fn child_at(left: GroundTerm, right: GroundTerm, parent: GroundReference, position: u32) -> GroundReference {
     let children = if parent.is_right { right.children.view_of() } else { left.children.view_of() }
     GroundReference { is_right: parent.is_right, node: children[position.to_u64()] }
 }
 
-fn Unifier.binding(unifier: Unifier, is_right: bool, variable: u32) -> Binding {
+priv fn Unifier.binding(unifier: Unifier, is_right: bool, variable: u32) -> Binding {
     if is_right { unifier.right_bindings[variable.to_u64()] } else { unifier.left_bindings[variable.to_u64()] }
 }
 
-fn Unifier.bind(mut unifier: Unifier, is_right: bool, variable: u32, binding: Binding) {
+priv fn Unifier.bind(mut unifier: Unifier, is_right: bool, variable: u32, binding: Binding) {
     if is_right { unifier.right_bindings[variable.to_u64()] = binding } else {
         unifier.left_bindings[variable.to_u64()] = binding
     }
 }
 
-fn Unifier.unify(
+priv fn Unifier.unify(
     mut unifier: Unifier
     left: GroundTerm
     right: GroundTerm
@@ -309,7 +310,7 @@ fn Unifier.unify(
     true
 }
 
-fn Unifier.unify_variable(
+priv fn Unifier.unify_variable(
     mut unifier: Unifier
     left: GroundTerm
     right: GroundTerm
@@ -353,7 +354,7 @@ fn Unifier.unify_variable(
 }
 
 /// Whether the variable, which has no value, is in the term.
-fn Unifier.occurs(
+priv fn Unifier.occurs(
     unifier: Unifier
     left: GroundTerm
     right: GroundTerm
@@ -383,7 +384,7 @@ fn Unifier.occurs(
     false
 }
 
-fn Unifier.match_symbol(
+priv fn Unifier.match_symbol(
     mut unifier: Unifier
     left: GroundTerm
     right: GroundTerm

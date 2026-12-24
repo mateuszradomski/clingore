@@ -13,10 +13,10 @@ pub fn Failure.text(failure: Failure) -> str {
 }
 
 /// Gives the user the messages that came up since the last time.
-pub fn Session.flush_messages(mut session: Session) needs { std.sys.Stdio } {
+pub fn Session.flush_messages(mut session: Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let messages = std.mem.take(mut session.grounder.context.messages.out)
     if messages.len() == 0 { return }
-    std.sys.Stdio.write_err_bytes(messages.view_of()) catch { std.sys.IoError { .. } => {} }
+    std.sys.Stdio.write_err_bytes(messages.view_of())?
 }
 
 /// Where the ground program goes. Only the writer for `format` is used.
@@ -27,7 +27,7 @@ priv struct GroundPrinter {
     smodels: SmodelsWriter
 }
 
-fn GroundPrinter.new(options: GroundOptions, is_incremental: bool) -> GroundPrinter {
+priv fn GroundPrinter.new(options: GroundOptions, is_incremental: bool) -> GroundPrinter {
     GroundPrinter {
         format: options.format, intermediate: clok.program.AspifWriter.new(is_incremental)
         reify: ReifyWriter.new(is_incremental, options.reifies_components, options.reifies_steps)
@@ -36,12 +36,12 @@ fn GroundPrinter.new(options: GroundOptions, is_incremental: bool) -> GroundPrin
 }
 
 /// Prints the bytes and forgets them.
-fn print_all(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn print_all(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(out.view_of())?
     out.clear()
 }
 
-fn GroundPrinter.print_step(
+priv fn GroundPrinter.print_step(
     mut printer: GroundPrinter
     mut output: Output
 ) needs { std.sys.Stdio } fails { std.sys.IoError, UnsupportedOutput } {
@@ -68,13 +68,13 @@ pub fn ground_only(
 ) -> Failure needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, UnsupportedOutput } {
     let opened = Session.open(options)
     let session = opened.0
-    session.flush_messages()
+    session.flush_messages()?
     if !(opened.1 is .None) { return opened.1 }
     let is_incremental = session.input.has_incmode
     let printer = GroundPrinter.new(options, is_incremental && !options.is_single_shot)
     if !is_incremental {
         let failure = session.ground([Part { name: "base", arguments: [] }])
-        session.flush_messages()
+        session.flush_messages()?
         if failure is .None { printer.print_step(mut session.grounder.output)? }
         return failure
     }
@@ -82,7 +82,7 @@ pub fn ground_only(
     // Without a solver nobody knows the result of a step.
     while steps.has_next(.Unknown) {
         let failure = steps.ground_step(mut session)
-        session.flush_messages()
+        session.flush_messages()?
         if !(failure is .None) { return failure }
         printer.print_step(mut session.grounder.output)?
         session.end_step()

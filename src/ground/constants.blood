@@ -1,6 +1,7 @@
 /// `#const name = term.` and replacing constants by what they stand for.
 namespace clok.ground
 
+@derive(Copy)
 pub struct Constant {
     pub name: StringId
     pub location: Location
@@ -23,7 +24,7 @@ pub fn Constants.lookup(constants: Constants, name: StringId) -> Option<TermId> 
     .Some(constants.items[index].value)
 }
 
-fn Context.write_definition(mut context: Context, name: StringId, value: TermId) {
+priv fn Context.write_definition(mut context: Context, name: StringId, value: TermId) {
     context.messages.out.push_str("  #const ")
     context.messages.out.push_bytes(context.symbols.text(name))
     context.messages.out.push_byte('=')
@@ -34,11 +35,11 @@ fn Context.write_definition(mut context: Context, name: StringId, value: TermId)
 pub fn Context.define_constant(mut context: Context, mut constants: Constants, constant: Constant) {
     let .Some(index) = constants.index_by_name.lookup(constant.name) else {
         constants.index_by_name.insert(constant.name, constants.items.len())
-        constants.items.push(constant.clone())
+        constants.items.push(constant)
         return
     }
     if constants.items[index].is_default && !constant.is_default {
-        constants.items[index] = constant.clone()
+        constants.items[index] = constant
         return
     }
     if !constants.items[index].is_default && constant.is_default { return }
@@ -73,7 +74,7 @@ pub fn Context.resolve_constants(mut context: Context, mut constants: Constants)
     }
 }
 
-fn Context.report_cycle(mut context: Context, constants: Constants, component: [u32]) {
+priv fn Context.report_cycle(mut context: Context, constants: Constants, component: [u32]) {
     let last = component.len() - 1
     if !context.messages.start_at(.Error, constants.items[component[last].to_u64()].location) { return }
     context.messages.out.push_str(": error: cyclic constant definition:\n")
@@ -88,7 +89,7 @@ fn Context.report_cycle(mut context: Context, constants: Constants, component: [
     context.messages.finish()
 }
 
-fn Context.constant_value(context: Context, constants: Constants, part: TermId) -> Option<TermId> {
+priv fn Context.constant_value(context: Context, constants: Constants, part: TermId) -> Option<TermId> {
     let .Value(symbol) = context.terms.kind(part) else { return .None }
     if symbol.kind() != .Constant { return .None }
     constants.lookup(context.symbols.signature(symbol).name)

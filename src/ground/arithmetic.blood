@@ -12,19 +12,19 @@ pub fn UnaryOperator.apply(operator: UnaryOperator, number: i32) -> i32 {
 
 /// Rounds towards zero.
 @overflow(wrap)
-fn divide(left: i32, right: i32) -> i32 {
+priv fn divide(left: i32, right: i32) -> i32 {
     assert right != 0
     if right == -1 { -left } else { left / right }
 }
 
 /// Has the sign of `left`.
-fn modulo(left: i32, right: i32) -> i32 {
+priv fn modulo(left: i32, right: i32) -> i32 {
     assert right != 0
     if right == -1 { 0 } else { left % right }
 }
 
 @overflow(wrap)
-fn power(base: i32, exponent: i32) -> i32 {
+priv fn power(base: i32, exponent: i32) -> i32 {
     if exponent < 0 { return 0 }
     let result: i32 = 1
     let square = base

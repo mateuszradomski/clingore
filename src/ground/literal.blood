@@ -135,7 +135,7 @@ pub fn split_comparison(literal: Literal) -> Vec<Vec<Literal>> {
     clauses
 }
 
-fn is_chain(literal: Literal) -> bool { literal.kind is .Comparison { right, .. } && right.len() > 1 }
+priv fn is_chain(literal: Literal) -> bool { literal.kind is .Comparison { right, .. } && right.len() > 1 }
 
 pub fn has_chain(clause: [Literal]) -> bool {
     for literal in clause { if is_chain(literal) { return true } }
@@ -183,13 +183,6 @@ pub fn shifted(literal: Literal, is_negated: bool) -> Option<Literal> {
 }
 
 pub fn void_literal(location: Location) -> Literal { Literal { location, kind: .Void } }
-
-pub fn is_atom_literal(literal: Literal) -> bool {
-    match literal.kind {
-        .Atom { .. } | .Projection { .. } => true
-        _ => false
-    }
-}
 
 /// The atom that a head derives.
 pub fn head_atom(literal: Literal) -> Option<TermId> {

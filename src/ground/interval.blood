@@ -27,11 +27,11 @@ pub fn closed_interval(first: Symbol, last: Symbol) -> SymbolInterval {
 pub fn everything() -> SymbolInterval { closed_interval(SYMBOL_INFIMUM, SYMBOL_SUPREMUM) }
 
 /// A bound on the other side: what begins where the bound ends.
-fn Bound.flipped(bound: Bound) -> Bound { Bound { symbol: bound.symbol, is_inclusive: !bound.is_inclusive } }
+priv fn Bound.flipped(bound: Bound) -> Bound { Bound { symbol: bound.symbol, is_inclusive: !bound.is_inclusive } }
 
 /// What is equal to compare when the symbols are.
 @inline
-fn Symbols.orders_before(symbols: Symbols, left: Symbol, right: Symbol, when_equal: bool) -> bool {
+priv fn Symbols.orders_before(symbols: Symbols, left: Symbol, right: Symbol, when_equal: bool) -> bool {
     match symbols.compare(left, right) {
         .Less => true
         .Equal => when_equal
@@ -44,7 +44,7 @@ pub fn Symbols.is_left_before(symbols: Symbols, a: Bound, b: Bound) -> bool {
     symbols.orders_before(a.symbol, b.symbol, a.is_inclusive && !b.is_inclusive)
 }
 
-fn Symbols.is_left_before_or_same(symbols: Symbols, a: Bound, b: Bound) -> bool {
+priv fn Symbols.is_left_before_or_same(symbols: Symbols, a: Bound, b: Bound) -> bool {
     symbols.orders_before(a.symbol, b.symbol, a.is_inclusive || !b.is_inclusive)
 }
 
@@ -53,17 +53,17 @@ pub fn Symbols.is_right_before(symbols: Symbols, a: Bound, b: Bound) -> bool {
     symbols.orders_before(a.symbol, b.symbol, !a.is_inclusive && b.is_inclusive)
 }
 
-fn Symbols.is_right_before_or_same(symbols: Symbols, a: Bound, b: Bound) -> bool {
+priv fn Symbols.is_right_before_or_same(symbols: Symbols, a: Bound, b: Bound) -> bool {
     symbols.orders_before(a.symbol, b.symbol, !a.is_inclusive || b.is_inclusive)
 }
 
 /// Whether there is something between a left end and a right end.
-fn Symbols.has_between(symbols: Symbols, left: Bound, right: Bound) -> bool {
+priv fn Symbols.has_between(symbols: Symbols, left: Bound, right: Bound) -> bool {
     symbols.orders_before(left.symbol, right.symbol, left.is_inclusive && right.is_inclusive)
 }
 
 /// Whether there is something missing between a right end and the left end of the next interval.
-fn Symbols.has_gap(symbols: Symbols, right: Bound, left: Bound) -> bool {
+priv fn Symbols.has_gap(symbols: Symbols, right: Bound, left: Bound) -> bool {
     symbols.orders_before(right.symbol, left.symbol, !right.is_inclusive && !left.is_inclusive)
 }
 
@@ -79,7 +79,7 @@ pub fn Symbols.interval_contains(symbols: Symbols, interval: SymbolInterval, sym
 pub fn IntervalSet.new() -> IntervalSet { IntervalSet { items: [] } }
 
 /// The intervals that touch `interval`, as a range.
-fn IntervalSet.overlap(set: IntervalSet, symbols: Symbols, interval: SymbolInterval) -> (u64, u64) {
+priv fn IntervalSet.overlap(set: IntervalSet, symbols: Symbols, interval: SymbolInterval) -> (u64, u64) {
     let start: u64 = 0
     while start < set.items.len() && symbols.has_gap(set.items[start].right, interval.left) { start += 1 }
     let end = start
@@ -88,7 +88,7 @@ fn IntervalSet.overlap(set: IntervalSet, symbols: Symbols, interval: SymbolInter
 }
 
 /// Puts `inserted` in the place of the items from `start` to `end`.
-fn IntervalSet.splice(mut set: IntervalSet, start: u64, end: u64, inserted: [SymbolInterval]) {
+priv fn IntervalSet.splice(mut set: IntervalSet, start: u64, end: u64, inserted: [SymbolInterval]) {
     let items: Vec<SymbolInterval> = []
     for i in 0..start { items.push(set.items[i]) }
     for interval in inserted { items.push(interval) }

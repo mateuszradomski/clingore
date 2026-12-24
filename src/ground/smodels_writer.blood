@@ -54,42 +54,42 @@ pub fn SmodelsWriter.new(is_incremental: bool) -> SmodelsWriter {
     }
 }
 
-fn SmodelsWriter.new_number(mut writer: SmodelsWriter) -> i64 {
+priv fn SmodelsWriter.new_number(mut writer: SmodelsWriter) -> i64 {
     writer.next_number += 1
     writer.next_number - 1
 }
 
 /// The position of the atom in `atoms`. It has a number then.
-fn SmodelsWriter.place_of(mut writer: SmodelsWriter, atom: u32) -> u64 {
+priv fn SmodelsWriter.place_of(mut writer: SmodelsWriter, atom: u32) -> u64 {
     let place = atom.to_u64()
     while writer.atoms.len() <= place { writer.atoms.push(SmodelsAtom {}) }
     if writer.atoms[place].number == 0 { writer.atoms[place].number = writer.new_number() }
     place
 }
 
-fn SmodelsWriter.literal_of(mut writer: SmodelsWriter, literal: i32) -> i64 {
+priv fn SmodelsWriter.literal_of(mut writer: SmodelsWriter, literal: i32) -> i64 {
     let number = writer.atoms[writer.place_of(clok.program.atom_of(literal))].number
     if literal < 0 { -number } else { number }
 }
 
-fn SmodelsWriter.number(mut writer: SmodelsWriter, number: i64) {
+priv fn SmodelsWriter.number(mut writer: SmodelsWriter, number: i64) {
     writer.out.push_byte(' ')
     writer.out.push_i64(number)
 }
 
 /// Negative literals come first.
-fn SmodelsWriter.atoms_of(mut writer: SmodelsWriter, literals: [i64]) {
+priv fn SmodelsWriter.atoms_of(mut writer: SmodelsWriter, literals: [i64]) {
     for literal in literals { if literal < 0 { writer.number(-literal) } }
     for literal in literals { if literal >= 0 { writer.number(literal) } }
 }
 
-fn negative_count(literals: [i64]) -> i64 {
+priv fn negative_count(literals: [i64]) -> i64 {
     let count: i64 = 0
     for literal in literals { if literal < 0 { count += 1 } }
     count
 }
 
-fn SmodelsWriter.plain_rule(mut writer: SmodelsWriter, is_choice: bool, heads: [i64], body: [i64]) {
+priv fn SmodelsWriter.plain_rule(mut writer: SmodelsWriter, is_choice: bool, heads: [i64], body: [i64]) {
     assert heads.len() > 0
     writer.out.push_str(if is_choice { "3" } else if heads.len() == 1 { "1" } else { "8" })
     if is_choice || heads.len() > 1 { writer.number(heads.len().to_i64()) }
@@ -100,7 +100,7 @@ fn SmodelsWriter.plain_rule(mut writer: SmodelsWriter, is_choice: bool, heads: [
     writer.out.push_byte('\n')
 }
 
-fn SmodelsWriter.sum_rule(mut writer: SmodelsWriter, head: i64, bound: i32, body: [i64], weights: [i32]) {
+priv fn SmodelsWriter.sum_rule(mut writer: SmodelsWriter, head: i64, bound: i32, body: [i64], weights: [i32]) {
     let is_count = true
     for weight in weights { if weight != 1 { is_count = false } }
     writer.out.push_str(if is_count { "2" } else { "5" })
@@ -114,12 +114,12 @@ fn SmodelsWriter.sum_rule(mut writer: SmodelsWriter, head: i64, bound: i32, body
     writer.out.push_byte('\n')
 }
 
-fn SmodelsWriter.weights_of(mut writer: SmodelsWriter, literals: [i64], weights: [i32]) {
+priv fn SmodelsWriter.weights_of(mut writer: SmodelsWriter, literals: [i64], weights: [i32]) {
     for i in 0..literals.len() { if literals[i] < 0 { writer.number(weights[i].to_i64()) } }
     for i in 0..literals.len() { if literals[i] >= 0 { writer.number(weights[i].to_i64()) } }
 }
 
-fn SmodelsWriter.rule(mut writer: SmodelsWriter, program: clok.program.Program, rule: clok.program.Rule) {
+priv fn SmodelsWriter.rule(mut writer: SmodelsWriter, program: clok.program.Program, rule: clok.program.Rule) {
     let is_choice = rule.head_kind is .Choice
     if is_choice && rule.head.len() == 0 { return }
     let heads: Vec<i64> = []
@@ -150,7 +150,7 @@ fn SmodelsWriter.rule(mut writer: SmodelsWriter, program: clok.program.Program, 
 }
 
 /// An atom that holds if the condition does and that has no name yet.
-fn SmodelsWriter.named_atom(mut writer: SmodelsWriter, condition: [i32]) -> i64 {
+priv fn SmodelsWriter.named_atom(mut writer: SmodelsWriter, condition: [i32]) -> i64 {
     if condition.len() == 1 && condition[0] > 0 {
         let place = writer.place_of(condition[0].to_u32())
         if !writer.atoms[place].is_shown {
@@ -165,13 +165,13 @@ fn SmodelsWriter.named_atom(mut writer: SmodelsWriter, condition: [i32]) -> i64 
     auxiliary
 }
 
-fn SmodelsWriter.add_name(mut writer: SmodelsWriter, number: i64, name: [u8]) {
+priv fn SmodelsWriter.add_name(mut writer: SmodelsWriter, number: i64, name: [u8]) {
     if !writer.first_names.contains(number) { writer.first_names.insert(number, name.to_vec()) }
     writer.names.push(SmodelsName { number, name: name.to_vec() })
 }
 
 /// Collects them, as each priority is one statement.
-fn SmodelsWriter.minimize(mut writer: SmodelsWriter, program: clok.program.Program, minimize: clok.program.Minimize) {
+priv fn SmodelsWriter.minimize(mut writer: SmodelsWriter, program: clok.program.Program, minimize: clok.program.Minimize) {
     let position: u64 = 0
     while position < writer.minimizes.len() && writer.minimizes[position].0 != minimize.priority { position += 1 }
     if position == writer.minimizes.len() { writer.minimizes.push((minimize.priority, [])) }
@@ -184,7 +184,7 @@ fn SmodelsWriter.minimize(mut writer: SmodelsWriter, program: clok.program.Progr
     }
 }
 
-fn SmodelsWriter.statement(
+priv fn SmodelsWriter.statement(
     mut writer: SmodelsWriter
     program: clok.program.Program
     placed: clok.program.PlacedStatement
@@ -234,7 +234,7 @@ pub fn SmodelsWriter.write_step(
     writer.out.push_str("0\nB+\n0\nB-\n1\n0\n1\n")
 }
 
-fn SmodelsWriter.flush_minimizes(mut writer: SmodelsWriter) {
+priv fn SmodelsWriter.flush_minimizes(mut writer: SmodelsWriter) {
     let minimizes = std.mem.take(mut writer.minimizes)
     minimizes.sort_by() { left, right => left.0.cmp(right.0) }
     for minimize in minimizes {
@@ -253,7 +253,7 @@ fn SmodelsWriter.flush_minimizes(mut writer: SmodelsWriter) {
     }
 }
 
-fn SmodelsWriter.flush_externals(mut writer: SmodelsWriter) {
+priv fn SmodelsWriter.flush_externals(mut writer: SmodelsWriter) {
     for atom in std.mem.take(mut writer.externals) {
         let known = writer.atoms[atom.to_u64()]
         if known.external is .Release { writer.out.push_str("92") } else { writer.out.push_str("91") }
@@ -268,14 +268,14 @@ fn SmodelsWriter.flush_externals(mut writer: SmodelsWriter) {
     }
 }
 
-fn SmodelsWriter.name_line(mut writer: SmodelsWriter, number: i64, name: [u8]) {
+priv fn SmodelsWriter.name_line(mut writer: SmodelsWriter, number: i64, name: [u8]) {
     writer.out.push_i64(number)
     writer.out.push_byte(' ')
     writer.out.push_bytes(name)
     writer.out.push_byte('\n')
 }
 
-fn SmodelsWriter.flush_names(mut writer: SmodelsWriter) {
+priv fn SmodelsWriter.flush_names(mut writer: SmodelsWriter) {
     for item in std.mem.take(mut writer.heuristics) {
         let heuristic = item.heuristic
         let place = heuristic.atom.to_u64()

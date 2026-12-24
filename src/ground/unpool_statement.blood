@@ -2,7 +2,7 @@
 namespace clok.ground
 
 /// Every way to choose one item of each list. The choice of the last list changes fastest.
-fn nested_product(lists: [Vec<TermId>]) -> Vec<Vec<TermId>> {
+priv fn nested_product(lists: [Vec<TermId>]) -> Vec<Vec<TermId>> {
     let rows: Vec<Vec<TermId>> = []
     let reversed: Vec<Vec<TermId>> = []
     let i = lists.len()
@@ -18,7 +18,7 @@ fn nested_product(lists: [Vec<TermId>]) -> Vec<Vec<TermId>> {
     rows
 }
 
-fn Terms.unpool_element(mut terms: Terms, element: Element, kind: GroupKind, is_head: bool, mut out: Vec<Element>) {
+priv fn Terms.unpool_element(mut terms: Terms, element: Element, kind: GroupKind, is_head: bool, mut out: Vec<Element>) {
     match kind {
         .Tuples { .. } => {
             let conditions = terms.unpool_clause(element.condition)
@@ -66,7 +66,7 @@ fn Terms.unpool_element(mut terms: Terms, element: Element, kind: GroupKind, is_
     }
 }
 
-fn Terms.unpool_group(mut terms: Terms, group: Group, is_head: bool) -> Vec<Group> {
+priv fn Terms.unpool_group(mut terms: Terms, group: Group, is_head: bool) -> Vec<Group> {
     let elements: Vec<Element> = []
     for element in group.elements { terms.unpool_element(element, group.kind, is_head, mut elements) }
     let groups: Vec<Group> = []
@@ -88,7 +88,7 @@ fn Terms.unpool_group(mut terms: Terms, group: Group, is_head: bool) -> Vec<Grou
     groups
 }
 
-fn Terms.unpool_head(mut terms: Terms, head: Head) -> Vec<Head> {
+priv fn Terms.unpool_head(mut terms: Terms, head: Head) -> Vec<Head> {
     let heads: Vec<Head> = []
     match head {
         .Single(literal) => for alternative in terms.unpool_literal(literal) { heads.push(.Single(alternative.clone())) }
@@ -129,7 +129,7 @@ pub fn Terms.unpool_statement(mut terms: Terms, statement: Statement) -> Vec<Sta
 }
 
 /// Turns a set into tuples that tell its elements apart.
-fn Terms.translate_set(mut terms: Terms, group: Group, function: AggregateFunction, is_head: bool) -> Group {
+priv fn Terms.translate_set(mut terms: Terms, group: Group, function: AggregateFunction, is_head: bool) -> Group {
     let comparison_count: i32 = 0
     let elements: Vec<Element> = []
     for element in group.elements {
@@ -152,7 +152,7 @@ fn Terms.translate_set(mut terms: Terms, group: Group, function: AggregateFuncti
 }
 
 /// Moves a head that is no positive atom into the condition.
-fn shift_alternative(alternative: Alternative, mut condition: Vec<Literal>, is_negated: bool) -> Literal {
+priv fn shift_alternative(alternative: Alternative, mut condition: Vec<Literal>, is_negated: bool) -> Literal {
     if shifted(alternative.literal, is_negated) is .Some(moved) {
         condition.push(moved.clone())
         return void_literal(alternative.literal.location)
@@ -160,7 +160,7 @@ fn shift_alternative(alternative: Alternative, mut condition: Vec<Literal>, is_n
     alternative.literal.clone()
 }
 
-fn split_tuples(group: Group) -> Group {
+priv fn split_tuples(group: Group) -> Group {
     let elements: Vec<Element> = []
     for element in group.elements {
         let condition = element.condition.clone()
@@ -179,14 +179,14 @@ fn split_tuples(group: Group) -> Group {
     with_elements(group, elements)
 }
 
-fn with_elements(group: Group, elements: [Element]) -> Group {
+priv fn with_elements(group: Group, elements: [Element]) -> Group {
     Group {
         location: group.location, kind: group.kind, negation: group.negation, guards: group.guards.clone()
         elements: elements.to_vec()
     }
 }
 
-fn split_disjunction(group: Group) -> Group {
+priv fn split_disjunction(group: Group) -> Group {
     let elements: Vec<Element> = []
     for element in group.elements {
         let alternatives: Vec<Alternative> = []
@@ -205,7 +205,7 @@ fn split_disjunction(group: Group) -> Group {
 }
 
 /// Elements that had chains go behind the others.
-fn split_theory(group: Group) -> Group {
+priv fn split_theory(group: Group) -> Group {
     let elements: Vec<Element> = []
     for element in group.elements { if !has_chain(element.condition) { elements.push(element.clone()) } }
     for element in group.elements {
@@ -218,7 +218,7 @@ fn split_theory(group: Group) -> Group {
 }
 
 /// One conjunction for each element and each way in which its condition can hold.
-fn split_conjunction(group: Group) -> Vec<BodyItem> {
+priv fn split_conjunction(group: Group) -> Vec<BodyItem> {
     let items: Vec<BodyItem> = []
     for element in group.elements {
         let alternatives: Vec<Alternative> = []
@@ -235,7 +235,7 @@ fn split_conjunction(group: Group) -> Vec<BodyItem> {
     items
 }
 
-fn Terms.split_head(mut terms: Terms, head: Head, mut body: Vec<BodyItem>) -> Head {
+priv fn Terms.split_head(mut terms: Terms, head: Head, mut body: Vec<BodyItem>) -> Head {
     match head {
         .Single(literal) => if shifted(literal, true) is .Some(moved) {
             body.push(.Single(moved.clone()))
@@ -251,7 +251,7 @@ fn Terms.split_head(mut terms: Terms, head: Head, mut body: Vec<BodyItem>) -> He
     }
 }
 
-fn is_splittable(item: BodyItem) -> bool {
+priv fn is_splittable(item: BodyItem) -> bool {
     match item {
         .Single(literal) => has_chain([literal.clone()])
         .Many(group) => {
@@ -266,7 +266,7 @@ fn is_splittable(item: BodyItem) -> bool {
 }
 
 /// The bodies that the item stands for, one of which has to hold.
-fn Terms.split_item(mut terms: Terms, item: BodyItem) -> Vec<Vec<BodyItem>> {
+priv fn Terms.split_item(mut terms: Terms, item: BodyItem) -> Vec<Vec<BodyItem>> {
     match item {
         .Single(literal) => {
             let bodies: Vec<Vec<BodyItem>> = []

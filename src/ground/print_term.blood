@@ -5,7 +5,7 @@ namespace clok.ground
 @derive(Copy)
 priv enum TermPart { Whole(TermId), Byte(u8), Text(StringId), Number(i32) }
 
-fn push_children(mut parts: Vec<TermPart>, children: [TermId], separator: u8) {
+priv fn push_children(mut parts: Vec<TermPart>, children: [TermId], separator: u8) {
     let i = children.len()
     while i > 0 {
         i -= 1
@@ -47,7 +47,7 @@ pub fn Relation.text(relation: Relation) -> str {
     }
 }
 
-fn push_linear(mut out: std.bytes.Bytes, mut parts: Vec<TermPart>, variable: TermId, factor: i32, offset: i32) {
+priv fn push_linear(mut out: std.bytes.Bytes, mut parts: Vec<TermPart>, variable: TermId, factor: i32, offset: i32) {
     out.push_byte('(')
     parts.push(.Byte(')'))
     if factor == 1 || offset != 0 {
@@ -61,7 +61,7 @@ fn push_linear(mut out: std.bytes.Bytes, mut parts: Vec<TermPart>, variable: Ter
     parts.push(.Whole(variable))
 }
 
-fn push_function(mut out: std.bytes.Bytes, mut parts: Vec<TermPart>, name: [u8], children: [TermId]) {
+priv fn push_function(mut out: std.bytes.Bytes, mut parts: Vec<TermPart>, name: [u8], children: [TermId]) {
     out.push_bytes(name)
     out.push_byte('(')
     parts.push(.Byte(')'))
@@ -81,7 +81,7 @@ pub fn Terms.push_term(terms: Terms, symbols: Symbols, mut out: std.bytes.Bytes,
     }
 }
 
-fn Terms.push_node(terms: Terms, symbols: Symbols, mut out: std.bytes.Bytes, mut parts: Vec<TermPart>, id: TermId) {
+priv fn Terms.push_node(terms: Terms, symbols: Symbols, mut out: std.bytes.Bytes, mut parts: Vec<TermPart>, id: TermId) {
     let children = terms.children_of(id)
     match terms.kind(id) {
         .Value(symbol) => symbols.push_symbol(mut out, symbol)
@@ -131,7 +131,7 @@ fn Terms.push_node(terms: Terms, symbols: Symbols, mut out: std.bytes.Bytes, mut
     }
 }
 
-fn Terms.push_theory_node(terms: Terms, symbols: Symbols, mut out: std.bytes.Bytes, mut parts: Vec<TermPart>, id: TermId) {
+priv fn Terms.push_theory_node(terms: Terms, symbols: Symbols, mut out: std.bytes.Bytes, mut parts: Vec<TermPart>, id: TermId) {
     let children = terms.children_of(id)
     match terms.kind(id) {
         .TheoryOperator(name) => out.push_bytes(symbols.text(name))
@@ -169,7 +169,7 @@ fn Terms.push_theory_node(terms: Terms, symbols: Symbols, mut out: std.bytes.Byt
 }
 
 /// gringo puts a comma after each operand, and spaces only between two operators.
-fn Terms.push_theory_sequence(terms: Terms, mut parts: Vec<TermPart>, children: [TermId]) {
+priv fn Terms.push_theory_sequence(terms: Terms, mut parts: Vec<TermPart>, children: [TermId]) {
     let i = children.len()
     while i > 0 {
         i -= 1
@@ -182,7 +182,7 @@ fn Terms.push_theory_sequence(terms: Terms, mut parts: Vec<TermPart>, children: 
 }
 
 /// Like `push_children`, but with parentheses around the ordinary terms in a theory term.
-fn Terms.push_theory_children(terms: Terms, mut parts: Vec<TermPart>, children: [TermId]) {
+priv fn Terms.push_theory_children(terms: Terms, mut parts: Vec<TermPart>, children: [TermId]) {
     let i = children.len()
     while i > 0 {
         i -= 1
@@ -191,7 +191,7 @@ fn Terms.push_theory_children(terms: Terms, mut parts: Vec<TermPart>, children: 
     }
 }
 
-fn Terms.push_theory_child(terms: Terms, mut parts: Vec<TermPart>, id: TermId) {
+priv fn Terms.push_theory_child(terms: Terms, mut parts: Vec<TermPart>, id: TermId) {
     if terms.is_theory_term(id) { parts.push(.Whole(id)) } else {
         parts.push(.Byte(')'))
         parts.push(.Whole(id))

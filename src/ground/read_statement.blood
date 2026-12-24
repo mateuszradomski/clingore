@@ -18,7 +18,7 @@ priv struct StatementNodes {
     annotation: u32
 }
 
-fn nodes_of(tree: clok.syntax.Tree) -> StatementNodes {
+priv fn nodes_of(tree: clok.syntax.Tree) -> StatementNodes {
     let root = tree.nodes.len().to_u32() - 1
     let nodes = StatementNodes {
         root, first: tree.node(root).first_child, body: clok.syntax.NONE, annotation: clok.syntax.NONE
@@ -32,11 +32,11 @@ fn nodes_of(tree: clok.syntax.Tree) -> StatementNodes {
     nodes
 }
 
-fn token_text(tree: clok.syntax.Tree, source: [u8], token: u32) -> [u8] from { source } {
+priv fn token_text(tree: clok.syntax.Tree, source: [u8], token: u32) -> [u8] from { source } {
     clok.syntax.text_of(source, tree.token(token).span)
 }
 
-fn read_signature(mut symbols: Symbols, tree: clok.syntax.Tree, source: [u8], index: u32) -> Signature {
+priv fn read_signature(mut symbols: Symbols, tree: clok.syntax.Tree, source: [u8], index: u32) -> Signature {
     assert tree.node(index).kind is .Signature
     let token = tree.node(index).token_start
     let is_negative = tree.token(token).kind is .Minus
@@ -53,7 +53,7 @@ priv struct Weighted {
     priority: TermId
 }
 
-fn Reader.read_weighted(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Weighted {
+priv fn Reader.read_weighted(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Weighted {
     let location = reader.location(tree, index)
     let node = tree.node(index)
     if !(node.kind is .PriorityTerm) {
@@ -64,7 +64,7 @@ fn Reader.read_weighted(reader: Reader, mut context: Context, tree: clok.syntax.
 }
 
 /// Weight, priority and the rest of the tuple from a list.
-fn Reader.read_weighted_tuple(
+priv fn Reader.read_weighted_tuple(
     reader: Reader
     mut context: Context
     tree: clok.syntax.Tree
@@ -86,12 +86,12 @@ fn Reader.read_weighted_tuple(
     terms
 }
 
-fn directive(location: Location, kind: DirectiveKind, terms: Vec<TermId>, body: Vec<BodyItem>) -> Statement {
+priv fn directive(location: Location, kind: DirectiveKind, terms: Vec<TermId>, body: Vec<BodyItem>) -> Statement {
     Statement { location, head: .Directive { kind, location, terms: terms.clone() }, body: body.clone() }
 }
 
 /// Adds a weak constraint, or what `--rewrite-minimize` makes of it: a rule for `_criteria(priority,weight,tuple)`.
-fn InputProgram.add_minimize(
+priv fn InputProgram.add_minimize(
     mut program: InputProgram
     mut context: Context
     location: Location
@@ -111,7 +111,7 @@ fn InputProgram.add_minimize(
     program.shown.add_quietly(location, Signature { name, arity: 3, is_negative: false })
 }
 
-fn Reader.read_optimize(
+priv fn Reader.read_optimize(
     reader: Reader
     mut context: Context
     mut program: InputProgram
@@ -134,7 +134,7 @@ fn Reader.read_optimize(
 }
 
 /// One statement for each pair. They must not share variables, so the body is read again for each.
-fn Reader.read_edges(
+priv fn Reader.read_edges(
     mut reader: Reader
     mut context: Context
     mut program: InputProgram
@@ -154,7 +154,7 @@ fn Reader.read_edges(
     }
 }
 
-fn Reader.read_show(
+priv fn Reader.read_show(
     reader: Reader
     mut context: Context
     mut program: InputProgram
@@ -176,12 +176,12 @@ fn Reader.read_show(
 }
 
 /// The atom of `#external`, `#project` and `#heuristic`.
-fn Reader.directive_atom(reader: Reader, tree: clok.syntax.Tree, index: u32) -> TermId {
+priv fn Reader.directive_atom(reader: Reader, tree: clok.syntax.Tree, index: u32) -> TermId {
     assert tree.node(index).kind is .PredicateLiteral
     reader.term(tree.node(index).first_child)
 }
 
-fn Reader.read_external(
+priv fn Reader.read_external(
     reader: Reader
     mut context: Context
     mut program: InputProgram
@@ -198,7 +198,7 @@ fn Reader.read_external(
     program.add_statement(mut context, directive(location, .External, [atom, value], body))
 }
 
-fn Reader.read_heuristic(
+priv fn Reader.read_heuristic(
     reader: Reader
     mut context: Context
     mut program: InputProgram
@@ -217,7 +217,7 @@ fn Reader.read_heuristic(
     program.add_statement(mut context, directive(location, .Heuristic, terms, body))
 }
 
-fn Reader.read_project(
+priv fn Reader.read_project(
     reader: Reader
     mut context: Context
     mut program: InputProgram
@@ -242,7 +242,7 @@ fn Reader.read_project(
     program.add_statement(mut context, directive(location, .Project, [atom], []))
 }
 
-fn Reader.read_constant(
+priv fn Reader.read_constant(
     reader: Reader
     mut context: Context
     mut program: InputProgram
@@ -261,7 +261,7 @@ fn Reader.read_constant(
     context.define_constant(mut program.constants, constant)
 }
 
-fn Reader.read_block(
+priv fn Reader.read_block(
     reader: Reader
     mut context: Context
     mut program: InputProgram
@@ -282,7 +282,7 @@ fn Reader.read_block(
     program.begin_block(mut context, reader.location(tree, nodes.root), name, parameters)
 }
 
-fn read_include(reader: Reader, tree: clok.syntax.Tree, source: [u8], nodes: StatementNodes) -> Request {
+priv fn read_include(reader: Reader, tree: clok.syntax.Tree, source: [u8], nodes: StatementNodes) -> Request {
     let location = reader.location(tree, nodes.root)
     let token = tree.node(nodes.root).token_start + 1
     let is_builtin = tree.token(token).kind is .Less
@@ -297,7 +297,7 @@ fn read_include(reader: Reader, tree: clok.syntax.Tree, source: [u8], nodes: Sta
     .Include { name: std.text.from_utf8_lossy(name), is_builtin, location }
 }
 
-fn Reader.read_theory_operator(
+priv fn Reader.read_theory_operator(
     reader: Reader
     mut context: Context
     tree: clok.syntax.Tree
@@ -314,7 +314,7 @@ fn Reader.read_theory_operator(
     }
 }
 
-fn Reader.read_theory_atom_definition(
+priv fn Reader.read_theory_atom_definition(
     reader: Reader
     mut context: Context
     tree: clok.syntax.Tree
@@ -347,7 +347,7 @@ fn Reader.read_theory_atom_definition(
     }
 }
 
-fn Reader.read_theory(
+priv fn Reader.read_theory(
     reader: Reader
     mut context: Context
     mut program: InputProgram
@@ -383,7 +383,7 @@ fn Reader.read_theory(
     context.add_theory(mut program.theories, theory)
 }
 
-fn Reader.read_rule(
+priv fn Reader.read_rule(
     reader: Reader
     mut context: Context
     mut program: InputProgram

@@ -39,7 +39,7 @@ pub fn Graph.components(graph: Graph) -> Vec<Vec<u32>> {
     components
 }
 
-fn Graph.visit(graph: Graph, first: u32, mut orders: Vec<u32>, mut components: Vec<Vec<u32>>) {
+priv fn Graph.visit(graph: Graph, first: u32, mut orders: Vec<u32>, mut components: Vec<Vec<u32>>) {
     let order: u32 = 1
     let stack: Vec<GraphVisit> = [GraphVisit { node: first, edge_next: 0 }]
     let trail: Vec<u32> = [first]

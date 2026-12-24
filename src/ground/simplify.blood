@@ -50,7 +50,7 @@ pub fn Context.settle(mut context: Context, simplified: Simplified, original: Te
     }
 }
 
-fn Context.is_not_number(context: Context, simplified: Simplified) -> bool {
+priv fn Context.is_not_number(context: Context, simplified: Simplified) -> bool {
     match simplified {
         .Undefined => true
         .Linear { .. } => false
@@ -63,7 +63,7 @@ fn Context.is_not_number(context: Context, simplified: Simplified) -> bool {
     }
 }
 
-fn Context.is_not_function(context: Context, simplified: Simplified) -> bool {
+priv fn Context.is_not_function(context: Context, simplified: Simplified) -> bool {
     match simplified {
         .Undefined | .Linear { .. } => true
         .Constant(symbol) => !symbol.is_function()
@@ -86,14 +86,14 @@ priv struct SimplifyFrame {
 }
 
 /// Whether the rest of the children is left alone after one without a value.
-fn stops_at_undefined(kind: TermKind) -> bool {
+priv fn stops_at_undefined(kind: TermKind) -> bool {
     match kind {
         .Function(_) | .Interval | .Script(_) => true
         _ => false
     }
 }
 
-fn child_frame(kind: TermKind, parent: SimplifyFrame, child: TermId) -> SimplifyFrame {
+priv fn child_frame(kind: TermKind, parent: SimplifyFrame, child: TermId) -> SimplifyFrame {
     let is_arithmetic = match kind {
         .Unary(operator) => operator != .Negate || parent.is_arithmetic
         .Binary(_) => true
@@ -135,7 +135,7 @@ pub fn Context.simplify(
     }
 }
 
-fn Context.simplify_node(
+priv fn Context.simplify_node(
     mut context: Context
     mut extracted: Extracted
     mut auxiliary_count: u32
@@ -183,7 +183,7 @@ fn Context.simplify_node(
     }
 }
 
-fn Context.settle_children(mut context: Context, term: TermId, children: [Simplified]) -> Vec<TermId> {
+priv fn Context.settle_children(mut context: Context, term: TermId, children: [Simplified]) -> Vec<TermId> {
     let settled: Vec<TermId> = []
     for i in 0..children.len() {
         settled.push(context.settle(children[i], context.terms.child(term, i.to_u32()), false))
@@ -191,7 +191,7 @@ fn Context.settle_children(mut context: Context, term: TermId, children: [Simpli
     settled
 }
 
-fn Context.simplify_function(mut context: Context, term: TermId, name: StringId, children: [Simplified]) -> Simplified {
+priv fn Context.simplify_function(mut context: Context, term: TermId, name: StringId, children: [Simplified]) -> Simplified {
     let is_projected = false
     let values: Vec<Symbol> = []
     for child in children {
@@ -208,7 +208,7 @@ fn Context.simplify_function(mut context: Context, term: TermId, name: StringId,
 }
 
 @overflow(wrap)
-fn Context.simplify_unary(
+priv fn Context.simplify_unary(
     mut context: Context
     frame: SimplifyFrame
     operator: UnaryOperator
@@ -235,11 +235,11 @@ fn Context.simplify_unary(
     .Kept { term: context.terms.with_children(frame.term, [settled]), is_projected: false }
 }
 
-fn is_zero(simplified: Simplified) -> bool {
+priv fn is_zero(simplified: Simplified) -> bool {
     if simplified is .Constant(symbol) { symbol == number_symbol(0) } else { false }
 }
 
-fn Context.simplify_binary(
+priv fn Context.simplify_binary(
     mut context: Context
     frame: SimplifyFrame
     operator: BinaryOperator
@@ -275,7 +275,7 @@ priv enum Folded { Value(Simplified), Undefined, Open }
 
 /// Both sides are numbers as far as they are known.
 @overflow(wrap)
-fn fold(operator: BinaryOperator, left: Simplified, right: Simplified) -> Folded {
+priv fn fold(operator: BinaryOperator, left: Simplified, right: Simplified) -> Folded {
     match (left, right) {
         (.Constant(x), .Constant(y)) => match operator.apply(x.number(), y.number()) {
             .Some(number) => .Value(.Constant(number_symbol(number)))

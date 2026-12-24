@@ -8,14 +8,6 @@ pub struct Definition {
     pub variable: TermId
 }
 
-/// `left relation right`
-@derive(Copy)
-pub struct Comparison {
-    pub relation: Relation
-    pub left: TermId
-    pub right: TermId
-}
-
 /// The definitions of the statement and of the element of an aggregate that is being looked at, by level.
 pub struct DefinitionLevels {
     pub levels: Vec<Vec<Definition>>
@@ -38,7 +30,7 @@ pub fn DefinitionLevels.leave(mut definitions: DefinitionLevels) -> Vec<Definiti
     last
 }
 
-fn Context.find_definition(context: Context, definitions: [Definition], term: TermId) -> Option<TermId> {
+priv fn Context.find_definition(context: Context, definitions: [Definition], term: TermId) -> Option<TermId> {
     for definition in definitions {
         if context.terms.is_equal(definition.term, term) { return .Some(definition.variable) }
     }
@@ -46,7 +38,7 @@ fn Context.find_definition(context: Context, definitions: [Definition], term: Te
 }
 
 /// The variable to use instead of the term. If `is_both_ways`, the variable also defines the term.
-fn Context.define(
+priv fn Context.define(
     mut context: Context
     mut definitions: DefinitionLevels
     mut count: u32

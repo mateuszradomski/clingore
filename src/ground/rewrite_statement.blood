@@ -1,7 +1,7 @@
 /// Brings simplified statements into the form that is grounded.
 namespace clok.ground
 
-fn Terms.level_zero(mut terms: Terms, term: TermId) -> TermId {
+priv fn Terms.level_zero(mut terms: Terms, term: TermId) -> TermId {
     let rebuild = Rebuild.from_term(term)
     while rebuild.next(mut terms) is .Some(part) {
         let .Variable { name, level } = terms.kind(part) else { continue }
@@ -10,14 +10,14 @@ fn Terms.level_zero(mut terms: Terms, term: TermId) -> TermId {
     rebuild.result()
 }
 
-fn Terms.level_zero_guards(mut terms: Terms, guards: [Guard]) -> Vec<Guard> {
+priv fn Terms.level_zero_guards(mut terms: Terms, guards: [Guard]) -> Vec<Guard> {
     let results: Vec<Guard> = []
     for guard in guards { results.push(Guard { relation: guard.relation, term: terms.level_zero(guard.term) }) }
     results
 }
 
 /// The literal as one of the statement instead of one of an element.
-fn Terms.level_zero_literal(mut terms: Terms, literal: Literal) -> Literal {
+priv fn Terms.level_zero_literal(mut terms: Terms, literal: Literal) -> Literal {
     let kind: LiteralKind = match literal.kind {
         .Atom { negation, atom, is_auxiliary } => .Atom { negation, atom: terms.level_zero(atom), is_auxiliary }
         .Projection { atom } => .Projection { atom: terms.level_zero(atom) }
@@ -41,7 +41,7 @@ fn Terms.level_zero_literal(mut terms: Terms, literal: Literal) -> Literal {
 
 /// `{ a: b } :- c.` is `{ a } :- c, b.` if there is only one element and no guard. The comparisons see to it that the
 /// terms of the tuple have a value, and a number as a weight.
-fn Terms.move_condition(mut terms: Terms, element: Element, is_sum: bool, mut body: Vec<BodyItem>) -> Element {
+priv fn Terms.move_condition(mut terms: Terms, element: Element, is_sum: bool, mut body: Vec<BodyItem>) -> Element {
     assert element.alternatives.len() == 1
     let location = element.alternatives[0].literal.location
     if element.tuple.len() > 0 { location = terms.location(element.tuple[0]) }
@@ -56,7 +56,7 @@ fn Terms.move_condition(mut terms: Terms, element: Element, is_sum: bool, mut bo
     Element { tuple: [zero], alternatives: [Alternative { literal, condition: [] }], condition: [] }
 }
 
-fn Terms.move_disjunction(mut terms: Terms, group: Group, mut body: Vec<BodyItem>) -> Group {
+priv fn Terms.move_disjunction(mut terms: Terms, group: Group, mut body: Vec<BodyItem>) -> Group {
     let elements: Vec<Element> = []
     for element in group.elements {
         let alternatives: Vec<Alternative> = []
@@ -75,7 +75,7 @@ fn Terms.move_disjunction(mut terms: Terms, group: Group, mut body: Vec<BodyItem
     with_elements(group, elements)
 }
 
-fn Terms.rewrite_head(mut terms: Terms, head: Head, mut body: Vec<BodyItem>) -> Head {
+priv fn Terms.rewrite_head(mut terms: Terms, head: Head, mut body: Vec<BodyItem>) -> Head {
     match head {
         .Single(_) => {}
         .Many(group) => match group.kind {
@@ -101,7 +101,7 @@ fn Terms.rewrite_head(mut terms: Terms, head: Head, mut body: Vec<BodyItem>) -> 
 }
 
 /// Splits `X = #sum { .. } < Y` into one aggregate for each value that it gives.
-fn split_assignments(group: Group, mut kept: Vec<BodyItem>, mut added: Vec<BodyItem>, terms: Terms, zero: TermId) {
+priv fn split_assignments(group: Group, mut kept: Vec<BodyItem>, mut added: Vec<BodyItem>, terms: Terms, zero: TermId) {
     let assignments: Vec<Guard> = []
     let others: Vec<Guard> = []
     for guard in group.guards {
@@ -118,14 +118,14 @@ fn split_assignments(group: Group, mut kept: Vec<BodyItem>, mut added: Vec<BodyI
     if others.len() > 0 { kept.push(.Many(with_guards(group, others))) }
 }
 
-fn with_guards(group: Group, guards: [Guard]) -> Group {
+priv fn with_guards(group: Group, guards: [Guard]) -> Group {
     Group {
         location: group.location, kind: group.kind, negation: group.negation, guards: guards.to_vec()
         elements: group.elements.clone()
     }
 }
 
-fn Terms.rewrite_aggregates(mut terms: Terms, body: [BodyItem]) -> Vec<BodyItem> {
+priv fn Terms.rewrite_aggregates(mut terms: Terms, body: [BodyItem]) -> Vec<BodyItem> {
     let kept: Vec<BodyItem> = []
     let added: Vec<BodyItem> = []
     for item in body {
@@ -160,12 +160,12 @@ priv struct ArithmeticRewrite {
     auxiliary_count: u32
 }
 
-fn Context.define_term(mut context: Context, mut rewrite: ArithmeticRewrite, term: TermId, is_defined: bool) -> TermId {
+priv fn Context.define_term(mut context: Context, mut rewrite: ArithmeticRewrite, term: TermId, is_defined: bool) -> TermId {
     context.extract_arithmetic(mut rewrite.definitions, mut rewrite.auxiliary_count, term, is_defined)
 }
 
 /// The literal without arithmetic where a match has to give values.
-fn Context.rewrite_literal(
+priv fn Context.rewrite_literal(
     mut context: Context
     mut rewrite: ArithmeticRewrite
     literal: Literal
@@ -193,7 +193,7 @@ fn Context.rewrite_literal(
     }
 }
 
-fn Context.rewrite_clause(mut context: Context, mut rewrite: ArithmeticRewrite, clause: [Literal]) -> Vec<Literal> {
+priv fn Context.rewrite_clause(mut context: Context, mut rewrite: ArithmeticRewrite, clause: [Literal]) -> Vec<Literal> {
     let assignments: Vec<Literal> = []
     let results: Vec<Literal> = []
     rewrite.definitions.enter()
@@ -203,7 +203,7 @@ fn Context.rewrite_clause(mut context: Context, mut rewrite: ArithmeticRewrite, 
     results
 }
 
-fn Context.rewrite_group(mut context: Context, mut rewrite: ArithmeticRewrite, group: Group, is_head: bool) -> Group {
+priv fn Context.rewrite_group(mut context: Context, mut rewrite: ArithmeticRewrite, group: Group, is_head: bool) -> Group {
     let guards: Vec<Guard> = []
     for guard in group.guards {
         guards.push(Guard { relation: guard.relation, term: context.define_term(mut rewrite, guard.term, true) })
@@ -223,7 +223,7 @@ fn Context.rewrite_group(mut context: Context, mut rewrite: ArithmeticRewrite, g
     Group { location: group.location, kind: group.kind, negation: group.negation, guards, elements }
 }
 
-fn Context.rewrite_head_arithmetic(mut context: Context, mut rewrite: ArithmeticRewrite, head: Head) -> Head {
+priv fn Context.rewrite_head_arithmetic(mut context: Context, mut rewrite: ArithmeticRewrite, head: Head) -> Head {
     match head {
         .Single(_) => head.clone()
         .Many(group) => .Many(context.rewrite_group(mut rewrite, group, true))
@@ -242,7 +242,7 @@ fn Context.rewrite_head_arithmetic(mut context: Context, mut rewrite: Arithmetic
     }
 }
 
-fn Context.rewrite_arithmetic(mut context: Context, statement: Statement) -> Statement {
+priv fn Context.rewrite_arithmetic(mut context: Context, statement: Statement) -> Statement {
     let rewrite = ArithmeticRewrite { definitions: DefinitionLevels.new(), auxiliary_count: 0 }
     let head = context.rewrite_head_arithmetic(mut rewrite, statement.head)
     let assignments: Vec<Literal> = []
@@ -261,7 +261,7 @@ fn Context.rewrite_arithmetic(mut context: Context, statement: Statement) -> Sta
 }
 
 /// Adds the bounds that follow from the conditions of the elements and from the statement around them.
-fn Context.bound_elements(mut context: Context, group: Group, outer: InequalitySolver) -> Group {
+priv fn Context.bound_elements(mut context: Context, group: Group, outer: InequalitySolver) -> Group {
     let elements: Vec<Element> = []
     if group.kind is .Theory { .. } { return group.clone() }
     for element in group.elements {
@@ -274,7 +274,7 @@ fn Context.bound_elements(mut context: Context, group: Group, outer: InequalityS
     with_elements(group, elements)
 }
 
-fn Context.add_bounds(mut context: Context, statement: Statement) -> Statement {
+priv fn Context.add_bounds(mut context: Context, statement: Statement) -> Statement {
     let solver = InequalitySolver.new()
     if statement.head is .Single(literal) { solver.add_literal(context.terms, literal, true) }
     for item in statement.body { if item is .Single(literal) { solver.add_literal(context.terms, literal, false) } }
@@ -307,7 +307,7 @@ pub fn is_assignment(terms: Terms, item: BodyItem) -> bool {
     }
 }
 
-fn without_assignment(item: BodyItem) -> BodyItem {
+priv fn without_assignment(item: BodyItem) -> BodyItem {
     let .Many(group) = item else { return item.clone() }
     let .Tuples { function, is_translated, .. } = group.kind else { return item.clone() }
     let changed = group.clone()
@@ -315,7 +315,7 @@ fn without_assignment(item: BodyItem) -> BodyItem {
     .Many(changed)
 }
 
-fn Terms.body_graph(terms: Terms, body: [BodyItem]) -> SafetyGraph {
+priv fn Terms.body_graph(terms: Terms, body: [BodyItem]) -> SafetyGraph {
     let graph = SafetyGraph.new()
     let variables: Map<StringId, u32> = Map.new()
     for item in body {
@@ -335,14 +335,14 @@ fn Terms.body_graph(terms: Terms, body: [BodyItem]) -> SafetyGraph {
     graph
 }
 
-fn provides_nothing(graph: SafetyGraph, entity: u32) -> bool {
+priv fn provides_nothing(graph: SafetyGraph, entity: u32) -> bool {
     for variable in graph.provided[entity.to_u64()] { if !graph.is_bound[variable.to_u64()] { return false } }
     true
 }
 
 /// Orders the body so that values are there when they are needed. An aggregate whose variable already has a value from
 /// elsewhere is compared with it.
-fn Terms.order_body(terms: Terms, body: [BodyItem]) -> Vec<BodyItem> {
+priv fn Terms.order_body(terms: Terms, body: [BodyItem]) -> Vec<BodyItem> {
     let graph = terms.body_graph(body)
     let open = graph.open_entities()
     let sorted: Vec<BodyItem> = []

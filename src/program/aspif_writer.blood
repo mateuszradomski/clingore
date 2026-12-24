@@ -12,22 +12,22 @@ pub fn AspifWriter.new(is_incremental: bool) -> AspifWriter {
     AspifWriter { out, cursor: StatementCursor.new() }
 }
 
-fn AspifWriter.number(mut writer: AspifWriter, number: i32) {
+priv fn AspifWriter.number(mut writer: AspifWriter, number: i32) {
     writer.out.push_byte(' ')
     writer.out.push_i64(number.to_i64())
 }
 
-fn AspifWriter.count(mut writer: AspifWriter, count: u64) {
+priv fn AspifWriter.count(mut writer: AspifWriter, count: u64) {
     writer.out.push_byte(' ')
     writer.out.push_u64(count)
 }
 
-fn AspifWriter.literals(mut writer: AspifWriter, program: Program, range: Range) {
+priv fn AspifWriter.literals(mut writer: AspifWriter, program: Program, range: Range) {
     writer.count(range.len())
     for literal in program.literals_of(range) { writer.number(literal) }
 }
 
-fn AspifWriter.weighted(mut writer: AspifWriter, program: Program, range: Range) {
+priv fn AspifWriter.weighted(mut writer: AspifWriter, program: Program, range: Range) {
     writer.count(range.len())
     for weighted in program.weighted_of(range) {
         writer.number(weighted.literal)
@@ -35,18 +35,18 @@ fn AspifWriter.weighted(mut writer: AspifWriter, program: Program, range: Range)
     }
 }
 
-fn AspifWriter.identifiers(mut writer: AspifWriter, program: Program, range: Range) {
+priv fn AspifWriter.identifiers(mut writer: AspifWriter, program: Program, range: Range) {
     writer.count(range.len())
     for id in program.theory_ids.view_of()[range.start.to_u64()..range.end.to_u64()] { writer.count(id.to_u64()) }
 }
 
-fn AspifWriter.string(mut writer: AspifWriter, program: Program, range: Range) {
+priv fn AspifWriter.string(mut writer: AspifWriter, program: Program, range: Range) {
     writer.count(range.len())
     writer.out.push_byte(' ')
     writer.out.push_bytes(program.text_of(range))
 }
 
-fn AspifWriter.rule(mut writer: AspifWriter, program: Program, rule: Rule) {
+priv fn AspifWriter.rule(mut writer: AspifWriter, program: Program, rule: Rule) {
     writer.out.push_str(if rule.head_kind is .Choice { "1 1" } else { "1 0" })
     writer.count(rule.head.len())
     for atom in program.head_of(rule) { writer.count(atom.to_u64()) }
@@ -63,7 +63,7 @@ fn AspifWriter.rule(mut writer: AspifWriter, program: Program, rule: Rule) {
     }
 }
 
-fn external_code(value: ExternalValue) -> str {
+priv fn external_code(value: ExternalValue) -> str {
     match value {
         .Free => " 0"
         .True => " 1"
@@ -72,7 +72,7 @@ fn external_code(value: ExternalValue) -> str {
     }
 }
 
-fn heuristic_code(modifier: HeuristicModifier) -> str {
+priv fn heuristic_code(modifier: HeuristicModifier) -> str {
     match modifier {
         .Level => "7 0"
         .Sign => "7 1"
@@ -83,7 +83,7 @@ fn heuristic_code(modifier: HeuristicModifier) -> str {
     }
 }
 
-fn AspifWriter.theory_term(mut writer: AspifWriter, program: Program, id: u32) {
+priv fn AspifWriter.theory_term(mut writer: AspifWriter, program: Program, id: u32) {
     match program.theory_terms[id.to_u64()] {
         .Undefined => assert false
         .Number(number) => {
@@ -105,7 +105,7 @@ fn AspifWriter.theory_term(mut writer: AspifWriter, program: Program, id: u32) {
     }
 }
 
-fn AspifWriter.theory_atom(mut writer: AspifWriter, program: Program, atom: TheoryAtom) {
+priv fn AspifWriter.theory_atom(mut writer: AspifWriter, program: Program, atom: TheoryAtom) {
     writer.out.push_str(if atom.guard is .Some(_) { "9 6" } else { "9 5" })
     writer.count(atom.atom.to_u64())
     writer.count(atom.term.to_u64())
@@ -116,7 +116,7 @@ fn AspifWriter.theory_atom(mut writer: AspifWriter, program: Program, atom: Theo
     }
 }
 
-fn AspifWriter.statement(mut writer: AspifWriter, program: Program, placed: PlacedStatement) {
+priv fn AspifWriter.statement(mut writer: AspifWriter, program: Program, placed: PlacedStatement) {
     let index = placed.index
     match placed.statement {
         .Rule => {

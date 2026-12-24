@@ -50,7 +50,7 @@ pub fn Evaluator.compile_value(mut evaluator: Evaluator, terms: Terms, mut slots
     CodeRange { start, end: evaluator.operations.len().to_u32() }
 }
 
-fn Slots.of_term(mut slots: Slots, terms: Terms, variable: TermId) -> u32 {
+priv fn Slots.of_term(mut slots: Slots, terms: Terms, variable: TermId) -> u32 {
     let .Variable { name, .. } = terms.kind(variable) else {
         assert false
         return 0
@@ -184,7 +184,7 @@ pub fn Evaluator.compile_index(
 }
 
 /// Without the first `Open`, its register is register 0.
-fn PatternOperation.in_root_register(operation: PatternOperation, is_opened: bool) -> PatternOperation {
+priv fn PatternOperation.in_root_register(operation: PatternOperation, is_opened: bool) -> PatternOperation {
     if !is_opened { return operation }
     match operation {
         .Bind { place, slot } => .Bind { place: place.in_root_register(), slot }
@@ -199,6 +199,6 @@ fn PatternOperation.in_root_register(operation: PatternOperation, is_opened: boo
     }
 }
 
-fn Place.in_root_register(place: Place) -> Place {
+priv fn Place.in_root_register(place: Place) -> Place {
     if place.register == 1 { Place { register: 0, index: place.index } } else { place }
 }

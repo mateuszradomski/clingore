@@ -56,6 +56,7 @@ priv struct Cursor {
     is_backjumpable: bool
 }
 
+@derive(Copy)
 priv struct Instantiator {
     statement: u32
     /// For the heads of an element of a disjunction.
@@ -108,7 +109,7 @@ pub fn Grounder.ground(mut grounder: Grounder, components: [Component]) {
     }
 }
 
-fn Grounder.plan_component(mut grounder: Grounder, component: Component) {
+priv fn Grounder.plan_component(mut grounder: Grounder, component: Component) {
     grounder.steps.clear()
     grounder.cursors.clear()
     grounder.depends.clear()
@@ -126,13 +127,13 @@ fn Grounder.plan_component(mut grounder: Grounder, component: Component) {
     }
 }
 
-fn Grounder.set_heads_active(mut grounder: Grounder, statement: u64, is_active: bool) {
+priv fn Grounder.set_heads_active(mut grounder: Grounder, statement: u64, is_active: bool) {
     for head in grounder.program.statements[statement].heads {
         grounder.program.heads[head.to_u64()].is_active = is_active
     }
 }
 
-fn Grounder.start_statement(mut grounder: Grounder, statement: u64) {
+priv fn Grounder.start_statement(mut grounder: Grounder, statement: u64) {
     for head in grounder.program.statements[statement].heads {
         if grounder.program.heads[head.to_u64()].domain is .Some(domain) { grounder.domains.items[domain.to_u64()].init() }
     }
@@ -141,7 +142,7 @@ fn Grounder.start_statement(mut grounder: Grounder, statement: u64) {
 }
 
 /// Runs what depends on what is new until nothing is.
-fn Grounder.process(mut grounder: Grounder) {
+priv fn Grounder.process(mut grounder: Grounder) {
     loop {
         let current: Vec<u32> = []
         if grounder.queues[0].len() > 0 { current = std.mem.take(mut grounder.queues[0]) } else {
@@ -163,7 +164,7 @@ fn Grounder.process(mut grounder: Grounder) {
 }
 
 /// Makes the new atoms old.
-fn Grounder.finish_round(mut grounder: Grounder) {
+priv fn Grounder.finish_round(mut grounder: Grounder) {
     let kept: u64 = 0
     for i in 0..grounder.changed_domains.len() {
         let index = grounder.changed_domains[i]
@@ -177,7 +178,7 @@ fn Grounder.finish_round(mut grounder: Grounder) {
     grounder.changed_domains.truncate(kept)
 }
 
-fn Grounder.enqueue(mut grounder: Grounder, instantiator: u32) {
+priv fn Grounder.enqueue(mut grounder: Grounder, instantiator: u32) {
     let index = instantiator.to_u64()
     if grounder.instantiators[index].is_enqueued { return }
     grounder.instantiators[index].is_enqueued = true
@@ -192,7 +193,7 @@ fn Grounder.enqueue(mut grounder: Grounder, instantiator: u32) {
 }
 
 /// Looks for what is new for the statements that use what the statement derived.
-fn Grounder.propagate(mut grounder: Grounder, statement: u64) {
+priv fn Grounder.propagate(mut grounder: Grounder, statement: u64) {
     for i in 0..grounder.program.statements[statement].heads.len() {
         let head = grounder.program.statements[statement].heads[i].to_u64()
         if grounder.program.heads[head].domain is .Some(domain) {
@@ -230,7 +231,7 @@ fn Grounder.update(mut grounder: Grounder, updater: Updater) -> bool {
 }
 
 /// Reports all instances.
-fn Grounder.instantiate(mut grounder: Grounder, instantiator: u64) {
+priv fn Grounder.instantiate(mut grounder: Grounder, instantiator: u64) {
     let statement = grounder.instantiators[instantiator].statement.to_u64()
     let first = grounder.instantiators[instantiator].first
     let last = grounder.instantiators[instantiator].last
@@ -263,7 +264,7 @@ fn Grounder.instantiate_heads(mut grounder: Grounder, statement: u64) {
 }
 
 /// Goes on to the next instance. Returns false if there is none.
-fn Grounder.advance(mut grounder: Grounder, first: u64, last: u64, mut position: u64) -> bool {
+priv fn Grounder.advance(mut grounder: Grounder, first: u64, last: u64, mut position: u64) -> bool {
     if position == last && !grounder.retreat(first, mut position) { return false }
     loop {
         grounder.cursors[position].is_backjumpable = true
@@ -283,7 +284,7 @@ fn Grounder.advance(mut grounder: Grounder, first: u64, last: u64, mut position:
 
 /// Goes back to the last step that could make a difference.
 @inline
-fn Grounder.retreat(mut grounder: Grounder, first: u64, mut position: u64) -> bool {
+priv fn Grounder.retreat(mut grounder: Grounder, first: u64, mut position: u64) -> bool {
     let depends = grounder.steps[position].depends
     for i in depends.start.to_u64()..depends.end.to_u64() {
         grounder.cursors[first + grounder.depends[i].to_u64()].is_backjumpable = false
@@ -301,18 +302,18 @@ fn Grounder.value(mut grounder: Grounder, code: CodeRange) -> Symbol {
 }
 
 @inline
-fn Grounder.matches(mut grounder: Grounder, pattern: CodeRange, symbol: Symbol) -> bool {
+priv fn Grounder.matches(mut grounder: Grounder, pattern: CodeRange, symbol: Symbol) -> bool {
     grounder.evaluator.matches(mut grounder.context.symbols, pattern, symbol)
 }
 
 @inline
-fn Grounder.set_cursor(mut grounder: Grounder, position: u64, current: i64, end: i64) {
+priv fn Grounder.set_cursor(mut grounder: Grounder, position: u64, current: i64, end: i64) {
     grounder.cursors[position].current = current
     grounder.cursors[position].end = end
 }
 
 /// Sets the step to its first value, for the values that the variables have now.
-fn Grounder.start_step(mut grounder: Grounder, position: u64) {
+priv fn Grounder.start_step(mut grounder: Grounder, position: u64) {
     match grounder.steps[position].kind {
         .Scan { domain, index, round, .. } => grounder.start_scan(position, domain, index, round)
         .Seek { domain, index, round, keys, .. } => grounder.start_seek(position, domain, index, round, keys)
@@ -352,7 +353,7 @@ fn Grounder.start_step(mut grounder: Grounder, position: u64) {
 
 /// Gives the variables of the step their next values.
 @inline
-fn Grounder.next(mut grounder: Grounder, position: u64) -> bool {
+priv fn Grounder.next(mut grounder: Grounder, position: u64) -> bool {
     match grounder.steps[position].kind {
         .Scan { literal, domain, index, round, pattern } => {
             let found = grounder.next_in_scan(position, domain, index, round)
@@ -383,7 +384,7 @@ fn Grounder.next(mut grounder: Grounder, position: u64) -> bool {
 }
 
 /// `current` is the position of an interval of the index, from the end for new atoms, and `end` the offset in it.
-fn Grounder.start_scan(mut grounder: Grounder, position: u64, domain: u32, index: u32, round: Round) {
+priv fn Grounder.start_scan(mut grounder: Grounder, position: u64, domain: u32, index: u32, round: Round) {
     let intervals = grounder.domains.items[domain.to_u64()].full_indices[index.to_u64()].intervals.view_of()
     let count = intervals.len()
     if count == 0 {
@@ -402,7 +403,7 @@ fn Grounder.start_scan(mut grounder: Grounder, position: u64, domain: u32, index
 
 /// The offset of the next atom of the index. New atoms come from the last to the first, as in gringo.
 @inline
-fn Grounder.next_in_scan(mut grounder: Grounder, position: u64, domain: u32, index: u32, round: Round) -> u32 {
+priv fn Grounder.next_in_scan(mut grounder: Grounder, position: u64, domain: u32, index: u32, round: Round) -> u32 {
     let used = grounder.domains.items[domain.to_u64()]
     let intervals = used.full_indices[index.to_u64()].intervals.view_of()
     let interval = grounder.cursors[position].current.to_u64()
@@ -437,7 +438,7 @@ fn Grounder.next_in_scan(mut grounder: Grounder, position: u64, domain: u32, ind
 }
 
 /// The position of the first atom in the range that is not from an earlier round.
-fn Domain.first_new(domain: Domain, index: u64, range: Interval32) -> u32 {
+priv fn Domain.first_new(domain: Domain, index: u64, range: Interval32) -> u32 {
     let low = range.start
     let high = range.end
     while low < high {
@@ -448,7 +449,7 @@ fn Domain.first_new(domain: Domain, index: u64, range: Interval32) -> u32 {
     low
 }
 
-fn Grounder.start_seek(
+priv fn Grounder.start_seek(
     mut grounder: Grounder
     position: u64
     domain: u32
@@ -477,7 +478,7 @@ fn Grounder.start_seek(
     grounder.cursors[position].end = found.end.to_i64()
 }
 
-fn Grounder.find(mut grounder: Grounder, literal: u32, domain: u32, code: CodeRange, how: Lookup) -> bool {
+priv fn Grounder.find(mut grounder: Grounder, literal: u32, domain: u32, code: CodeRange, how: Lookup) -> bool {
     let index = literal.to_u64()
     grounder.program.literals[index].offset = OFFSET_NONE
     let symbol = grounder.value(code)
@@ -500,13 +501,13 @@ fn Grounder.find(mut grounder: Grounder, literal: u32, domain: u32, code: CodeRa
     is_found
 }
 
-fn Grounder.is_true_aggregate(grounder: Grounder, literal: u32, atom: Atom) -> bool {
+priv fn Grounder.is_true_aggregate(grounder: Grounder, literal: u32, atom: Atom) -> bool {
     let .Compound { aggregate, .. } = grounder.program.literals[literal.to_u64()].kind else { return false }
     if !(grounder.program.aggregates[aggregate.to_u64()].kind is .Body) || atom.number == 0 { return false }
     grounder.output.compounds.items[atom.number.to_u64() - 1].is_true_aggregate()
 }
 
-fn Grounder.find_in_round(mut grounder: Grounder, literal: u32, domain: u32, code: CodeRange, round: Round) -> bool {
+priv fn Grounder.find_in_round(mut grounder: Grounder, literal: u32, domain: u32, code: CodeRange, round: Round) -> bool {
     let index = literal.to_u64()
     grounder.program.literals[index].offset = OFFSET_NONE
     let symbol = grounder.value(code)
@@ -527,7 +528,7 @@ fn Grounder.find_in_round(mut grounder: Grounder, literal: u32, domain: u32, cod
 }
 
 /// The first and the last number of the interval.
-fn Grounder.interval(mut grounder: Grounder, literal: u32, lower: CodeRange, upper: CodeRange) -> (i64, i64) {
+priv fn Grounder.interval(mut grounder: Grounder, literal: u32, lower: CodeRange, upper: CodeRange) -> (i64, i64) {
     let first = grounder.value(lower)
     let last = grounder.value(upper)
     if first.is_undefined() || last.is_undefined() { return (1, 0) }
@@ -536,7 +537,7 @@ fn Grounder.interval(mut grounder: Grounder, literal: u32, lower: CodeRange, upp
     (1, 0)
 }
 
-fn Grounder.is_in_interval(
+priv fn Grounder.is_in_interval(
     mut grounder: Grounder
     literal: u32
     lower: CodeRange
@@ -554,7 +555,7 @@ fn Grounder.is_in_interval(
     symbol.is_number() && first.number() <= symbol.number() && symbol.number() <= last.number()
 }
 
-fn Grounder.report_interval(mut grounder: Grounder, literal: u32) {
+priv fn Grounder.report_interval(mut grounder: Grounder, literal: u32) {
     let .Interval(used) = grounder.program.literals[literal.to_u64()].kind else { return }
     let first = grounder.context.terms.location(used.lower)
     let location = first.to(grounder.context.terms.location(used.upper))
@@ -567,7 +568,7 @@ fn Grounder.report_interval(mut grounder: Grounder, literal: u32) {
     grounder.context.messages.finish()
 }
 
-fn Grounder.call_script(mut grounder: Grounder, script: u32, arguments: CodeRange) {
+priv fn Grounder.call_script(mut grounder: Grounder, script: u32, arguments: CodeRange) {
     let is_undefined = false
     for i in arguments.start..arguments.end {
         if grounder.value(grounder.argument_codes[i.to_u64()]).is_undefined() { is_undefined = true }
@@ -582,7 +583,7 @@ fn Grounder.call_script(mut grounder: Grounder, script: u32, arguments: CodeRang
     grounder.context.messages.finish()
 }
 
-fn Grounder.compare(mut grounder: Grounder, relation: Relation, left: CodeRange, right: CodeRange) -> bool {
+priv fn Grounder.compare(mut grounder: Grounder, relation: Relation, left: CodeRange, right: CodeRange) -> bool {
     let first = grounder.value(left)
     if first.is_undefined() { return false }
     let second = grounder.value(right)

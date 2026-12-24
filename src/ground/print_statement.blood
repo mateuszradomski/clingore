@@ -19,18 +19,18 @@ pub fn AggregateFunction.text(function: AggregateFunction) -> str {
     }
 }
 
-fn Context.write_terms(mut context: Context, terms: [TermId]) {
+priv fn Context.write_terms(mut context: Context, terms: [TermId]) {
     for i in 0..terms.len() {
         if i > 0 { context.messages.out.push_byte(',') }
         context.terms.push_term(context.symbols, mut context.messages.out, terms[i])
     }
 }
 
-fn Context.write_term(mut context: Context, term: TermId) {
+priv fn Context.write_term(mut context: Context, term: TermId) {
     context.terms.push_term(context.symbols, mut context.messages.out, term)
 }
 
-fn Context.write_theory_term(mut context: Context, term: TermId) {
+priv fn Context.write_theory_term(mut context: Context, term: TermId) {
     if context.terms.is_theory_term(term) { context.write_term(term) } else {
         context.write("(")
         context.write_term(term)
@@ -38,9 +38,9 @@ fn Context.write_theory_term(mut context: Context, term: TermId) {
     }
 }
 
-fn Context.write(mut context: Context, text: str) { context.messages.out.push_str(text) }
+priv fn Context.write(mut context: Context, text: str) { context.messages.out.push_str(text) }
 
-fn Context.write_literal(mut context: Context, literal: Literal) {
+priv fn Context.write_literal(mut context: Context, literal: Literal) {
     match literal.kind {
         .Atom { negation, atom, is_auxiliary } => {
             if is_auxiliary { context.write("[") }
@@ -75,14 +75,14 @@ fn Context.write_literal(mut context: Context, literal: Literal) {
     }
 }
 
-fn Context.write_clause(mut context: Context, clause: [Literal], separator: str) {
+priv fn Context.write_clause(mut context: Context, clause: [Literal], separator: str) {
     for i in 0..clause.len() {
         if i > 0 { context.write(separator) }
         context.write_literal(clause[i])
     }
 }
 
-fn Context.write_element(mut context: Context, element: Element, kind: GroupKind, is_head: bool) {
+priv fn Context.write_element(mut context: Context, element: Element, kind: GroupKind, is_head: bool) {
     match kind {
         .Tuples { .. } => {
             context.write_terms(element.tuple)
@@ -128,7 +128,7 @@ fn Context.write_element(mut context: Context, element: Element, kind: GroupKind
     }
 }
 
-fn Context.write_elements(mut context: Context, group: Group, is_head: bool) {
+priv fn Context.write_elements(mut context: Context, group: Group, is_head: bool) {
     for i in 0..group.elements.len() {
         if i > 0 { context.write(";") }
         context.write_element(group.elements[i], group.kind, is_head)
@@ -173,7 +173,7 @@ pub fn Context.write_group(mut context: Context, group: Group, is_head: bool) {
     }
 }
 
-fn Context.write_body(mut context: Context, body: [BodyItem]) {
+priv fn Context.write_body(mut context: Context, body: [BodyItem]) {
     for i in 0..body.len() {
         if i > 0 { context.write(";") }
         match body[i] {
@@ -183,7 +183,7 @@ fn Context.write_body(mut context: Context, body: [BodyItem]) {
     }
 }
 
-fn Context.write_weight(mut context: Context, terms: [TermId]) {
+priv fn Context.write_weight(mut context: Context, terms: [TermId]) {
     context.write("[")
     context.write_term(terms[0])
     context.write("@")
@@ -196,7 +196,7 @@ fn Context.write_weight(mut context: Context, terms: [TermId]) {
 }
 
 /// What comes before the body.
-fn Context.write_head(mut context: Context, head: Head) {
+priv fn Context.write_head(mut context: Context, head: Head) {
     match head {
         .Single(literal) => context.write_literal(literal)
         .Many(group) => context.write_group(group, true)

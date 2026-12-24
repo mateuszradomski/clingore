@@ -32,7 +32,7 @@ fn Grounder.report(mut grounder: Grounder, statement: u64) {
     }
 }
 
-fn Grounder.reported_literal(mut grounder: Grounder, index: u64) -> ReportedLiteral {
+priv fn Grounder.reported_literal(mut grounder: Grounder, index: u64) -> ReportedLiteral {
     let literal = grounder.program.literals[index]
     match literal.kind {
         .Atom { domain, negation, .. } => {
@@ -56,7 +56,7 @@ fn Grounder.reported_literal(mut grounder: Grounder, index: u64) -> ReportedLite
     }
 }
 
-fn Grounder.reported_compound(
+priv fn Grounder.reported_compound(
     mut grounder: Grounder
     aggregate: u64
     negation: Negation
@@ -89,7 +89,7 @@ fn Grounder.reported_compound(
 }
 
 /// Puts the body of the instance into `Grounder.rule`. Returns whether it holds whatever the other atoms are.
-fn Grounder.start_rule(mut grounder: Grounder, statement: u64, is_choice: bool) -> bool {
+priv fn Grounder.start_rule(mut grounder: Grounder, statement: u64, is_choice: bool) -> bool {
     grounder.rule.is_choice = is_choice
     grounder.rule.heads.clear()
     grounder.rule.body.clear()
@@ -106,12 +106,12 @@ fn Grounder.start_rule(mut grounder: Grounder, statement: u64, is_choice: bool) 
     is_fact
 }
 
-fn Grounder.finish_rule(mut grounder: Grounder) {
+priv fn Grounder.finish_rule(mut grounder: Grounder) {
     grounder.output.add_rule_statement(mut grounder.domains, grounder.context.symbols, mut grounder.rule)
 }
 
 /// The literals of the instance that may not hold.
-fn Grounder.condition(mut grounder: Grounder, literals: CodeRange) -> Vec<LiteralId> {
+priv fn Grounder.condition(mut grounder: Grounder, literals: CodeRange) -> Vec<LiteralId> {
     let condition: Vec<LiteralId> = []
     for i in literals.start.to_u64()..literals.end.to_u64() {
         if grounder.program.literals[i].is_auxiliary { continue }
@@ -121,11 +121,11 @@ fn Grounder.condition(mut grounder: Grounder, literals: CodeRange) -> Vec<Litera
     condition
 }
 
-fn Grounder.body_condition(mut grounder: Grounder, statement: u64) -> Vec<LiteralId> {
+priv fn Grounder.body_condition(mut grounder: Grounder, statement: u64) -> Vec<LiteralId> {
     grounder.condition(grounder.program.statements[statement].literals)
 }
 
-fn Grounder.report_rule(mut grounder: Grounder, statement: u64, is_choice: bool) {
+priv fn Grounder.report_rule(mut grounder: Grounder, statement: u64, is_choice: bool) {
     let is_fact = grounder.start_rule(statement, is_choice)
     let last = OFFSET_NONE
     let last_domain: u32 = 0
@@ -155,19 +155,19 @@ fn Grounder.report_rule(mut grounder: Grounder, statement: u64, is_choice: bool)
 }
 
 /// The text of a constant, or nothing for other symbols.
-fn Symbols.constant_text(symbols: Symbols, symbol: Symbol) -> [u8] from { symbols } {
+priv fn Symbols.constant_text(symbols: Symbols, symbol: Symbol) -> [u8] from { symbols } {
     let is_constant = symbol.is_function() && symbols.arguments_of(symbol).len() == 0
     let signature = symbols.signature_or_none(symbol)
     symbols.text(if is_constant && !signature.is_negative { signature.name } else { STRING_EMPTY })
 }
 
-fn Symbols.signature_or_none(symbols: Symbols, symbol: Symbol) -> Signature {
+priv fn Symbols.signature_or_none(symbols: Symbols, symbol: Symbol) -> Signature {
     if symbol.is_function() { symbols.signature(symbol) } else {
         Signature { name: STRING_EMPTY, arity: 0, is_negative: false }
     }
 }
 
-fn external_value(text: [u8]) -> Option<clok.program.ExternalValue> {
+priv fn external_value(text: [u8]) -> Option<clok.program.ExternalValue> {
     if std.bytes.eq(text, std.bytes.of_str("false")) { return .Some(.False) }
     if std.bytes.eq(text, std.bytes.of_str("true")) { return .Some(.True) }
     if std.bytes.eq(text, std.bytes.of_str("free")) { return .Some(.Free) }
@@ -175,7 +175,7 @@ fn external_value(text: [u8]) -> Option<clok.program.ExternalValue> {
     .None
 }
 
-fn Grounder.report_external(mut grounder: Grounder, statement: u64) {
+priv fn Grounder.report_external(mut grounder: Grounder, statement: u64) {
     let head = grounder.program.statements[statement].heads[0].to_u64()
     let symbol = grounder.value(grounder.program.heads[head].code)
     if symbol.is_undefined() { return }
@@ -191,7 +191,7 @@ fn Grounder.report_external(mut grounder: Grounder, statement: u64) {
 }
 
 /// Says that a directive is left out because one of its terms has no value that fits.
-fn Grounder.report_ignored(mut grounder: Grounder, statement: u64, term: u64, what: str) {
+priv fn Grounder.report_ignored(mut grounder: Grounder, statement: u64, term: u64, what: str) {
     let id = grounder.program.statements[statement].terms[term]
     let location = grounder.context.terms.location(id)
     if !grounder.context.messages.start_at(.OperationUndefined, location) { return }
@@ -201,7 +201,7 @@ fn Grounder.report_ignored(mut grounder: Grounder, statement: u64, term: u64, wh
     grounder.context.messages.finish()
 }
 
-fn Grounder.report_show(mut grounder: Grounder, statement: u64) {
+priv fn Grounder.report_show(mut grounder: Grounder, statement: u64) {
     let symbol = grounder.value(grounder.program.statements[statement].codes[0])
     if symbol.is_undefined() {
         // What is left of a value that is undefined is a 0 in gringo.
@@ -212,7 +212,7 @@ fn Grounder.report_show(mut grounder: Grounder, statement: u64) {
     grounder.output.add_shown_term(mut grounder.domains, grounder.context.symbols, symbol, mut condition)
 }
 
-fn Grounder.report_edge(mut grounder: Grounder, statement: u64) {
+priv fn Grounder.report_edge(mut grounder: Grounder, statement: u64) {
     let source = grounder.value(grounder.program.statements[statement].codes[0])
     if source.is_undefined() {
         grounder.report_ignored(statement, 0, "edge ignored")
@@ -228,7 +228,7 @@ fn Grounder.report_edge(mut grounder: Grounder, statement: u64) {
 }
 
 /// The atom that the first term of a directive is about. The body makes sure that there is one.
-fn Grounder.directive_atom(mut grounder: Grounder, statement: u64) -> LiteralId {
+priv fn Grounder.directive_atom(mut grounder: Grounder, statement: u64) -> LiteralId {
     let symbol = grounder.value(grounder.program.statements[statement].codes[0])
     assert !symbol.is_undefined()
     let offset = grounder.domains.table.find(symbol)
@@ -237,12 +237,12 @@ fn Grounder.directive_atom(mut grounder: Grounder, statement: u64) -> LiteralId 
     literal_id(ATOM_PREDICATE, grounder.domains.items[domain.to_u64()].offset, offset)
 }
 
-fn Grounder.report_projection(mut grounder: Grounder, statement: u64) {
+priv fn Grounder.report_projection(mut grounder: Grounder, statement: u64) {
     let atom = grounder.directive_atom(statement)
     grounder.output.add_projection(mut grounder.domains, grounder.context.symbols, atom)
 }
 
-fn heuristic_modifier(text: [u8]) -> Option<clok.program.HeuristicModifier> {
+priv fn heuristic_modifier(text: [u8]) -> Option<clok.program.HeuristicModifier> {
     if std.bytes.eq(text, std.bytes.of_str("level")) { return .Some(.Level) }
     if std.bytes.eq(text, std.bytes.of_str("sign")) { return .Some(.Sign) }
     if std.bytes.eq(text, std.bytes.of_str("factor")) { return .Some(.Factor) }
@@ -252,7 +252,7 @@ fn heuristic_modifier(text: [u8]) -> Option<clok.program.HeuristicModifier> {
     .None
 }
 
-fn Grounder.report_heuristic(mut grounder: Grounder, statement: u64) {
+priv fn Grounder.report_heuristic(mut grounder: Grounder, statement: u64) {
     let atom = grounder.directive_atom(statement)
     let value = grounder.value(grounder.program.statements[statement].codes[1])
     if !value.is_number() {
@@ -278,7 +278,7 @@ fn Grounder.report_heuristic(mut grounder: Grounder, statement: u64) {
 }
 
 /// The values of the terms of the statement, or nothing if one of them has none.
-fn Grounder.tuple(mut grounder: Grounder, statement: u64) -> Option<Vec<Symbol>> {
+priv fn Grounder.tuple(mut grounder: Grounder, statement: u64) -> Option<Vec<Symbol>> {
     let tuple: Vec<Symbol> = []
     let is_undefined = false
     for i in 0..grounder.program.statements[statement].codes.len() {
@@ -289,7 +289,7 @@ fn Grounder.tuple(mut grounder: Grounder, statement: u64) -> Option<Vec<Symbol>>
     if is_undefined { .None } else { .Some(tuple) }
 }
 
-fn Grounder.report_minimize(mut grounder: Grounder, statement: u64) {
+priv fn Grounder.report_minimize(mut grounder: Grounder, statement: u64) {
     let .Some(tuple) = grounder.tuple(statement) else { return }
     if tuple[0].is_number() && tuple[1].is_number() {
         let condition = grounder.body_condition(statement)
@@ -306,7 +306,7 @@ fn Grounder.report_minimize(mut grounder: Grounder, statement: u64) {
     grounder.context.messages.finish()
 }
 
-fn Grounder.report_compound_rule(mut grounder: Grounder, statement: u64, aggregate: u64) {
+priv fn Grounder.report_compound_rule(mut grounder: Grounder, statement: u64, aggregate: u64) {
     let is_fact = grounder.start_rule(statement, false)
     let symbol = grounder.value(grounder.program.statements[statement].aggregate_code)
     assert !symbol.is_undefined()
@@ -323,7 +323,7 @@ fn Grounder.report_compound_rule(mut grounder: Grounder, statement: u64, aggrega
     grounder.finish_rule()
 }
 
-fn Grounder.report_theory_rule(mut grounder: Grounder, statement: u64, aggregate: u64, literal: u64) {
+priv fn Grounder.report_theory_rule(mut grounder: Grounder, statement: u64, aggregate: u64, literal: u64) {
     if grounder.program.aggregates[aggregate].theory_place is .Directive {
         let atom = grounder.reported_literal(literal).literal
         grounder.output.add_theory_directive(mut grounder.domains, grounder.context.symbols, atom)
@@ -336,7 +336,7 @@ fn Grounder.report_theory_rule(mut grounder: Grounder, statement: u64, aggregate
 }
 
 /// The values that satisfy the guards.
-fn Grounder.bounds(mut grounder: Grounder, statement: u64, aggregate: u64) -> IntervalSet {
+priv fn Grounder.bounds(mut grounder: Grounder, statement: u64, aggregate: u64) -> IntervalSet {
     let set = IntervalSet.new()
     set.add(grounder.context.symbols, everything())
     for i in 0..grounder.program.aggregates[aggregate].guards.len() {
@@ -363,7 +363,7 @@ fn Grounder.bounds(mut grounder: Grounder, statement: u64, aggregate: u64) -> In
     set
 }
 
-fn Grounder.init_aggregate(mut grounder: Grounder, statement: u64, aggregate: u64, compound: u64) {
+priv fn Grounder.init_aggregate(mut grounder: Grounder, statement: u64, aggregate: u64, compound: u64) {
     let bounds = grounder.bounds(statement, aggregate)
     grounder.output.compounds.items[compound].init_aggregate(
         grounder.context.symbols, grounder.program.aggregates[aggregate].function, bounds
@@ -372,18 +372,18 @@ fn Grounder.init_aggregate(mut grounder: Grounder, statement: u64, aggregate: u6
 }
 
 /// Lets the statement that completes the aggregate look at the atom.
-fn Grounder.enqueue_compound(mut grounder: Grounder, aggregate: u64, offset: u32, compound: u64) {
+priv fn Grounder.enqueue_compound(mut grounder: Grounder, aggregate: u64, offset: u32, compound: u64) {
     if grounder.output.compounds.items[compound].is_enqueued { return }
     grounder.output.compounds.items[compound].is_enqueued = true
     grounder.program.aggregates[aggregate].changed.push(offset)
 }
 
-fn Grounder.is_compound_defined(grounder: Grounder, aggregate: u64, offset: u32) -> bool {
+priv fn Grounder.is_compound_defined(grounder: Grounder, aggregate: u64, offset: u32) -> bool {
     let domain = grounder.program.aggregates[aggregate].domain.to_u64()
     grounder.domains.items[domain].atoms[offset.to_u64()].is_defined()
 }
 
-fn Grounder.report_element(mut grounder: Grounder, statement: u64, aggregate: u64, is_neutral: bool) {
+priv fn Grounder.report_element(mut grounder: Grounder, statement: u64, aggregate: u64, is_neutral: bool) {
     match grounder.program.aggregates[aggregate].kind {
         .Body | .Assignment => grounder.report_body_element(statement, aggregate)
         .Theory => grounder.report_theory_element(statement, aggregate, is_neutral)
@@ -394,20 +394,20 @@ fn Grounder.report_element(mut grounder: Grounder, statement: u64, aggregate: u6
 }
 
 /// Where messages about the tuple of an element point to.
-fn Grounder.tuple_location(grounder: Grounder, statement: u64, aggregate: u64) -> Location {
+priv fn Grounder.tuple_location(grounder: Grounder, statement: u64, aggregate: u64) -> Location {
     let terms = grounder.program.statements[statement].terms
     let term = if terms.len() > 0 { terms[0] } else { grounder.program.aggregates[aggregate].accumulated }
     grounder.context.terms.location(term)
 }
 
-fn Grounder.new_element(mut grounder: Grounder, tuple: [Symbol], condition: [LiteralId]) -> NewElement {
+priv fn Grounder.new_element(mut grounder: Grounder, tuple: [Symbol], condition: [LiteralId]) -> NewElement {
     NewElement {
         tuple: grounder.output.insert_tuple(tuple), weight: if tuple.len() > 0 { tuple[0] } else { SYMBOL_SPECIAL }
         condition: grounder.output.insert_clause(condition)
     }
 }
 
-fn Grounder.report_body_element(mut grounder: Grounder, statement: u64, aggregate: u64) {
+priv fn Grounder.report_body_element(mut grounder: Grounder, statement: u64, aggregate: u64) {
     let found = grounder.tuple(statement)
     let symbol = grounder.value(grounder.program.statements[statement].aggregate_code)
     let .Some(tuple) = found else { return }
@@ -437,7 +437,7 @@ fn Grounder.report_body_element(mut grounder: Grounder, statement: u64, aggregat
     if !grounder.is_compound_defined(aggregate, offset) { grounder.enqueue_compound(aggregate, offset, index.to_u64()) }
 }
 
-fn Grounder.report_theory_element(mut grounder: Grounder, statement: u64, aggregate: u64, is_neutral: bool) {
+priv fn Grounder.report_theory_element(mut grounder: Grounder, statement: u64, aggregate: u64, is_neutral: bool) {
     let symbol = grounder.value(grounder.program.statements[statement].aggregate_code)
     let name = grounder.value(grounder.program.statements[statement].guard_codes[0])
     if symbol.is_undefined() || name.is_undefined() { return }
@@ -470,7 +470,7 @@ fn Grounder.report_theory_element(mut grounder: Grounder, statement: u64, aggreg
 }
 
 /// The offset of the atom that the rule of a head derived before its elements.
-fn Grounder.head_offset(mut grounder: Grounder, statement: u64) -> u32 {
+priv fn Grounder.head_offset(mut grounder: Grounder, statement: u64) -> u32 {
     let symbol = grounder.value(grounder.program.statements[statement].aggregate_code)
     assert !symbol.is_undefined()
     let offset = grounder.domains.table.find(symbol)
@@ -478,7 +478,7 @@ fn Grounder.head_offset(mut grounder: Grounder, statement: u64) -> u32 {
     offset
 }
 
-fn Grounder.report_head_element(mut grounder: Grounder, statement: u64, aggregate: u64) {
+priv fn Grounder.report_head_element(mut grounder: Grounder, statement: u64, aggregate: u64) {
     let .Some(tuple) = grounder.tuple(statement) else { return }
     let atom = SYMBOL_UNDEFINED
     if grounder.program.statements[statement].element_head is .Some(head) {
@@ -510,7 +510,7 @@ fn Grounder.report_head_element(mut grounder: Grounder, statement: u64, aggregat
     grounder.enqueue_compound(aggregate, offset, index.to_u64())
 }
 
-fn Grounder.report_disjunction_element(mut grounder: Grounder, statement: u64, aggregate: u64) {
+priv fn Grounder.report_disjunction_element(mut grounder: Grounder, statement: u64, aggregate: u64) {
     let key = grounder.value(grounder.program.statements[statement].codes[0])
     assert !key.is_undefined()
     let condition = grounder.body_condition(statement)
@@ -550,7 +550,7 @@ fn Grounder.report_disjunction_head(mut grounder: Grounder, statement: u64) {
 }
 
 /// The atom of the conjunction that the statement is about, and what is known about it.
-fn Grounder.conjunction(mut grounder: Grounder, statement: u64, aggregate: u64) -> (u32, u32) {
+priv fn Grounder.conjunction(mut grounder: Grounder, statement: u64, aggregate: u64) -> (u32, u32) {
     let symbol = grounder.value(grounder.program.statements[statement].aggregate_code)
     assert !symbol.is_undefined()
     let domain = grounder.program.aggregates[aggregate].domain
@@ -558,13 +558,13 @@ fn Grounder.conjunction(mut grounder: Grounder, statement: u64, aggregate: u64) 
     (offset, grounder.output.compounds.of(mut grounder.domains, domain, offset))
 }
 
-fn Grounder.enqueue_conjunction(mut grounder: Grounder, aggregate: u64, offset: u32, compound: u64) {
+priv fn Grounder.enqueue_conjunction(mut grounder: Grounder, aggregate: u64, offset: u32, compound: u64) {
     if grounder.output.compounds.items[compound].blocked_count > 0 { return }
     if grounder.is_compound_defined(aggregate, offset) { return }
     grounder.enqueue_compound(aggregate, offset, compound)
 }
 
-fn Grounder.report_conjunction_empty(mut grounder: Grounder, statement: u64, aggregate: u64) {
+priv fn Grounder.report_conjunction_empty(mut grounder: Grounder, statement: u64, aggregate: u64) {
     let conjunction = grounder.conjunction(statement, aggregate)
     grounder.enqueue_conjunction(aggregate, conjunction.0, conjunction.1.to_u64())
     let head = grounder.program.statements[statement].heads[0].to_u64()
@@ -573,14 +573,14 @@ fn Grounder.report_conjunction_empty(mut grounder: Grounder, statement: u64, agg
 }
 
 /// The third argument of the auxiliary atom that the statement derives tells the elements apart.
-fn Grounder.element_key(mut grounder: Grounder, statement: u64) -> (Symbol, Symbol) {
+priv fn Grounder.element_key(mut grounder: Grounder, statement: u64) -> (Symbol, Symbol) {
     let head = grounder.program.statements[statement].heads[0].to_u64()
     let symbol = grounder.value(grounder.program.heads[head].code)
     assert !symbol.is_undefined()
     (symbol, grounder.context.symbols.arguments_of(symbol)[2])
 }
 
-fn Grounder.report_conjunction_condition(mut grounder: Grounder, statement: u64, aggregate: u64) {
+priv fn Grounder.report_conjunction_condition(mut grounder: Grounder, statement: u64, aggregate: u64) {
     let key = grounder.element_key(statement)
     let condition = grounder.body_condition(statement)
     let domain = grounder.program.aggregates[aggregate].condition_domain
@@ -592,7 +592,7 @@ fn Grounder.report_conjunction_condition(mut grounder: Grounder, statement: u64,
     grounder.enqueue_conjunction(aggregate, conjunction.0, conjunction.1.to_u64())
 }
 
-fn Grounder.report_conjunction_head(mut grounder: Grounder, statement: u64, aggregate: u64) {
+priv fn Grounder.report_conjunction_head(mut grounder: Grounder, statement: u64, aggregate: u64) {
     let key = grounder.element_key(statement)
     let condition = grounder.body_condition(statement)
     let conjunction = grounder.conjunction(statement, aggregate)
@@ -602,7 +602,7 @@ fn Grounder.report_conjunction_head(mut grounder: Grounder, statement: u64, aggr
 }
 
 /// Derives the atoms whose elements have changed.
-fn Grounder.report_complete(mut grounder: Grounder, aggregate: u64) {
+priv fn Grounder.report_complete(mut grounder: Grounder, aggregate: u64) {
     let kind = grounder.program.aggregates[aggregate].kind
     if kind is .Disjunction {
         // What has changed once is looked at again every time.
@@ -637,7 +637,7 @@ fn Grounder.report_complete(mut grounder: Grounder, aggregate: u64) {
 }
 
 /// Derives an atom for each value that the aggregate can have.
-fn Grounder.complete_assignment(mut grounder: Grounder, aggregate: u64, data: u32) {
+priv fn Grounder.complete_assignment(mut grounder: Grounder, aggregate: u64, data: u32) {
     grounder.output.compounds.items[data.to_u64()].is_enqueued = false
     let symbol = grounder.output.compounds.assignment_symbol(data)
     let arguments = grounder.context.symbols.arguments_of(symbol).to_vec()
@@ -657,18 +657,18 @@ fn Grounder.complete_assignment(mut grounder: Grounder, aggregate: u64, data: u3
     }
 }
 
-fn Grounder.complete_head(mut grounder: Grounder, compound: u64) {
+priv fn Grounder.complete_head(mut grounder: Grounder, compound: u64) {
     if !grounder.output.compounds.items[compound].is_satisfiable(grounder.context.symbols) { return }
     for element in grounder.output.compounds.items[compound].aggregate_elements {
         if !element.head.is_none() { grounder.domains.define_literal(element.head) }
     }
 }
 
-fn Domains.define_literal(mut domains: Domains, literal: LiteralId) {
+priv fn Domains.define_literal(mut domains: Domains, literal: LiteralId) {
     let _ = domains.items[domains.index_of(literal)].define_at(literal.offset())
 }
 
-fn Grounder.complete_disjunction(mut grounder: Grounder, aggregate: u64, offset: u32) {
+priv fn Grounder.complete_disjunction(mut grounder: Grounder, aggregate: u64, offset: u32) {
     let domain = grounder.program.aggregates[aggregate].domain
     let index = grounder.output.compounds.of(mut grounder.domains, domain, offset).to_u64()
     let occurrence = grounder.program.aggregates[aggregate].occurrence.to_u64()

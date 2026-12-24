@@ -147,7 +147,7 @@ pub fn Terms.assign_levels(mut terms: Terms, statement: Statement, block_variabl
 }
 
 /// Changes the variable in place. Terms that come from the parser do not share their variables.
-fn Terms.set_level(mut terms: Terms, occurrence: Occurrence, level: u32) {
+priv fn Terms.set_level(mut terms: Terms, occurrence: Occurrence, level: u32) {
     terms.nodes[occurrence.term.index.to_u64()].kind = .Variable { name: occurrence.name, level }
 }
 
@@ -163,12 +163,12 @@ pub fn has_pool_literal(terms: Terms, literal: Literal) -> bool {
     }
 }
 
-fn has_pool_clause(terms: Terms, clause: [Literal]) -> bool {
+priv fn has_pool_clause(terms: Terms, clause: [Literal]) -> bool {
     for literal in clause { if has_pool_literal(terms, literal) { return true } }
     false
 }
 
-fn has_pool_group(terms: Terms, group: Group) -> bool {
+priv fn has_pool_group(terms: Terms, group: Group) -> bool {
     if group.kind is .Theory { name, .. } { if terms.has_pool(name) { return true } }
     let is_theory = group.kind is .Theory { .. }
     for guard in group.guards { if terms.has_pool(guard.term) { return true } }

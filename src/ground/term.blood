@@ -228,20 +228,6 @@ pub fn Terms.projection_score(terms: Terms, id: TermId) -> u32 {
     score
 }
 
-/// Whether a term can stand for an atom.
-pub fn Terms.is_atom(terms: Terms, id: TermId) -> bool {
-    let pending: Vec<TermId> = [id]
-    while pending.try_pop() is .Some(part) {
-        match terms.kind(part) {
-            .Function(_) => {}
-            .Value(symbol) => if !symbol.is_function() { return false }
-            .Unary(.Negate) | .Pool => for child in terms.children_of(part) { pending.push(child) }
-            _ => return false
-        }
-    }
-    true
-}
-
 /// Of a term that stands for an atom.
 pub fn Terms.signature(terms: Terms, symbols: Symbols, id: TermId) -> Signature {
     let is_negative = false

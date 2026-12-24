@@ -42,7 +42,7 @@ pub fn Messages.new(limit: u32) -> Messages {
     Messages { sources: [], out: std.bytes.Bytes.new(), limit, is_disabled: Vec.filled(7, false) }
 }
 
-fn position_of(kind: MessageKind) -> u64 {
+priv fn position_of(kind: MessageKind) -> u64 {
     match kind {
         .OperationUndefined => 0
         .Error => 1
@@ -58,8 +58,6 @@ pub fn Messages.disable(mut messages: Messages, kind: MessageKind) {
     assert kind != .Error
     messages.is_disabled[position_of(kind)] = true
 }
-
-pub fn Messages.enable(mut messages: Messages, kind: MessageKind) { messages.is_disabled[position_of(kind)] = false }
 
 /// Whether to print a message of this kind. If so, the caller writes it to `out` and then calls `finish`.
 pub fn Messages.start(mut messages: Messages, kind: MessageKind) -> bool {

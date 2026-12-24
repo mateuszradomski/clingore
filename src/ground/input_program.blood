@@ -1,6 +1,7 @@
 /// What the files say, before and after it is made ready for grounding.
 namespace clok.ground
 
+@derive(Copy)
 pub struct Parameter {
     pub name: StringId
     pub location: Location
@@ -56,7 +57,7 @@ pub fn InputProgram.new() -> InputProgram {
     }
 }
 
-fn has_names(parameters: [Parameter], names: [Parameter]) -> bool {
+priv fn has_names(parameters: [Parameter], names: [Parameter]) -> bool {
     if parameters.len() != names.len() { return false }
     for i in 0..parameters.len() { if parameters[i].name != names[i].name { return false } }
     true
@@ -106,12 +107,6 @@ fn ShownSignatures.add_quietly(mut shown: ShownSignatures, location: Location, s
     shown.items.push(ShownSignature { location, signature })
 }
 
-pub fn ShownSignatures.contains(shown: ShownSignatures, signature: Signature) -> bool {
-    if !shown.is_active { return true }
-    for item in shown.items { if item.signature == signature { return true } }
-    false
-}
-
 /// The variables that stand for the parameters of a block, and what the block is known by while it is grounded.
 priv struct BlockTerm {
     term: TermId
@@ -119,7 +114,7 @@ priv struct BlockTerm {
     constants: Constants
 }
 
-fn Context.block_term(mut context: Context, block: Block) -> BlockTerm {
+priv fn Context.block_term(mut context: Context, block: Block) -> BlockTerm {
     let variables: Vec<TermId> = []
     let constants = Constants.new()
     let count: u32 = 0
@@ -138,7 +133,7 @@ fn Context.block_term(mut context: Context, block: Block) -> BlockTerm {
 }
 
 /// Takes the facts that were added since the last time.
-fn InputProgram.prepare_facts(mut program: InputProgram, mut context: Context, index: u64, parameters: Constants) {
+priv fn InputProgram.prepare_facts(mut program: InputProgram, mut context: Context, index: u64, parameters: Constants) {
     let added = std.mem.take(mut program.blocks[index].added_facts)
     for fact in added { program.signatures.insert(context.symbols.signature(fact)) }
     if program.constants.is_empty() && parameters.is_empty() {
@@ -149,8 +144,7 @@ fn InputProgram.prepare_facts(mut program: InputProgram, mut context: Context, i
     }
     for original in added {
         let fact = original
-        let is_fact = true
-        for step in 0..2 {
+        let is_fact = for step in 0..2 {
             let replaced = context.replace_in_fact(if step == 0 { program.constants } else { parameters }, fact)
             match replaced {
                 .Same => {}
@@ -159,17 +153,16 @@ fn InputProgram.prepare_facts(mut program: InputProgram, mut context: Context, i
                     let location = context.terms.location(term)
                     let head: Head = .Single(atom_literal(location, .Positive, term))
                     program.blocks[index].added_statements.push(Statement { location, head, body: [] })
-                    is_fact = false
-                    break
+                    break false
                 }
             }
-        }
+        } else { true }
         if is_fact { program.blocks[index].facts.push(fact) }
     }
 }
 
 /// Adds the statement to the block as one that is ready, or as a fact if that is what is left of it.
-fn InputProgram.finish_statement(
+priv fn InputProgram.finish_statement(
     mut program: InputProgram
     mut context: Context
     index: u64
@@ -190,7 +183,7 @@ fn InputProgram.finish_statement(
     program.blocks[index].statements.push(context.rewrite_statement(complete))
 }
 
-fn InputProgram.prepare_statement(
+priv fn InputProgram.prepare_statement(
     mut program: InputProgram
     mut context: Context
     index: u64

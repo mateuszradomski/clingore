@@ -69,7 +69,7 @@ pub fn new_compound() -> Compound {
     }
 }
 
-fn is_extremum(function: AggregateFunction) -> bool { function is .Minimum || function is .Maximum }
+priv fn is_extremum(function: AggregateFunction) -> bool { function is .Minimum || function is .Maximum }
 
 pub fn Compound.init_aggregate(
     mut compound: Compound
@@ -102,7 +102,7 @@ pub fn Compound.init_theory(
     compound.is_initialized = true
 }
 
-fn clamp_to_i32(value: i64) -> i32 {
+priv fn clamp_to_i32(value: i64) -> i32 {
     std.num.max(std.num.min(value, std.i32.MAX.to_i64()), std.i32.MIN.to_i64()).to_i32()
 }
 
@@ -123,16 +123,16 @@ pub fn Compound.is_satisfiable(compound: Compound, symbols: Symbols) -> bool {
     compound.bounds.intersects(symbols, compound.range())
 }
 
-fn Symbols.smaller(symbols: Symbols, left: Symbol, right: Symbol) -> Symbol {
+priv fn Symbols.smaller(symbols: Symbols, left: Symbol, right: Symbol) -> Symbol {
     if symbols.is_less(right, left) { right } else { left }
 }
 
-fn Symbols.larger(symbols: Symbols, left: Symbol, right: Symbol) -> Symbol {
+priv fn Symbols.larger(symbols: Symbols, left: Symbol, right: Symbol) -> Symbol {
     if symbols.is_less(left, right) { right } else { left }
 }
 
 /// Counts an element with the given weight. `is_promoted` if it was counted before as one that may not hold.
-fn Compound.widen(mut compound: Compound, symbols: Symbols, weight: Symbol, is_fact: bool, is_promoted: bool) {
+priv fn Compound.widen(mut compound: Compound, symbols: Symbols, weight: Symbol, is_fact: bool, is_promoted: bool) {
     if is_extremum(compound.function) {
         let low = Symbol { bits: compound.low.to_u64() }
         let high = Symbol { bits: compound.high.to_u64() }
@@ -159,7 +159,7 @@ fn Compound.widen(mut compound: Compound, symbols: Symbols, weight: Symbol, is_f
 }
 
 /// Reports a tuple that does not count because its weight is no number.
-fn Context.report_ignored_tuple(mut context: Context, location: Location, tuple: [Symbol]) {
+priv fn Context.report_ignored_tuple(mut context: Context, location: Location, tuple: [Symbol]) {
     if !context.messages.start_at(.OperationUndefined, location) { return }
     context.messages.out.push_str(": info: tuple ignored:\n  ")
     for i in 0..tuple.len() {
@@ -170,7 +170,7 @@ fn Context.report_ignored_tuple(mut context: Context, location: Location, tuple:
     context.messages.finish()
 }
 
-fn Context.report_empty_tuple(mut context: Context, location: Location) {
+priv fn Context.report_empty_tuple(mut context: Context, location: Location) {
     if !context.messages.start_at(.OperationUndefined, location) { return }
     context.messages.out.push_str(": info: empty tuple ignored\n")
     context.messages.finish()
@@ -287,7 +287,7 @@ pub fn Compounds.accumulate_assignment(mut compounds: Compounds, symbols: Symbol
     compounds.items[index.to_u64()].add_value(symbols, element.weight, is_fact, !found.is_new)
 }
 
-fn Compound.add_value(mut compound: Compound, symbols: Symbols, weight: Symbol, is_fact: bool, is_promoted: bool) {
+priv fn Compound.add_value(mut compound: Compound, symbols: Symbols, weight: Symbol, is_fact: bool, is_promoted: bool) {
     let value = if compound.function is .Count { number_symbol(1) } else { weight }
     if is_extremum(compound.function) {
         let is_minimum = compound.function is .Minimum
@@ -392,7 +392,7 @@ pub fn Compounds.assignment_symbol(compounds: Compounds, data: u32) -> Symbol {
 }
 
 /// The position of the element of a conjunction or of a disjunction.
-fn Compounds.element_at(mut compounds: Compounds, index: u32, key: Symbol) -> u64 {
+priv fn Compounds.element_at(mut compounds: Compounds, index: u32, key: Symbol) -> u64 {
     let count = compounds.items[index.to_u64()].elements.len().to_u32()
     let found = compounds.table.find_or_add(index, key.bits, count)
     if found.is_new {

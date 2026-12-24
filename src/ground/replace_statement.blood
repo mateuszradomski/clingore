@@ -1,13 +1,13 @@
 /// Replaces constants in whole statements and in facts.
 namespace clok.ground
 
-fn Context.replace_values(mut context: Context, constants: Constants, terms: [TermId]) -> Vec<TermId> {
+priv fn Context.replace_values(mut context: Context, constants: Constants, terms: [TermId]) -> Vec<TermId> {
     let results: Vec<TermId> = []
     for term in terms { results.push(context.replace_constants(constants, term, true)) }
     results
 }
 
-fn Context.replace_guards(mut context: Context, constants: Constants, guards: [Guard]) -> Vec<Guard> {
+priv fn Context.replace_guards(mut context: Context, constants: Constants, guards: [Guard]) -> Vec<Guard> {
     let results: Vec<Guard> = []
     for guard in guards {
         results.push(Guard { relation: guard.relation, term: context.replace_constants(constants, guard.term, true) })
@@ -15,7 +15,7 @@ fn Context.replace_guards(mut context: Context, constants: Constants, guards: [G
     results
 }
 
-fn Context.replace_literal(mut context: Context, constants: Constants, literal: Literal) -> Literal {
+priv fn Context.replace_literal(mut context: Context, constants: Constants, literal: Literal) -> Literal {
     let kind = literal.kind.clone()
     match literal.kind {
         .Atom { negation, atom, is_auxiliary } => {
@@ -32,13 +32,13 @@ fn Context.replace_literal(mut context: Context, constants: Constants, literal: 
     Literal { location: literal.location, kind }
 }
 
-fn Context.replace_clause(mut context: Context, constants: Constants, clause: [Literal]) -> Vec<Literal> {
+priv fn Context.replace_clause(mut context: Context, constants: Constants, clause: [Literal]) -> Vec<Literal> {
     let results: Vec<Literal> = []
     for literal in clause { results.push(context.replace_literal(constants, literal)) }
     results
 }
 
-fn Context.replace_element(mut context: Context, constants: Constants, element: Element) -> Element {
+priv fn Context.replace_element(mut context: Context, constants: Constants, element: Element) -> Element {
     let alternatives: Vec<Alternative> = []
     for alternative in element.alternatives {
         let literal = context.replace_literal(constants, alternative.literal)
@@ -48,7 +48,7 @@ fn Context.replace_element(mut context: Context, constants: Constants, element: 
     Element { tuple, alternatives, condition: context.replace_clause(constants, element.condition) }
 }
 
-fn Context.replace_group(mut context: Context, constants: Constants, group: Group) -> Group {
+priv fn Context.replace_group(mut context: Context, constants: Constants, group: Group) -> Group {
     let kind = group.kind
     if group.kind is .Theory { name, operator, guard, place, is_rewritten } {
         let replaced: Option<TermId> = .None
@@ -64,7 +64,7 @@ fn Context.replace_group(mut context: Context, constants: Constants, group: Grou
     }
 }
 
-fn Context.replace_head(mut context: Context, constants: Constants, head: Head) -> Head {
+priv fn Context.replace_head(mut context: Context, constants: Constants, head: Head) -> Head {
     match head {
         .Single(literal) => .Single(context.replace_literal(constants, literal))
         .Many(group) => .Many(context.replace_group(constants, group))
@@ -92,6 +92,7 @@ pub fn Context.replace_statement(mut context: Context, constants: Constants, sta
 }
 
 /// What a fact is once its constants are replaced.
+@derive(Copy)
 pub enum ReplacedFact { Same, Fact(Symbol), Rule(TermId) }
 
 /// The names of facts are no constants, only what is in their arguments.

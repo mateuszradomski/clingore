@@ -4,6 +4,7 @@
 /// them in the meantime.
 namespace clok.ground
 
+@derive(Copy)
 pub struct OutputOptions {
     /// Print ground statements instead of translating them.
     pub is_text: bool
@@ -52,7 +53,7 @@ pub struct OutputRule {
 
 pub fn Output.new(options: OutputOptions) -> Output {
     Output {
-        options: options.clone(), text: std.bytes.Bytes.new(), program: clok.program.Program.new(), atom_count: 0
+        options, text: std.bytes.Bytes.new(), program: clok.program.Program.new(), atom_count: 0
         tuples: ArraySet.new(), clauses: ArraySet.new(), compounds: Compounds.new(), theory: TheoryData.new()
         delayed: [], true_literal: LITERAL_NONE, clause_literals: Map.new(), minimize: []
         minimize_literals: Map.new(), shown_terms: Map.new(), shown_literals: Map.new(), node_ids: Map.new()
@@ -115,7 +116,7 @@ pub fn Output.true_literal(mut output: Output) -> LiteralId {
 }
 
 /// Whether the elements of the compound atom can still change.
-fn Output.is_incomplete(mut output: Output, mut domains: Domains, literal: LiteralId) -> bool {
+priv fn Output.is_incomplete(mut output: Output, mut domains: Domains, literal: LiteralId) -> bool {
     let kind = literal.kind()
     if kind >= ATOM_PREDICATE { return false }
     if kind == ATOM_HEAD_AGGREGATE { return true }
@@ -126,7 +127,7 @@ fn Output.is_incomplete(mut output: Output, mut domains: Domains, literal: Liter
 }
 
 /// Puts delayed literals in the place of those that can still change.
-fn Output.replace_delayed(mut output: Output, mut domains: Domains, mut literals: Vec<LiteralId>) {
+priv fn Output.replace_delayed(mut output: Output, mut domains: Domains, mut literals: Vec<LiteralId>) {
     for i in 0..literals.len() {
         let literal = literals[i]
         if !output.is_incomplete(mut domains, literal) { continue }
@@ -250,7 +251,7 @@ pub fn Output.add_edge(
     output.program.sequence.push(.Edge)
 }
 
-fn Output.node_id(mut output: Output, node: Symbol) -> i32 {
+priv fn Output.node_id(mut output: Output, node: Symbol) -> i32 {
     if output.node_ids.lookup(node) is .Some(id) { return id.to_i32() }
     let id = output.node_ids.len().to_u32()
     output.node_ids.insert(node, id)
@@ -312,7 +313,7 @@ pub fn Output.write_condition(mut output: Output, mut domains: Domains, literals
 }
 
 /// Rules out that an atom holds together with its classical negation.
-fn Output.add_contradictions(mut output: Output, mut domains: Domains, mut symbols: Symbols) {
+priv fn Output.add_contradictions(mut output: Output, mut domains: Domains, mut symbols: Symbols) {
     for i in 0..domains.predicates.len() {
         let negative = domains.predicates[i].to_u64()
         if !domains.items[negative].signature.is_negative { continue }
@@ -336,7 +337,7 @@ fn Output.add_contradictions(mut output: Output, mut domains: Domains, mut symbo
     }
 }
 
-fn Output.add_contradiction(
+priv fn Output.add_contradiction(
     mut output: Output
     mut domains: Domains
     symbols: Symbols
@@ -378,7 +379,7 @@ fn ShownSignatures.sorted(shown: ShownSignatures, symbols: Symbols) -> Vec<Shown
     sorted
 }
 
-fn Output.write_shown_atoms(mut output: Output, mut domains: Domains, symbols: Symbols, shown: ShownSignatures) {
+priv fn Output.write_shown_atoms(mut output: Output, mut domains: Domains, symbols: Symbols, shown: ShownSignatures) {
     if shown.is_active {
         for item in shown.sorted(symbols) {
             if domains.find_predicate(item.signature) is .Some(domain) { output.write_domain(mut domains, symbols, domain) }
@@ -393,7 +394,7 @@ fn Output.write_shown_atoms(mut output: Output, mut domains: Domains, symbols: S
 }
 
 /// Shows the atoms that were not shown in an earlier step.
-fn Output.write_domain(mut output: Output, mut domains: Domains, symbols: Symbols, domain: u32) {
+priv fn Output.write_domain(mut output: Output, mut domains: Domains, symbols: Symbols, domain: u32) {
     let index = domain.to_u64()
     for offset in domains.items[index].show_start.to_u64()..domains.items[index].atoms.len() {
         let atom = domains.items[index].atoms[offset]
@@ -413,7 +414,7 @@ fn Output.write_domain(mut output: Output, mut domains: Domains, symbols: Symbol
     domains.items[index].show_start = domains.items[index].atoms.len().to_u32()
 }
 
-fn Output.write_shown_terms(mut output: Output, mut domains: Domains, symbols: Symbols) {
+priv fn Output.write_shown_terms(mut output: Output, mut domains: Domains, symbols: Symbols) {
     let shown = std.mem.take(mut output.shown_terms)
     for term in shown.keys_view() {
         let conditions = shown.lookup(term) ?? []
@@ -441,7 +442,7 @@ fn Output.write_shown_terms(mut output: Output, mut domains: Domains, symbols: S
 }
 
 /// Orders tuples by priority.
-fn Output.is_weak_before(output: Output, symbols: Symbols, left: WeakLiteral, right: WeakLiteral) -> Ordering {
+priv fn Output.is_weak_before(output: Output, symbols: Symbols, left: WeakLiteral, right: WeakLiteral) -> Ordering {
     let left_priority = output.tuple_symbol(left.tuple, 1)
     let right_priority = output.tuple_symbol(right.tuple, 1)
     if left_priority != right_priority { return symbols.compare(left_priority, right_priority) }
@@ -449,12 +450,12 @@ fn Output.is_weak_before(output: Output, symbols: Symbols, left: WeakLiteral, ri
     compare_numbers(left.literal.bits, right.literal.bits)
 }
 
-fn compare_numbers(left: u64, right: u64) -> Ordering {
+priv fn compare_numbers(left: u64, right: u64) -> Ordering {
     if left < right { return .Less }
     if left == right { .Equal } else { .Greater }
 }
 
-fn Output.translate_minimize(mut output: Output, mut domains: Domains, symbols: Symbols) {
+priv fn Output.translate_minimize(mut output: Output, mut domains: Domains, symbols: Symbols) {
     let weak = std.mem.take(mut output.minimize)
     weak.sort_by() { left, right => output.is_weak_before(symbols, left, right) }
     let i: u64 = 0

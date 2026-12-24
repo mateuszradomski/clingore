@@ -4,13 +4,13 @@
 /// literal, and the plain literals in its elements.
 namespace clok.ground
 
-fn push_sign(mut out: std.bytes.Bytes, literal: LiteralId) {
+priv fn push_sign(mut out: std.bytes.Bytes, literal: LiteralId) {
     if literal.sign() == 1 { out.push_str("not ") }
     if literal.sign() == 2 { out.push_str("not not ") }
 }
 
 /// Prints an atom of a predicate, or an auxiliary atom.
-fn Output.push_plain_literal(mut output: Output, domains: Domains, symbols: Symbols, literal: LiteralId) {
+priv fn Output.push_plain_literal(mut output: Output, domains: Domains, symbols: Symbols, literal: LiteralId) {
     push_sign(mut output.text, literal)
     if literal.kind() == ATOM_AUXILIARY {
         output.text.push_str(if literal.domain() == 0 { "#aux(" } else { "#delayed(" })
@@ -21,7 +21,7 @@ fn Output.push_plain_literal(mut output: Output, domains: Domains, symbols: Symb
     symbols.push_symbol(mut output.text, domains.atom_of(literal).symbol)
 }
 
-fn Output.push_tuple(mut output: Output, symbols: Symbols, tuple: ArrayId) {
+priv fn Output.push_tuple(mut output: Output, symbols: Symbols, tuple: ArrayId) {
     let is_first = true
     for bits in output.tuples.view(tuple) {
         if !is_first { output.text.push_byte(',') }
@@ -30,7 +30,7 @@ fn Output.push_tuple(mut output: Output, symbols: Symbols, tuple: ArrayId) {
     }
 }
 
-fn Output.push_clause(mut output: Output, domains: Domains, symbols: Symbols, clause: ArrayId, separator: u8) {
+priv fn Output.push_clause(mut output: Output, domains: Domains, symbols: Symbols, clause: ArrayId, separator: u8) {
     let is_first = true
     for literal in output.clause(clause) {
         if !is_first { output.text.push_byte(separator) }
@@ -40,7 +40,7 @@ fn Output.push_clause(mut output: Output, domains: Domains, symbols: Symbols, cl
 }
 
 /// Prints alternatives, each of which is a clause. An empty clause is printed as `when_empty`.
-fn Output.push_clauses(
+priv fn Output.push_clauses(
     mut output: Output
     domains: Domains
     symbols: Symbols
@@ -58,7 +58,7 @@ fn Output.push_clauses(
 }
 
 /// Prints the literal, and returns whether what follows in a body needs a semicolon.
-fn Output.push_literal(mut output: Output, mut domains: Domains, symbols: Symbols, literal: LiteralId) -> bool {
+priv fn Output.push_literal(mut output: Output, mut domains: Domains, symbols: Symbols, literal: LiteralId) -> bool {
     let kind = literal.kind()
     if kind >= ATOM_PREDICATE {
         output.push_plain_literal(domains, symbols, literal)
@@ -81,7 +81,7 @@ fn Output.push_literal(mut output: Output, mut domains: Domains, symbols: Symbol
     false
 }
 
-fn Output.push_conjunction(mut output: Output, domains: Domains, symbols: Symbols, index: u64) -> bool {
+priv fn Output.push_conjunction(mut output: Output, domains: Domains, symbols: Symbols, index: u64) -> bool {
     let elements = output.compounds.items[index].elements.clone()
     if elements.len() == 0 { output.text.push_str("#true") }
     let needs_semicolon = false
@@ -103,7 +103,7 @@ fn Output.push_conjunction(mut output: Output, domains: Domains, symbols: Symbol
     needs_semicolon
 }
 
-fn Output.push_disjunction(mut output: Output, domains: Domains, symbols: Symbols, index: u64) {
+priv fn Output.push_disjunction(mut output: Output, domains: Domains, symbols: Symbols, index: u64) {
     let elements = output.compounds.items[index].elements.clone()
     if elements.len() == 0 { output.text.push_str("#false") }
     for i in 0..elements.len() {
@@ -128,7 +128,7 @@ priv struct PlainBound {
 }
 
 /// The bounds as they can be written, without those that hold anyway.
-fn Compound.plain_bounds(compound: Compound, symbols: Symbols) -> Vec<PlainBound> {
+priv fn Compound.plain_bounds(compound: Compound, symbols: Symbols) -> Vec<PlainBound> {
     let plain: Vec<PlainBound> = []
     let range = compound.range()
     for part in compound.bounds.items {
@@ -154,7 +154,7 @@ fn Compound.plain_bounds(compound: Compound, symbols: Symbols) -> Vec<PlainBound
     plain
 }
 
-fn Output.push_aggregate(mut output: Output, domains: Domains, symbols: Symbols, index: u64, is_head: bool) {
+priv fn Output.push_aggregate(mut output: Output, domains: Domains, symbols: Symbols, index: u64, is_head: bool) {
     let bounds = output.compounds.items[index].plain_bounds(symbols)
     if bounds.len() > 0 {
         symbols.push_symbol(mut output.text, bounds[0].symbol)
@@ -171,7 +171,7 @@ fn Output.push_aggregate(mut output: Output, domains: Domains, symbols: Symbols,
     }
 }
 
-fn Output.push_aggregate_elements(
+priv fn Output.push_aggregate_elements(
     mut output: Output
     domains: Domains
     symbols: Symbols
@@ -196,7 +196,7 @@ fn Output.push_aggregate_elements(
     }
 }
 
-fn Output.push_assignment(mut output: Output, domains: Domains, symbols: Symbols, literal: LiteralId, index: u64) {
+priv fn Output.push_assignment(mut output: Output, domains: Domains, symbols: Symbols, literal: LiteralId, index: u64) {
     let data = output.compounds.items[index].data.to_u64()
     output.text.push_str(output.compounds.items[data].function.text())
     output.text.push_byte('{')
@@ -207,7 +207,7 @@ fn Output.push_assignment(mut output: Output, domains: Domains, symbols: Symbols
     symbols.push_symbol(mut output.text, arguments[arguments.len() - 1])
 }
 
-fn Output.push_theory_atom(mut output: Output, domains: Domains, symbols: Symbols, index: u64) {
+priv fn Output.push_theory_atom(mut output: Output, domains: Domains, symbols: Symbols, index: u64) {
     output.compounds.items[index].sort_theory_elements()
     output.text.push_byte('&')
     output.theory.push_term(symbols, mut output.text, output.compounds.items[index].name)
@@ -226,7 +226,7 @@ fn Output.push_theory_atom(mut output: Output, domains: Domains, symbols: Symbol
     }
 }
 
-fn Output.push_theory_element(mut output: Output, domains: Domains, symbols: Symbols, element: u64) {
+priv fn Output.push_theory_element(mut output: Output, domains: Domains, symbols: Symbols, element: u64) {
     let terms = output.theory.elements[element].terms.clone()
     for i in 0..terms.len() {
         if i > 0 { output.text.push_byte(',') }
@@ -241,7 +241,7 @@ fn Output.push_theory_element(mut output: Output, domains: Domains, symbols: Sym
 }
 
 /// Prints the literals of a body, after `start` if there are any.
-fn Output.push_body(mut output: Output, mut domains: Domains, symbols: Symbols, start: str, body: [LiteralId]) {
+priv fn Output.push_body(mut output: Output, mut domains: Domains, symbols: Symbols, start: str, body: [LiteralId]) {
     if body.len() > 0 { output.text.push_str(start) }
     let needs_semicolon = false
     for i in 0..body.len() {

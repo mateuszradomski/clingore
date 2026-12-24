@@ -40,10 +40,10 @@ pub struct InequalitySolver {
     priv found: BoundsMap
 }
 
-fn BoundsMap.new() -> BoundsMap { BoundsMap { names: [], terms: [], bounds: [] } }
+priv fn BoundsMap.new() -> BoundsMap { BoundsMap { names: [], terms: [], bounds: [] } }
 
 /// There are only a few variables, so this looks through all of them.
-fn BoundsMap.index_of(mut map: BoundsMap, name: StringId, term: TermId) -> u64 {
+priv fn BoundsMap.index_of(mut map: BoundsMap, name: StringId, term: TermId) -> u64 {
     for i in 0..map.names.len() { if map.names[i] == name { return i } }
     map.names.push(name)
     map.terms.push(term)
@@ -51,26 +51,26 @@ fn BoundsMap.index_of(mut map: BoundsMap, name: StringId, term: TermId) -> u64 {
     map.names.len() - 1
 }
 
-fn BoundsMap.lookup(map: BoundsMap, name: StringId) -> Option<Bounds> {
+priv fn BoundsMap.lookup(map: BoundsMap, name: StringId) -> Option<Bounds> {
     for i in 0..map.names.len() { if map.names[i] == name { return .Some(map.bounds[i]) } }
     .None
 }
 
-fn Bounds.refine_lower(mut bounds: Bounds, lower: i32) -> bool {
+priv fn Bounds.refine_lower(mut bounds: Bounds, lower: i32) -> bool {
     if bounds.has_lower && lower <= bounds.lower { return false }
     bounds.has_lower = true
     bounds.lower = lower
     true
 }
 
-fn Bounds.refine_upper(mut bounds: Bounds, upper: i32) -> bool {
+priv fn Bounds.refine_upper(mut bounds: Bounds, upper: i32) -> bool {
     if bounds.has_upper && upper >= bounds.upper { return false }
     bounds.has_upper = true
     bounds.upper = upper
     true
 }
 
-fn BoundsMap.refine_all(mut map: BoundsMap, other: BoundsMap) {
+priv fn BoundsMap.refine_all(mut map: BoundsMap, other: BoundsMap) {
     for i in 0..other.names.len() {
         let index = map.index_of(other.names[i], other.terms[i])
         let bounds = other.bounds[i]
@@ -84,7 +84,7 @@ pub fn InequalitySolver.new() -> InequalitySolver {
 }
 
 @overflow(wrap)
-fn add_coefficient(mut terms: Vec<Coefficient>, added: Coefficient, factor: i64) {
+priv fn add_coefficient(mut terms: Vec<Coefficient>, added: Coefficient, factor: i64) {
     for i in 0..terms.len() {
         if terms[i].variable == added.variable {
             terms[i].factor += added.factor * factor
@@ -94,11 +94,11 @@ fn add_coefficient(mut terms: Vec<Coefficient>, added: Coefficient, factor: i64)
     terms.push(Coefficient { variable: added.variable, term: added.term, factor: added.factor * factor })
 }
 
-fn add_all(mut terms: Vec<Coefficient>, added: [Coefficient], factor: i64) {
+priv fn add_all(mut terms: Vec<Coefficient>, added: [Coefficient], factor: i64) {
     for coefficient in added { add_coefficient(mut terms, coefficient, factor) }
 }
 
-fn constant_of(terms: [Coefficient]) -> Option<i64> {
+priv fn constant_of(terms: [Coefficient]) -> Option<i64> {
     let sum: i64 = 0
     for coefficient in terms {
         if coefficient.variable.is_some() { return .None }
@@ -108,7 +108,7 @@ fn constant_of(terms: [Coefficient]) -> Option<i64> {
 }
 
 /// The term as a sum, if it is one.
-fn Terms.linear_sum(terms: Terms, term: TermId) -> Option<Vec<Coefficient>> {
+priv fn Terms.linear_sum(terms: Terms, term: TermId) -> Option<Vec<Coefficient>> {
     let stack: Vec<Vec<Coefficient>> = []
     for part in terms.bottom_up(term) {
         let sum: Vec<Coefficient> = []
@@ -154,7 +154,7 @@ fn Terms.linear_sum(terms: Terms, term: TermId) -> Option<Vec<Coefficient>> {
     .Some(stack[0].clone())
 }
 
-fn clamp(number: i64) -> i32 {
+priv fn clamp(number: i64) -> i32 {
     if number > std.i32.MAX.to_i64() { return std.i32.MAX }
     if number < std.i32.MIN.to_i64() { return std.i32.MIN }
     number.to_i32()
@@ -162,7 +162,7 @@ fn clamp(number: i64) -> i32 {
 
 /// Adds `sum >= 0`. With `is_fixed`, a bound for a single variable is one that the program already gives.
 @overflow(wrap)
-fn InequalitySolver.add(mut solver: InequalitySolver, sum: [Coefficient], is_fixed: bool) {
+priv fn InequalitySolver.add(mut solver: InequalitySolver, sum: [Coefficient], is_fixed: bool) {
     let terms: Vec<Coefficient> = []
     let bound: i64 = 0
     for coefficient in sum {
@@ -180,7 +180,7 @@ fn InequalitySolver.add(mut solver: InequalitySolver, sum: [Coefficient], is_fix
     solver.inequalities.push(Inequality { terms, bound })
 }
 
-fn InequalitySolver.add_difference(
+priv fn InequalitySolver.add_difference(
     mut solver: InequalitySolver
     larger: [Coefficient]
     smaller: [Coefficient]
@@ -223,7 +223,7 @@ pub fn InequalitySolver.add_literal(mut solver: InequalitySolver, terms: Terms, 
 /// Rounds down if `is_down`. Otherwise it is meant to round up but goes wrong like in gringo, which makes the interval
 /// larger than it has to be.
 @overflow(wrap)
-fn divide_rounding(number: i64, divisor: i64, is_down: bool) -> i64 {
+priv fn divide_rounding(number: i64, divisor: i64, is_down: bool) -> i64 {
     if divisor == -1 { return number.saturating_mul(-1) }
     let quotient = number / divisor
     if number % divisor == 0 { return quotient }
@@ -232,7 +232,7 @@ fn divide_rounding(number: i64, divisor: i64, is_down: bool) -> i64 {
 }
 
 /// Refines the bounds with one inequality. Returns `None` if it can not hold, and otherwise whether anything changed.
-fn InequalitySolver.propagate(mut solver: InequalitySolver, index: u64) -> Option<bool> {
+priv fn InequalitySolver.propagate(mut solver: InequalitySolver, index: u64) -> Option<bool> {
     let slack = solver.inequalities[index].bound
     let unbounded_count: u32 = 0
     let positions: Vec<u64> = []
@@ -263,7 +263,7 @@ fn InequalitySolver.propagate(mut solver: InequalitySolver, index: u64) -> Optio
     .Some(is_changed)
 }
 
-fn InequalitySolver.propagate_all(mut solver: InequalitySolver) {
+priv fn InequalitySolver.propagate_all(mut solver: InequalitySolver) {
     loop {
         let is_changed = false
         for index in 0..solver.inequalities.len() {

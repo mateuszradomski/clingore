@@ -16,7 +16,7 @@ pub struct Converter {
     pub is_projection_known: bool
 }
 
-fn new_statement(kind: GroundKindOfStatement, heads: Vec<u32>, literals: CodeRange, terms: Vec<TermId>) -> GroundStatement {
+priv fn new_statement(kind: GroundKindOfStatement, heads: Vec<u32>, literals: CodeRange, terms: Vec<TermId>) -> GroundStatement {
     GroundStatement {
         kind, heads: heads.clone(), literals, head_literals: CODE_EMPTY, terms: terms.clone(), codes: []
         aggregate_code: CODE_EMPTY, guard_codes: [], element_head: .None, instantiators: CODE_EMPTY, slots: Slots.new()
@@ -24,7 +24,7 @@ fn new_statement(kind: GroundKindOfStatement, heads: Vec<u32>, literals: CodeRan
 }
 
 /// The global variables among `occurrences`, each one once. Global variables have level 0.
-fn distinct_variables(occurrences: [Occurrence], is_global: bool) -> Vec<TermId> {
+priv fn distinct_variables(occurrences: [Occurrence], is_global: bool) -> Vec<TermId> {
     let seen: Set<StringId> = Set.new()
     let variables: Vec<TermId> = []
     for occurrence in occurrences {
@@ -34,21 +34,21 @@ fn distinct_variables(occurrences: [Occurrence], is_global: bool) -> Vec<TermId>
     variables
 }
 
-fn Context.auxiliary_atom(mut context: Context, number: u32, arguments: [TermId], location: Location) -> TermId {
+priv fn Context.auxiliary_atom(mut context: Context, number: u32, arguments: [TermId], location: Location) -> TermId {
     context.terms.function(context.symbols.intern(std.bytes.of_str("#d$number")), arguments, location)
 }
 
 /// `name(arguments)`, which stays a function without arguments.
-fn Context.wrap(mut context: Context, name: str, arguments: [TermId], location: Location) -> TermId {
+priv fn Context.wrap(mut context: Context, name: str, arguments: [TermId], location: Location) -> TermId {
     context.terms.add(.Function(context.symbols.intern(std.bytes.of_str(name))), location, arguments)
 }
 
-fn Context.symbol_term(mut context: Context, name: str, location: Location) -> TermId {
+priv fn Context.symbol_term(mut context: Context, name: str, location: Location) -> TermId {
     context.terms.value(constant_symbol(context.symbols.intern(std.bytes.of_str(name))), location)
 }
 
 /// An aggregate of a kind with nothing in it.
-fn new_aggregate(kind: AggregateKind, term: TermId, accumulated: TermId, domain: u32) -> Aggregate {
+priv fn new_aggregate(kind: AggregateKind, term: TermId, accumulated: TermId, domain: u32) -> Aggregate {
     Aggregate {
         kind, term, accumulated, data_term: term, domain, function: .Count, guards: [], is_monotone: false
         is_recursive: false, is_condition_recursive: false, changed: [], occurrence: 0
@@ -58,7 +58,7 @@ fn new_aggregate(kind: AggregateKind, term: TermId, accumulated: TermId, domain:
 }
 
 /// Whether an aggregate that holds goes on to hold when more of its elements hold.
-fn is_monotone(function: AggregateFunction, guards: [Guard]) -> bool {
+priv fn is_monotone(function: AggregateFunction, guards: [Guard]) -> bool {
     for guard in guards {
         let is_open = match function {
             .Sum => false
@@ -75,7 +75,7 @@ pub fn Converter.new(name_count: u32, is_projection_known: bool) -> Converter {
 }
 
 /// The term that stands for a group, with its global variables.
-fn Converter.name_group(mut converter: Converter, mut context: Context, group: Group) -> TermId {
+priv fn Converter.name_group(mut converter: Converter, mut context: Context, group: Group) -> TermId {
     let occurrences: Vec<Occurrence> = []
     context.terms.collect_group(group, true, mut occurrences)
     let number = converter.name_count
@@ -84,7 +84,7 @@ fn Converter.name_group(mut converter: Converter, mut context: Context, group: G
 }
 
 /// Adds the statement that completes the aggregate, and what it asks for.
-fn Converter.add_aggregate(mut converter: Converter, mut aggregate: Aggregate) -> u32 {
+priv fn Converter.add_aggregate(mut converter: Converter, mut aggregate: Aggregate) -> u32 {
     let index = converter.program.aggregates.len().to_u32()
     aggregate.occurrence = converter.program.add_occurrence(aggregate.accumulated, true, false, .Stratified)
     let heads: Vec<u32> = []
@@ -97,11 +97,11 @@ fn Converter.add_aggregate(mut converter: Converter, mut aggregate: Aggregate) -
     index
 }
 
-fn Converter.add_literal(mut converter: Converter, kind: GroundLiteralKind, is_auxiliary: bool, occurrence: Option<u32>) {
+priv fn Converter.add_literal(mut converter: Converter, kind: GroundLiteralKind, is_auxiliary: bool, occurrence: Option<u32>) {
     converter.program.literals.push(GroundLiteral { kind, is_auxiliary, occurrence, offset: 0 })
 }
 
-fn Converter.convert_literal(
+priv fn Converter.convert_literal(
     mut converter: Converter
     mut context: Context
     mut domains: Domains
@@ -140,13 +140,13 @@ fn Converter.convert_literal(
     }
 }
 
-fn Converter.literal_count(converter: Converter) -> u32 { converter.program.literals.len().to_u32() }
+priv fn Converter.literal_count(converter: Converter) -> u32 { converter.program.literals.len().to_u32() }
 
-fn Converter.literals_since(converter: Converter, start: u32) -> CodeRange {
+priv fn Converter.literals_since(converter: Converter, start: u32) -> CodeRange {
     CodeRange { start, end: converter.literal_count() }
 }
 
-fn Converter.convert_clause(
+priv fn Converter.convert_clause(
     mut converter: Converter
     mut context: Context
     mut domains: Domains
@@ -158,7 +158,7 @@ fn Converter.convert_clause(
 }
 
 /// A literal that asks for the complete aggregate.
-fn Converter.add_compound(mut converter: Converter, aggregate: u32, negation: Negation, is_auxiliary: bool) {
+priv fn Converter.add_compound(mut converter: Converter, aggregate: u32, negation: Negation, is_auxiliary: bool) {
     let used = converter.program.aggregates[aggregate.to_u64()].clone()
     let is_positive = match used.kind {
         .Body => negation is .Positive && used.is_monotone
@@ -170,7 +170,7 @@ fn Converter.add_compound(mut converter: Converter, aggregate: u32, negation: Ne
     converter.add_literal(.Compound { aggregate, negation }, is_auxiliary, .Some(occurrence))
 }
 
-fn Converter.plan_item(mut converter: Converter, mut context: Context, mut domains: Domains, item: BodyItem) -> BodyPlan {
+priv fn Converter.plan_item(mut converter: Converter, mut context: Context, mut domains: Domains, item: BodyItem) -> BodyPlan {
     let group = match item {
         .Single(literal) => return .Literal(literal.clone())
         .Many(group) => group.clone()
@@ -213,7 +213,7 @@ fn Converter.plan_item(mut converter: Converter, mut context: Context, mut domai
     .Aggregate { group, aggregate: index }
 }
 
-fn Converter.plan_assignment(
+priv fn Converter.plan_assignment(
     mut converter: Converter
     mut context: Context
     mut domains: Domains
@@ -235,7 +235,7 @@ fn Converter.plan_assignment(
     converter.add_aggregate(mut aggregate)
 }
 
-fn Converter.convert_conjunction(
+priv fn Converter.convert_conjunction(
     mut converter: Converter
     mut context: Context
     mut domains: Domains
@@ -277,7 +277,7 @@ fn Converter.convert_conjunction(
     index
 }
 
-fn Converter.add_internal(mut converter: Converter, domain: u32, term: TermId) {
+priv fn Converter.add_internal(mut converter: Converter, domain: u32, term: TermId) {
     let occurrence = converter.program.add_occurrence(term, true, false, .PositivelyStratified)
     let kind: GroundLiteralKind = .Atom {
         domain, negation: .Positive, term, is_projection: false, is_known: false
@@ -285,12 +285,12 @@ fn Converter.add_internal(mut converter: Converter, domain: u32, term: TermId) {
     converter.add_literal(kind, true, .Some(occurrence))
 }
 
-fn Context.any_variable(mut context: Context, number: u32, location: Location) -> TermId {
+priv fn Context.any_variable(mut context: Context, number: u32, location: Location) -> TermId {
     context.terms.variable(context.symbols.intern(std.bytes.of_str("#Any$number")), 0, location)
 }
 
 /// The variables of elements that are both in the condition and in `others`, once for each place in `others`.
-fn Context.shared_variables(context: Context, condition: [Literal], others: [Occurrence]) -> Vec<TermId> {
+priv fn Context.shared_variables(context: Context, condition: [Literal], others: [Occurrence]) -> Vec<TermId> {
     let occurrences: Vec<Occurrence> = []
     context.terms.collect_clause(condition, false, mut occurrences)
     let names: Set<StringId> = Set.new()
@@ -303,7 +303,7 @@ fn Context.shared_variables(context: Context, condition: [Literal], others: [Occ
 }
 
 /// The literals for the item, as part of a rule or in front of the elements of a later aggregate.
-fn Converter.apply_plan(
+priv fn Converter.apply_plan(
     mut converter: Converter
     mut context: Context
     mut domains: Domains
@@ -322,7 +322,7 @@ fn Converter.apply_plan(
 
 /// The statement for the elements of the aggregate in `plans[index]`: `element` is one of them, or nothing for the
 /// statement that makes the aggregate without any element.
-fn Converter.accumulate(
+priv fn Converter.accumulate(
     mut converter: Converter
     mut context: Context
     mut domains: Domains
@@ -357,7 +357,7 @@ fn Converter.accumulate(
 }
 
 /// An aggregate without elements only matters if its value satisfies the guards.
-fn Converter.add_neutral(mut converter: Converter, mut context: Context, aggregate: Aggregate, location: Location) {
+priv fn Converter.add_neutral(mut converter: Converter, mut context: Context, aggregate: Aggregate, location: Location) {
     let neutral = context.terms.value(neutral_symbol(aggregate.function), location)
     for guard in aggregate.guards {
         converter.add_literal(.Comparison { relation: guard.relation, left: neutral, right: guard.term }, false, .None)
@@ -381,7 +381,7 @@ priv enum HeadPlan {
     Directive { kind: DirectiveKind, terms: Vec<TermId> }
 }
 
-fn Converter.plan_head(mut converter: Converter, mut context: Context, mut domains: Domains, head: Head) -> HeadPlan {
+priv fn Converter.plan_head(mut converter: Converter, mut context: Context, mut domains: Domains, head: Head) -> HeadPlan {
     match head {
         .Single(literal) => {
             let terms: Vec<TermId> = []
@@ -402,7 +402,7 @@ fn Converter.plan_head(mut converter: Converter, mut context: Context, mut domai
     }
 }
 
-fn head_atoms(group: Group) -> Vec<TermId> {
+priv fn head_atoms(group: Group) -> Vec<TermId> {
     let atoms: Vec<TermId> = []
     for element in group.elements {
         for alternative in element.alternatives {
@@ -412,7 +412,7 @@ fn head_atoms(group: Group) -> Vec<TermId> {
     atoms
 }
 
-fn Converter.plan_head_aggregate(
+priv fn Converter.plan_head_aggregate(
     mut converter: Converter
     mut context: Context
     mut domains: Domains
@@ -437,7 +437,7 @@ fn Converter.plan_head_aggregate(
         let literals = converter.literals_since(start)
         let head = converter.program.add_head(accumulated, .None)
         let kind: GroundKindOfStatement = .Accumulate { aggregate: index, is_neutral: false }
-        let statement = new_statement(kind, [head], literals, element.tuple.clone())
+        let statement = new_statement(kind, [head], literals, element.tuple)
         assert element.alternatives.len() == 1
         statement.element_head = converter.add_element_head(
             context, mut domains, complete, element.alternatives[0].literal
@@ -448,7 +448,7 @@ fn Converter.plan_head_aggregate(
 }
 
 /// The atom of an element of a head is derived by the statement that completes the head.
-fn Converter.add_element_head(
+priv fn Converter.add_element_head(
     mut converter: Converter
     context: Context
     mut domains: Domains
@@ -462,7 +462,7 @@ fn Converter.add_element_head(
     .Some(head)
 }
 
-fn Converter.plan_disjunction(
+priv fn Converter.plan_disjunction(
     mut converter: Converter
     mut context: Context
     mut domains: Domains
@@ -503,7 +503,7 @@ fn Converter.plan_disjunction(
 }
 
 /// The statement for one of the heads of an element of a disjunction.
-fn Converter.add_alternative(
+priv fn Converter.add_alternative(
     mut converter: Converter
     mut context: Context
     mut domains: Domains
@@ -533,7 +533,7 @@ fn Converter.add_alternative(
     converter.program.statements.push(move statement)
 }
 
-fn Converter.add_heads(
+priv fn Converter.add_heads(
     mut converter: Converter
     context: Context
     mut domains: Domains
@@ -547,7 +547,7 @@ fn Converter.add_heads(
     heads
 }
 
-fn directive_statement(kind: DirectiveKind) -> GroundKindOfStatement {
+priv fn directive_statement(kind: DirectiveKind) -> GroundKindOfStatement {
     match kind {
         .Minimize => .Minimize
         .Edge => .Edge
@@ -559,7 +559,7 @@ fn directive_statement(kind: DirectiveKind) -> GroundKindOfStatement {
 }
 
 /// The last statement of a rule: the rule itself.
-fn Converter.finish_rule(
+priv fn Converter.finish_rule(
     mut converter: Converter
     context: Context
     mut domains: Domains
@@ -584,14 +584,14 @@ fn Converter.finish_rule(
         .Directive { kind, terms } => {
             let heads: Vec<u32> = []
             if kind is .External { heads = converter.add_heads(context, mut domains, [terms[0]]) }
-            new_statement(directive_statement(kind), heads, literals, terms.clone())
+            new_statement(directive_statement(kind), heads, literals, terms)
         }
     }
     converter.program.statements.push(move statement)
 }
 
 /// The theory atom of a head, which the rewriting moved into the body.
-fn Converter.theory_literal(converter: Converter, literals: CodeRange) -> u32 {
+priv fn Converter.theory_literal(converter: Converter, literals: CodeRange) -> u32 {
     for i in literals.start..literals.end {
         let literal = converter.program.literals[i.to_u64()]
         let .Compound { aggregate, .. } = literal.kind else { continue }

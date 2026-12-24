@@ -11,11 +11,11 @@ priv struct CheckedLevel {
     terms: Vec<TermId>
 }
 
-fn CheckedLevel.new() -> CheckedLevel { CheckedLevel { graph: SafetyGraph.new(), entity: 0, names: [], terms: [] } }
+priv fn CheckedLevel.new() -> CheckedLevel { CheckedLevel { graph: SafetyGraph.new(), entity: 0, names: [], terms: [] } }
 
-fn CheckedLevel.next_entity(mut level: CheckedLevel) { level.entity = level.graph.add_entity() }
+priv fn CheckedLevel.next_entity(mut level: CheckedLevel) { level.entity = level.graph.add_entity() }
 
-fn CheckedLevel.variable(mut level: CheckedLevel, occurrence: Occurrence) -> u32 {
+priv fn CheckedLevel.variable(mut level: CheckedLevel, occurrence: Occurrence) -> u32 {
     for i in 0..level.names.len() { if level.names[i] == occurrence.name { return i.to_u32() } }
     level.names.push(occurrence.name)
     level.terms.push(occurrence.term)
@@ -23,7 +23,7 @@ fn CheckedLevel.variable(mut level: CheckedLevel, occurrence: Occurrence) -> u32
 }
 
 /// A variable of the statement can not get its value in an element.
-fn add_occurrences(mut levels: Vec<CheckedLevel>, occurrences: [Occurrence]) {
+priv fn add_occurrences(mut levels: Vec<CheckedLevel>, occurrences: [Occurrence]) {
     for occurrence in occurrences {
         let index = occurrence.level.to_u64()
         let variable = levels[index].variable(occurrence)
@@ -34,7 +34,7 @@ fn add_occurrences(mut levels: Vec<CheckedLevel>, occurrences: [Occurrence]) {
     }
 }
 
-fn Terms.add_literal(terms: Terms, mut levels: Vec<CheckedLevel>, literal: Literal, is_bound: bool) {
+priv fn Terms.add_literal(terms: Terms, mut levels: Vec<CheckedLevel>, literal: Literal, is_bound: bool) {
     let last = levels.len() - 1
     levels[last].next_entity()
     let occurrences: Vec<Occurrence> = []
@@ -42,11 +42,11 @@ fn Terms.add_literal(terms: Terms, mut levels: Vec<CheckedLevel>, literal: Liter
     add_occurrences(mut levels, occurrences)
 }
 
-fn Terms.add_clause(terms: Terms, mut levels: Vec<CheckedLevel>, clause: [Literal]) {
+priv fn Terms.add_clause(terms: Terms, mut levels: Vec<CheckedLevel>, clause: [Literal]) {
     for literal in clause { terms.add_literal(mut levels, literal, true) }
 }
 
-fn Terms.add_tuple(terms: Terms, mut levels: Vec<CheckedLevel>, tuple: [TermId]) {
+priv fn Terms.add_tuple(terms: Terms, mut levels: Vec<CheckedLevel>, tuple: [TermId]) {
     let last = levels.len() - 1
     levels[last].next_entity()
     let occurrences: Vec<Occurrence> = []
@@ -55,7 +55,7 @@ fn Terms.add_tuple(terms: Terms, mut levels: Vec<CheckedLevel>, tuple: [TermId])
 }
 
 /// The variables of the level without a value, by name.
-fn Context.unsafe_variables(context: Context, mut level: CheckedLevel) -> Vec<u32> {
+priv fn Context.unsafe_variables(context: Context, mut level: CheckedLevel) -> Vec<u32> {
     level.graph.propagate_all()
     let unsafe_indices: Vec<u32> = []
     for i in 0..level.names.len() { if !level.graph.is_bound[i] { unsafe_indices.push(i.to_u32()) } }
@@ -65,7 +65,7 @@ fn Context.unsafe_variables(context: Context, mut level: CheckedLevel) -> Vec<u3
     unsafe_indices
 }
 
-fn Context.write_unsafe(mut context: Context, level: CheckedLevel, unsafe_indices: [u32]) {
+priv fn Context.write_unsafe(mut context: Context, level: CheckedLevel, unsafe_indices: [u32]) {
     context.messages.out.push_byte('\n')
     for index in unsafe_indices {
         context.messages.push_location(context.terms.location(level.terms[index.to_u64()]))
@@ -79,7 +79,7 @@ fn Context.write_unsafe(mut context: Context, level: CheckedLevel, unsafe_indice
 const TEXT_UNSAFE: str = ": error: unsafe variables in:\n  "
 
 /// Ends the level of an element.
-fn Context.finish_element(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+priv fn Context.finish_element(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
     assert levels.len() == 2
     let level = levels.pop() catch { NotFound => return }
     let unsafe_indices = context.unsafe_variables(mut level)
@@ -90,7 +90,7 @@ fn Context.finish_element(mut context: Context, mut levels: Vec<CheckedLevel>, g
     context.write_unsafe(level, unsafe_indices)
 }
 
-fn Context.warn_global(mut context: Context, group: Group) {
+priv fn Context.warn_global(mut context: Context, group: Group) {
     let occurrences: Vec<Occurrence> = []
     for element in group.elements { context.terms.collect_all(element.tuple, false, mut occurrences) }
     let globals: Vec<Occurrence> = []
@@ -109,7 +109,7 @@ fn Context.warn_global(mut context: Context, group: Group) {
     }
 }
 
-fn Context.check_tuples(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+priv fn Context.check_tuples(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
     for element in group.elements {
         levels.push(CheckedLevel.new())
         context.terms.add_tuple(mut levels, element.tuple)
@@ -123,7 +123,7 @@ fn Context.check_tuples(mut context: Context, mut levels: Vec<CheckedLevel>, gro
 }
 
 /// An aggregate that a variable is equal to gives it a value, and needs the variables of the other guards for it.
-fn Context.check_aggregate(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+priv fn Context.check_aggregate(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
     let has_assignment = false
     let dependent: Option<u32> = .None
     for guard in group.guards {
@@ -147,7 +147,7 @@ fn Context.check_aggregate(mut context: Context, mut levels: Vec<CheckedLevel>, 
     context.check_tuples(mut levels, group, is_head)
 }
 
-fn Context.check_conditional(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+priv fn Context.check_conditional(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
     levels[0].next_entity()
     for element in group.elements {
         levels.push(CheckedLevel.new())
@@ -163,7 +163,7 @@ fn Context.check_conditional(mut context: Context, mut levels: Vec<CheckedLevel>
     }
 }
 
-fn Context.check_theory(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+priv fn Context.check_theory(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
     levels[0].next_entity()
     let occurrences: Vec<Occurrence> = []
     context.terms.collect_outside(group, false, mut occurrences)
@@ -176,7 +176,7 @@ fn Context.check_theory(mut context: Context, mut levels: Vec<CheckedLevel>, gro
     }
 }
 
-fn Context.check_group(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+priv fn Context.check_group(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
     match group.kind {
         .Tuples { .. } => context.check_aggregate(mut levels, group, is_head)
         .Set(_) => assert false

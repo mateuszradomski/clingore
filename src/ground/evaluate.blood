@@ -87,7 +87,7 @@ pub fn Evaluator.evaluate(mut evaluator: Evaluator, mut context: Context, code: 
     evaluator.evaluate_operations(mut context, code)
 }
 
-fn Evaluator.evaluate_operations(mut evaluator: Evaluator, mut context: Context, code: CodeRange) -> Symbol {
+priv fn Evaluator.evaluate_operations(mut evaluator: Evaluator, mut context: Context, code: CodeRange) -> Symbol {
     evaluator.stack.clear()
     for index in code.start.to_u64()..code.end.to_u64() {
         let value = match evaluator.operations[index] {
@@ -117,7 +117,7 @@ fn Evaluator.evaluate_operations(mut evaluator: Evaluator, mut context: Context,
 }
 
 @inline
-fn Evaluator.pop(mut evaluator: Evaluator) -> Symbol {
+priv fn Evaluator.pop(mut evaluator: Evaluator) -> Symbol {
     let last = evaluator.stack.len() - 1
     let value = evaluator.stack[last]
     evaluator.stack.truncate(last)
@@ -125,7 +125,7 @@ fn Evaluator.pop(mut evaluator: Evaluator) -> Symbol {
 }
 
 @inline
-fn Evaluator.apply_function(mut evaluator: Evaluator, mut symbols: Symbols, name: StringId, count: u32) -> Symbol {
+priv fn Evaluator.apply_function(mut evaluator: Evaluator, mut symbols: Symbols, name: StringId, count: u32) -> Symbol {
     let start = evaluator.stack.len() - count.to_u64()
     let arguments = evaluator.stack.view_of()[start..]
     let is_undefined = false
@@ -136,19 +136,19 @@ fn Evaluator.apply_function(mut evaluator: Evaluator, mut symbols: Symbols, name
 }
 
 @cold
-fn Context.undefined_operation(mut context: Context, term: TermId) -> Symbol {
+priv fn Context.undefined_operation(mut context: Context, term: TermId) -> Symbol {
     context.report_term(context.terms.location(term), "operation undefined", term)
     SYMBOL_UNDEFINED
 }
 
-fn Context.apply_unary(mut context: Context, operator: UnaryOperator, operand: Symbol, term: TermId) -> Symbol {
+priv fn Context.apply_unary(mut context: Context, operator: UnaryOperator, operand: Symbol, term: TermId) -> Symbol {
     if operand.is_undefined() { return SYMBOL_UNDEFINED }
     if operand.is_number() { return number_symbol(operator.apply(operand.number())) }
     if operator is .Negate && operand.is_function() { return context.symbols.negate_function(operand) }
     context.undefined_operation(term)
 }
 
-fn Context.apply_binary(
+priv fn Context.apply_binary(
     mut context: Context
     operator: BinaryOperator
     left: Symbol
@@ -163,7 +163,7 @@ fn Context.apply_binary(
 }
 
 @inline
-fn Evaluator.set_register(mut evaluator: Evaluator, symbols: Symbols, register: u32, symbol: Symbol) {
+priv fn Evaluator.set_register(mut evaluator: Evaluator, symbols: Symbols, register: u32, symbol: Symbol) {
     let index = register.to_u64()
     while evaluator.registers.len() <= index {
         evaluator.registers.push(Register { symbol: SYMBOL_SPECIAL, arguments_start: 0 })
@@ -172,7 +172,7 @@ fn Evaluator.set_register(mut evaluator: Evaluator, symbols: Symbols, register: 
 }
 
 @inline
-fn Evaluator.symbol_at(evaluator: Evaluator, symbols: Symbols, place: Place) -> Symbol {
+priv fn Evaluator.symbol_at(evaluator: Evaluator, symbols: Symbols, place: Place) -> Symbol {
     let register = evaluator.registers[place.register.to_u64()]
     if place.index == INDEX_WHOLE { return register.symbol }
     symbols.argument_at(register.arguments_start + place.index)
@@ -200,7 +200,7 @@ pub fn Evaluator.matches(mut evaluator: Evaluator, mut symbols: Symbols, code: C
     true
 }
 
-fn Evaluator.matches_rare(mut evaluator: Evaluator, mut symbols: Symbols, operation: PatternOperation) -> bool {
+priv fn Evaluator.matches_rare(mut evaluator: Evaluator, mut symbols: Symbols, operation: PatternOperation) -> bool {
     match operation {
         .BindLinear { place, slot, factor, offset } => {
             let value = evaluator.symbol_at(symbols, place)

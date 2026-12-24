@@ -29,7 +29,7 @@ pub fn StatementCursor.new() -> StatementCursor {
     }
 }
 
-fn take_index(mut count: u64) -> u64 {
+priv fn take_index(mut count: u64) -> u64 {
     count += 1
     count - 1
 }

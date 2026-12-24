@@ -87,7 +87,6 @@ pub struct Domain {
     /// The atoms before are from an earlier step of an incremental program, or were already shown.
     pub step_start: u32
     pub show_start: u32
-    priv choice_start: u32
     pub full_indices: Vec<FullIndex>
     pub key_indices: Vec<KeyIndex>
     pub watches: Vec<Watch>
@@ -120,10 +119,10 @@ pub fn Domains.new() -> Domains {
     }
 }
 
-fn new_domain(kind: DomainKind, offset: u32, signature: Signature) -> Domain {
+priv fn new_domain(kind: DomainKind, offset: u32, signature: Signature) -> Domain {
     Domain {
         kind, offset, signature, atoms: [], generation: 0, delayed: [], rounds_left: 0, init_count: 0
-        init_delayed_count: 0, step_start: 0, show_start: 0, choice_start: 0, full_indices: [], key_indices: []
+        init_delayed_count: 0, step_start: 0, show_start: 0, full_indices: [], key_indices: []
         watches: []
     }
 }
@@ -156,7 +155,7 @@ pub fn Domains.add_compound(mut domains: Domains, kind: DomainKind) -> u32 {
 }
 
 @inline
-fn table_position(symbol: Symbol) -> u64 { ((symbol.bits & 0xFFFF_FFFF) << 1) | ((symbol.bits >> 32) & 1) }
+priv fn table_position(symbol: Symbol) -> u64 { ((symbol.bits & 0xFFFF_FFFF) << 1) | ((symbol.bits >> 32) & 1) }
 
 /// The offset of the atom in its domain, or `OFFSET_NONE`.
 @inline
@@ -171,14 +170,14 @@ pub fn AtomTable.find(table: AtomTable, symbol: Symbol) -> u32 {
 }
 
 @inline
-fn AtomTable.set(mut table: AtomTable, symbol: Symbol, value: u32) {
+priv fn AtomTable.set(mut table: AtomTable, symbol: Symbol, value: u32) {
     if symbol.bits >> 32 == 5 { set_at(mut table.by_function, symbol.bits & 0xFFFF_FFFF, value) } else {
         set_at(mut table.by_constant, table_position(symbol), value)
     }
 }
 
 @inline
-fn set_at(mut values: Vec<u32>, index: u64, value: u32) {
+priv fn set_at(mut values: Vec<u32>, index: u64, value: u32) {
     while values.len() <= index { values.push(0) }
     values[index] = value
 }
@@ -191,7 +190,7 @@ pub fn Domains.reserve(mut domains: Domains, domain: u32, symbol: Symbol) -> u32
 }
 
 @inline
-fn Domains.push_atom(mut domains: Domains, domain: u32, symbol: Symbol, generation: u32) -> u32 {
+priv fn Domains.push_atom(mut domains: Domains, domain: u32, symbol: Symbol, generation: u32) -> u32 {
     let offset = domains.items[domain.to_u64()].atoms.len().to_u32()
     domains.items[domain.to_u64()].atoms.push(Atom {
         symbol, number: 0, generation, is_fact: false, is_external: false, is_delayed: false
@@ -242,16 +241,6 @@ pub fn Domain.init(mut domain: Domain) {
     domain.init_delayed_count = domain.delayed.len().to_u32()
 }
 
-/// Whether some atom that was derived is no fact.
-pub fn Domain.has_choice(mut domain: Domain) -> bool {
-    while domain.choice_start.to_u64() < domain.atoms.len() {
-        let atom = domain.atoms[domain.choice_start.to_u64()]
-        if !atom.is_fact && atom.is_defined() { return true }
-        domain.choice_start += 1
-    }
-    false
-}
-
 /// Forgets all atoms, for the domains that say which part of the program is grounded.
 pub fn Domains.clear(mut domains: Domains, domain: u32) {
     for index in 0..domains.items[domain.to_u64()].atoms.len() {
@@ -263,7 +252,7 @@ pub fn Domains.clear(mut domains: Domains, domain: u32) {
 
 /// Calls the atoms that were derived since the last time and match the pattern, in the order of gringo: by offset, then
 /// those that were seen before they were derived.
-fn next_import(mut domain_atoms: Vec<Atom>, delayed: [u32], mut state: ImportState) -> Option<u32> {
+priv fn next_import(mut domain_atoms: Vec<Atom>, delayed: [u32], mut state: ImportState) -> Option<u32> {
     while state.atoms.to_u64() < domain_atoms.len() {
         let offset = state.atoms
         state.atoms += 1
@@ -286,7 +275,7 @@ pub struct IndexMatcher {
 
 pub fn IndexMatcher.new() -> IndexMatcher { IndexMatcher { evaluator: Evaluator.new() } }
 
-fn IndexMatcher.load(mut matcher: IndexMatcher, pattern: IndexPattern) -> CodeRange {
+priv fn IndexMatcher.load(mut matcher: IndexMatcher, pattern: IndexPattern) -> CodeRange {
     matcher.evaluator.patterns.clear()
     for operation in pattern.operations { matcher.evaluator.patterns.push(operation) }
     matcher.evaluator.reserve_slots(pattern.slot_count)
@@ -298,7 +287,6 @@ pub fn Domain.update_full(mut domain: Domain, mut symbols: Symbols, mut matcher:
     let is_changed = false
     let position = index.to_u64()
     let code = matcher.load(domain.full_indices[position].pattern)
-    domain.choice_start = 0
     loop {
         let next = next_import(mut domain.atoms, domain.delayed, mut domain.full_indices[position].state)
         let .Some(offset) = next else { return is_changed }
@@ -309,7 +297,7 @@ pub fn Domain.update_full(mut domain: Domain, mut symbols: Symbols, mut matcher:
 }
 
 @inline
-fn FullIndex.add(mut index: FullIndex, offset: u32) {
+priv fn FullIndex.add(mut index: FullIndex, offset: u32) {
     let count = index.intervals.len()
     if count > 0 && index.intervals[count - 1].end == offset {
         index.intervals[count - 1].end += 1
@@ -322,7 +310,6 @@ pub fn Domain.update_watch(mut domain: Domain, mut symbols: Symbols, mut matcher
     let is_changed = false
     let position = index.to_u64()
     let code = matcher.load(domain.watches[position].pattern)
-    domain.choice_start = 0
     loop {
         let next = next_import(mut domain.atoms, domain.delayed, mut domain.watches[position].state)
         let .Some(offset) = next else { return is_changed }
@@ -335,7 +322,6 @@ pub fn Domain.update_key(mut domain: Domain, mut symbols: Symbols, mut matcher: 
     let position = index.to_u64()
     let code = matcher.load(domain.key_indices[position].pattern)
     let key: Vec<Symbol> = []
-    domain.choice_start = 0
     loop {
         let next = next_import(mut domain.atoms, domain.delayed, mut domain.key_indices[position].state)
         let .Some(offset) = next else { return is_changed }
@@ -350,14 +336,14 @@ pub fn Domain.update_key(mut domain: Domain, mut symbols: Symbols, mut matcher: 
 }
 
 @inline
-fn hash_key(key: [Symbol]) -> u64 {
+priv fn hash_key(key: [Symbol]) -> u64 {
     let hash: u64 = 0
     for symbol in key { hash = hash_mix(hash, symbol.bits) }
     hash
 }
 
 @inline
-fn KeyIndex.has_key(index: KeyIndex, posting: u64, key: [Symbol]) -> bool {
+priv fn KeyIndex.has_key(index: KeyIndex, posting: u64, key: [Symbol]) -> bool {
     let start = posting * key.len()
     for i in 0..key.len() { if index.keys[start + i] != key[i] { return false } }
     true
@@ -379,7 +365,7 @@ pub fn KeyIndex.find(index: KeyIndex, key: [Symbol]) -> Interval32 {
     Interval32 { start: 0, end: 0 }
 }
 
-fn KeyIndex.add(mut index: KeyIndex, key: [Symbol], offset: u32) {
+priv fn KeyIndex.add(mut index: KeyIndex, key: [Symbol], offset: u32) {
     let mask = index.slots.len() - 1
     let slot = hash_key(key) & mask
     while index.slots[slot] != 0 {
@@ -398,7 +384,7 @@ fn KeyIndex.add(mut index: KeyIndex, key: [Symbol], offset: u32) {
 }
 
 @inline
-fn KeyIndex.push_offset(mut index: KeyIndex, position: u64, offset: u32) {
+priv fn KeyIndex.push_offset(mut index: KeyIndex, position: u64, offset: u32) {
     let posting = index.postings[position]
     if posting.count == posting.capacity { posting = index.move_posting(position) }
     index.offsets[(posting.start + posting.count).to_u64()] = offset
@@ -406,7 +392,7 @@ fn KeyIndex.push_offset(mut index: KeyIndex, position: u64, offset: u32) {
 }
 
 /// Makes room for twice as many offsets, at the end of `offsets` unless the posting is already there.
-fn KeyIndex.move_posting(mut index: KeyIndex, position: u64) -> Posting {
+priv fn KeyIndex.move_posting(mut index: KeyIndex, position: u64) -> Posting {
     let posting = index.postings[position]
     let start = posting.start
     if (posting.start + posting.capacity).to_u64() != index.offsets.len() {
@@ -420,7 +406,7 @@ fn KeyIndex.move_posting(mut index: KeyIndex, position: u64) -> Posting {
 }
 
 @cold
-fn KeyIndex.grow(mut index: KeyIndex, width: u64) {
+priv fn KeyIndex.grow(mut index: KeyIndex, width: u64) {
     let count = index.slots.len() * 4
     let mask = count - 1
     let slots: Vec<u32> = Vec.filled(count, 0)
@@ -432,7 +418,7 @@ fn KeyIndex.grow(mut index: KeyIndex, width: u64) {
     index.slots = slots
 }
 
-fn is_same_pattern(left: IndexPattern, right: IndexPattern) -> bool {
+priv fn is_same_pattern(left: IndexPattern, right: IndexPattern) -> bool {
     left.key_slots == right.key_slots && left.operations == right.operations
 }
 

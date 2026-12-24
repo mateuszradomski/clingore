@@ -25,7 +25,7 @@ pub fn Context.named_location(mut context: Context, name: str) -> Location {
     Location { file: context.messages.sources.len().to_u32() - 1, start: 0, end: 0 }
 }
 
-fn Context.open_text(mut context: Context, name: str, text: Vec<u8>, added_count: u32) -> OpenFile {
+priv fn Context.open_text(mut context: Context, name: str, text: Vec<u8>, added_count: u32) -> OpenFile {
     let file = context.messages.sources.len().to_u32()
     context.messages.sources.push(Source { name: name.clone(), text: text.clone(), added_count })
     OpenFile {
@@ -34,7 +34,7 @@ fn Context.open_text(mut context: Context, name: str, text: Vec<u8>, added_count
     }
 }
 
-fn Context.report_syntax(mut context: Context, mut file: OpenFile) {
+priv fn Context.report_syntax(mut context: Context, mut file: OpenFile) {
     for diagnostic in file.parser.diagnostics {
         let location = Location { file: file.reader.file, start: diagnostic.span.start, end: diagnostic.span.end }
         if !context.messages.start_at(.Error, location) { continue }
@@ -47,7 +47,7 @@ fn Context.report_syntax(mut context: Context, mut file: OpenFile) {
 }
 
 /// Templates have holes that formatting and linting accept. A program must not.
-fn Context.report_placeholders(mut context: Context, file: OpenFile) -> bool {
+priv fn Context.report_placeholders(mut context: Context, file: OpenFile) -> bool {
     let has_placeholder = false
     for extent in file.parser.tree.extents {
         if !(extent.kind is .PlaceholderTerm) { continue }
@@ -60,7 +60,7 @@ fn Context.report_placeholders(mut context: Context, file: OpenFile) -> bool {
 }
 
 /// Reads statements until the file ends or until one asks for something.
-fn Context.read_open(mut context: Context, mut program: InputProgram, mut file: OpenFile) -> Request {
+priv fn Context.read_open(mut context: Context, mut program: InputProgram, mut file: OpenFile) -> Request {
     while file.parser.next_statement(file.text) {
         context.report_syntax(mut file)
         let request: Request = .None
@@ -79,7 +79,7 @@ fn Context.read_open(mut context: Context, mut program: InputProgram, mut file: 
     .None
 }
 
-fn Context.report_file(mut context: Context, kind: MessageKind, location: Location, what: str, name: str) {
+priv fn Context.report_file(mut context: Context, kind: MessageKind, location: Location, what: str, name: str) {
     if !context.messages.start_at(kind, location) { return }
     context.messages.out.push_str(what)
     context.messages.out.push_str(":\n  ")
@@ -88,7 +88,7 @@ fn Context.report_file(mut context: Context, kind: MessageKind, location: Locati
     context.messages.finish()
 }
 
-fn read_stdin() -> Vec<u8> needs { std.sys.Stdio } {
+priv fn read_stdin() -> Vec<u8> needs { std.sys.Stdio } {
     let bytes = std.bytes.Bytes.new()
     let is_open = true
     while is_open {
@@ -99,7 +99,7 @@ fn read_stdin() -> Vec<u8> needs { std.sys.Stdio } {
 }
 
 /// What the file is called whichever way one gets to it. Nothing if it does not exist.
-fn canonical_path(directory: str, name: str) -> Option<str> needs { std.sys.Fs } {
+priv fn canonical_path(directory: str, name: str) -> Option<str> needs { std.sys.Fs } {
     let path = if directory.len() == 0 { name.clone() } else { "$directory/$name" }
     let is_there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
     if !is_there { return .None }
@@ -113,10 +113,10 @@ priv struct FoundFile {
 }
 
 /// Looks for an included file: from here, from where the including file is, and in `CLINGOPATH`.
-fn find_file(name: str, including: str) -> Option<FoundFile> needs { std.sys.Fs, std.sys.Env } {
+priv fn find_file(name: str, including: str) -> Option<FoundFile> needs { std.sys.Fs, std.sys.Env } {
     let directories: Vec<str> = [""]
     if !name.starts_with("/") {
-        let parent = std.path.parent(including) catch { NotFound => "" }
+        let parent = std.path.parent(including) catch { NotFound => "." }
         if parent.len() > 0 && parent != "." { directories.push(parent) }
     }
     if std.sys.Env.var("CLINGOPATH") is .Some(paths) {
@@ -183,7 +183,7 @@ pub fn Context.add_definition(mut context: Context, mut program: InputProgram, d
 }
 
 /// False if there is nothing to read.
-fn Loader.include(
+priv fn Loader.include(
     mut loader: Loader
     mut context: Context
     including: str
@@ -203,7 +203,7 @@ fn Loader.include(
     true
 }
 
-fn Context.include_builtin(mut context: Context, mut program: InputProgram, name: str, location: Location) {
+priv fn Context.include_builtin(mut context: Context, mut program: InputProgram, name: str, location: Location) {
     if name != "incmode" {
         context.report_file(.Error, location, ": error: file could not be opened", "<$name>")
         return

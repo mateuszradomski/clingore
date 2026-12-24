@@ -1,7 +1,7 @@
 /// Makes literals, aggregates, bodies and heads from the syntax tree. The terms have to be read before.
 namespace clok.ground
 
-fn negation_of(count: u32) -> Negation {
+priv fn negation_of(count: u32) -> Negation {
     match count {
         0 => .Positive
         1 => .Not
@@ -9,7 +9,7 @@ fn negation_of(count: u32) -> Negation {
     }
 }
 
-fn count_not(tree: clok.syntax.Tree, index: u32) -> u32 {
+priv fn count_not(tree: clok.syntax.Tree, index: u32) -> u32 {
     let start = tree.node(index).token_start
     let count: u32 = 0
     while count < 2 && tree.token(start + count).kind is .Not { count += 1 }
@@ -30,7 +30,7 @@ pub fn relation_of(kind: clok.syntax.TokenKind) -> Relation {
     }
 }
 
-fn Reader.read_literal(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Literal {
+priv fn Reader.read_literal(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Literal {
     let node = tree.node(index)
     let location = reader.location(tree, index)
     let not_count = count_not(tree, index)
@@ -55,7 +55,7 @@ fn Reader.read_literal(reader: Reader, mut context: Context, tree: clok.syntax.T
 }
 
 /// The literals below a `Condition` node, which may be missing.
-fn Reader.read_condition(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Vec<Literal> {
+priv fn Reader.read_condition(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Vec<Literal> {
     let condition: Vec<Literal> = []
     if index == clok.syntax.NONE { return condition }
     assert tree.node(index).kind is .Condition
@@ -68,7 +68,7 @@ fn Reader.read_condition(reader: Reader, mut context: Context, tree: clok.syntax
 }
 
 /// `literal` or `literal: condition`
-fn Reader.read_alternative(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Alternative {
+priv fn Reader.read_alternative(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Alternative {
     let node = tree.node(index)
     if !(node.kind is .ConditionalLiteral) {
         return Alternative { literal: reader.read_literal(mut context, tree, index), condition: [] }
@@ -79,14 +79,14 @@ fn Reader.read_alternative(reader: Reader, mut context: Context, tree: clok.synt
 }
 
 /// The element that has the literal as its only alternative.
-fn Reader.read_single_element(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Element {
+priv fn Reader.read_single_element(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Element {
     let read = reader.read_alternative(mut context, tree, index)
     let alternatives: Vec<Alternative> = [Alternative { literal: read.literal.clone(), condition: [] }]
     Element { tuple: [], alternatives, condition: read.condition.clone() }
 }
 
 /// `tuple : condition` in a body and `tuple : literal : condition` in a head
-fn Reader.read_tuple_element(
+priv fn Reader.read_tuple_element(
     reader: Reader
     mut context: Context
     tree: clok.syntax.Tree
@@ -108,7 +108,7 @@ fn Reader.read_tuple_element(
     element
 }
 
-fn function_of(kind: clok.syntax.TokenKind) -> Option<AggregateFunction> {
+priv fn function_of(kind: clok.syntax.TokenKind) -> Option<AggregateFunction> {
     match kind {
         .KeywordCount => .Some(.Count)
         .KeywordSum => .Some(.Sum)
@@ -120,14 +120,14 @@ fn function_of(kind: clok.syntax.TokenKind) -> Option<AggregateFunction> {
 }
 
 /// The location that gringo gives to an aggregate with `not`: it ends where the `not` ends.
-fn Reader.negated_location(reader: Reader, tree: clok.syntax.Tree, index: u32, not_count: u32) -> Location {
+priv fn Reader.negated_location(reader: Reader, tree: clok.syntax.Tree, index: u32, not_count: u32) -> Location {
     let node = tree.node(index)
     let location = reader.location_of(tree, node.token_start + not_count, node.token_end)
     if not_count == 0 { return location }
     Location { file: location.file, start: location.start, end: tree.token(node.token_start).span.end }
 }
 
-fn Reader.read_aggregate(
+priv fn Reader.read_aggregate(
     reader: Reader
     mut context: Context
     tree: clok.syntax.Tree
@@ -172,7 +172,7 @@ fn Reader.read_aggregate(
     }
 }
 
-fn Reader.read_theory_atom(
+priv fn Reader.read_theory_atom(
     reader: Reader
     mut context: Context
     tree: clok.syntax.Tree
@@ -212,11 +212,11 @@ fn Reader.read_theory_atom(
     }
 }
 
-fn conditional_group(location: Location, elements: [Element]) -> Group {
+priv fn conditional_group(location: Location, elements: [Element]) -> Group {
     Group { location, kind: .Conditional, negation: .Positive, guards: [], elements: elements.to_vec() }
 }
 
-fn Reader.read_body_item(
+priv fn Reader.read_body_item(
     reader: Reader
     mut context: Context
     tree: clok.syntax.Tree

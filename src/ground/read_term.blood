@@ -70,7 +70,7 @@ pub fn Symbols.intern_quoted(mut symbols: Symbols, quoted: [u8]) -> StringId {
 }
 
 /// The symbol of a token that stands for one on its own.
-fn Symbols.symbol_of_token(mut symbols: Symbols, token: clok.syntax.Token, source: [u8]) -> Symbol {
+priv fn Symbols.symbol_of_token(mut symbols: Symbols, token: clok.syntax.Token, source: [u8]) -> Symbol {
     let text = clok.syntax.text_of(source, token.span)
     match token.kind {
         .Identifier => constant_symbol(symbols.intern(text))
@@ -85,7 +85,7 @@ fn Symbols.symbol_of_token(mut symbols: Symbols, token: clok.syntax.Token, sourc
     }
 }
 
-fn operator_of(kind: clok.syntax.TokenKind) -> BinaryOperator {
+priv fn operator_of(kind: clok.syntax.TokenKind) -> BinaryOperator {
     match kind {
         .Caret => .ExclusiveOr
         .Question => .Or
@@ -103,7 +103,7 @@ fn operator_of(kind: clok.syntax.TokenKind) -> BinaryOperator {
 }
 
 /// The alternatives between the brackets of a node: each a list of terms, or `NONE` for one without anything.
-fn alternatives_of(tree: clok.syntax.Tree, index: u32, open: u32) -> Vec<u32> {
+priv fn alternatives_of(tree: clok.syntax.Tree, index: u32, open: u32) -> Vec<u32> {
     let alternatives: Vec<u32> = []
     let position = open + 1
     let child = tree.node(index).first_child
@@ -139,11 +139,11 @@ pub fn Reader.term(reader: Reader, node: u32) -> TermId {
     term
 }
 
-fn ends_in_comma(tree: clok.syntax.Tree, list: u32) -> bool {
+priv fn ends_in_comma(tree: clok.syntax.Tree, list: u32) -> bool {
     tree.token(tree.node(list).token_end - 1).kind is .Comma
 }
 
-fn Reader.read_tuple(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> TermId {
+priv fn Reader.read_tuple(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> TermId {
     let pool: Vec<TermId> = []
     let position = tree.node(index).token_start + 1
     for list in alternatives_of(tree, index, tree.node(index).token_start) {
@@ -162,7 +162,7 @@ fn Reader.read_tuple(reader: Reader, mut context: Context, tree: clok.syntax.Tre
     context.terms.add(.Pool, reader.location(tree, index), pool)
 }
 
-fn Reader.read_absolute(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> TermId {
+priv fn Reader.read_absolute(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> TermId {
     let location = reader.location(tree, index)
     let pool: Vec<TermId> = []
     for list in alternatives_of(tree, index, tree.node(index).token_start) {
@@ -172,7 +172,7 @@ fn Reader.read_absolute(reader: Reader, mut context: Context, tree: clok.syntax.
     context.terms.add(.Pool, location, pool)
 }
 
-fn Reader.read_call(
+priv fn Reader.read_call(
     reader: Reader
     mut context: Context
     tree: clok.syntax.Tree
@@ -224,7 +224,7 @@ pub fn Reader.theory_terms_in(
     terms
 }
 
-fn Reader.read_theory_node(
+priv fn Reader.read_theory_node(
     reader: Reader
     mut context: Context
     tree: clok.syntax.Tree
@@ -267,7 +267,7 @@ fn Reader.read_theory_node(
     }
 }
 
-fn Reader.read_node(
+priv fn Reader.read_node(
     reader: Reader
     mut context: Context
     tree: clok.syntax.Tree
@@ -311,7 +311,7 @@ fn Reader.read_node(
     }
 }
 
-fn Reader.mark_theory(mut reader: Reader, tree: clok.syntax.Tree) {
+priv fn Reader.mark_theory(mut reader: Reader, tree: clok.syntax.Tree) {
     reader.is_theory.clear()
     if !tree.has_context { return }
     let has_theory = false

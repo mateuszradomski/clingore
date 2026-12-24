@@ -11,7 +11,7 @@ priv struct LiteralPlace {
     is_singleton: bool
 }
 
-fn Context.simplify_term(
+priv fn Context.simplify_term(
     mut context: Context
     mut extracted: Extracted
     mut auxiliary_count: u32
@@ -22,7 +22,7 @@ fn Context.simplify_term(
     .Some(context.settle(simplified, term, false))
 }
 
-fn Context.simplify_terms(
+priv fn Context.simplify_terms(
     mut context: Context
     mut extracted: Extracted
     mut auxiliary_count: u32
@@ -33,7 +33,7 @@ fn Context.simplify_terms(
     .Some(results)
 }
 
-fn Context.simplify_guards(
+priv fn Context.simplify_guards(
     mut context: Context
     mut extracted: Extracted
     mut auxiliary_count: u32
@@ -57,7 +57,7 @@ pub struct Simplifier {
 pub fn Simplifier.new() -> Simplifier { Simplifier { projections: Projections.new(), auxiliary_count: 0 } }
 
 /// The literal, or nothing if it can not have a value.
-fn Context.simplify_literal(
+priv fn Context.simplify_literal(
     mut context: Context
     mut simplifier: Simplifier
     mut extracted: Extracted
@@ -93,7 +93,7 @@ fn Context.simplify_literal(
 }
 
 /// Simplifies a clause and adds what was taken out of its terms.
-fn Context.simplify_clause(
+priv fn Context.simplify_clause(
     mut context: Context
     mut simplifier: Simplifier
     mut extracted: Extracted
@@ -108,7 +108,7 @@ fn Context.simplify_clause(
     .Some(results)
 }
 
-fn Context.push_extracted(context: Context, extracted: Extracted, mut literals: Vec<Literal>) {
+priv fn Context.push_extracted(context: Context, extracted: Extracted, mut literals: Vec<Literal>) {
     for interval in extracted.intervals {
         literals.push(Literal { location: context.terms.location(interval.variable), kind: .Interval(interval) })
     }
@@ -120,7 +120,7 @@ fn Context.push_extracted(context: Context, extracted: Extracted, mut literals: 
 const LEVEL_ELEMENT: u32 = 1
 
 /// Elements of aggregates and sets: everything in one shares what is taken out.
-fn Context.simplify_flat_element(
+priv fn Context.simplify_flat_element(
     mut context: Context
     mut simplifier: Simplifier
     element: Element
@@ -141,7 +141,7 @@ fn Context.simplify_flat_element(
     .Some(Element { tuple, alternatives, condition })
 }
 
-fn Context.simplify_theory_element(
+priv fn Context.simplify_theory_element(
     mut context: Context
     mut simplifier: Simplifier
     element: Element
@@ -153,7 +153,7 @@ fn Context.simplify_theory_element(
 }
 
 /// A clause that has no value can not hold, so the others are left.
-fn Context.simplify_conjunction_element(
+priv fn Context.simplify_conjunction_element(
     mut context: Context
     mut simplifier: Simplifier
     element: Element
@@ -173,7 +173,7 @@ fn Context.simplify_conjunction_element(
     .Some(Element { tuple: [], alternatives, condition })
 }
 
-fn Context.simplify_disjunction_element(
+priv fn Context.simplify_disjunction_element(
     mut context: Context
     mut simplifier: Simplifier
     element: Element
@@ -198,7 +198,7 @@ fn Context.simplify_disjunction_element(
     .Some(Element { tuple: [], alternatives, condition })
 }
 
-fn Context.simplify_group(
+priv fn Context.simplify_group(
     mut context: Context
     mut simplifier: Simplifier
     mut extracted: Extracted
@@ -227,7 +227,7 @@ fn Context.simplify_group(
     .Some(Group { location: group.location, kind, negation: group.negation, guards, elements })
 }
 
-fn Context.simplify_head(
+priv fn Context.simplify_head(
     mut context: Context
     mut simplifier: Simplifier
     mut extracted: Extracted
@@ -246,7 +246,7 @@ fn Context.simplify_head(
     }
 }
 
-fn Terms.body_score(terms: Terms, body: [BodyItem]) -> u32 {
+priv fn Terms.body_score(terms: Terms, body: [BodyItem]) -> u32 {
     let score: u32 = 0
     for item in body {
         score += match item {

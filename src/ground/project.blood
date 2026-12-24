@@ -2,6 +2,7 @@
 /// `p(X,Y)`.
 namespace clok.ground
 
+@derive(Copy)
 pub struct Projection {
     /// The head of the rule.
     pub projected: TermId
@@ -26,7 +27,7 @@ priv struct ProjectedArgument {
     atom: TermId
 }
 
-fn Context.project_argument(mut context: Context, mut count: u32, argument: TermId) -> ProjectedArgument {
+priv fn Context.project_argument(mut context: Context, mut count: u32, argument: TermId) -> ProjectedArgument {
     let location = context.terms.location(argument)
     let kind = context.terms.kind(argument)
     if kind is .Value(_) { return ProjectedArgument { used: argument, projected: argument, atom: argument } }
@@ -44,7 +45,7 @@ fn Context.project_argument(mut context: Context, mut count: u32, argument: Term
 }
 
 /// Replaces everything in the atom that is not a function, from left to right.
-fn Terms.replace_leaves(mut terms: Terms, atom: TermId, leaves: [TermId]) -> TermId {
+priv fn Terms.replace_leaves(mut terms: Terms, atom: TermId, leaves: [TermId]) -> TermId {
     let rebuild = Rebuild.from_term(atom)
     let leaf_next: u64 = 0
     while rebuild.next(mut terms) is .Some(part) {
@@ -86,7 +87,7 @@ pub fn Context.project(mut context: Context, mut projections: Projections, atom:
 }
 
 /// `p(..)` as `#p_p(..)`
-fn Context.renamed_projection(mut context: Context, atom: TermId) -> TermId {
+priv fn Context.renamed_projection(mut context: Context, atom: TermId) -> TermId {
     let .Function(name) = context.terms.kind(atom) else {
         assert false
         return atom

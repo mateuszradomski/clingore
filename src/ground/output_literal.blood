@@ -91,13 +91,13 @@ pub struct ArraySet {
 pub fn ArraySet.new() -> ArraySet { ArraySet { by_size: [], classes: [], nothing: [] } }
 
 @inline
-fn hash_values(values: [u64]) -> u64 {
+priv fn hash_values(values: [u64]) -> u64 {
     let hash: u64 = 0
     for value in values { hash = hash_mix(hash, value) }
     hash
 }
 
-fn ArraySet.class_of(mut set: ArraySet, size: u64) -> u64 {
+priv fn ArraySet.class_of(mut set: ArraySet, size: u64) -> u64 {
     while set.by_size.len() <= size { set.by_size.push(0) }
     if set.by_size[size] == 0 {
         set.classes.push(SizeClass { size, values: [], slots: Vec.filled(8, 0), count: 0 })
@@ -120,7 +120,7 @@ pub fn ArraySet.view(set: ArraySet, id: ArrayId) -> [u64] from { set } {
     set.classes[class].values.view_of()[start..start + id.size()]
 }
 
-fn SizeClass.insert(mut class: SizeClass, values: [u64]) -> u64 {
+priv fn SizeClass.insert(mut class: SizeClass, values: [u64]) -> u64 {
     assert values.len() == class.size
     let mask = class.slots.len() - 1
     let slot = hash_values(values) & mask
@@ -137,14 +137,14 @@ fn SizeClass.insert(mut class: SizeClass, values: [u64]) -> u64 {
 }
 
 @inline
-fn SizeClass.is_at(class: SizeClass, position: u64, values: [u64]) -> bool {
+priv fn SizeClass.is_at(class: SizeClass, position: u64, values: [u64]) -> bool {
     let start = position * class.size
     for i in 0..values.len() { if class.values[start + i] != values[i] { return false } }
     true
 }
 
 @cold
-fn SizeClass.grow(mut class: SizeClass) {
+priv fn SizeClass.grow(mut class: SizeClass) {
     let mask = class.slots.len() * 4 - 1
     let slots: Vec<u32> = Vec.filled(mask + 1, 0)
     for position in 0..class.count {
@@ -202,7 +202,7 @@ pub fn ElementTable.find_or_add(mut table: ElementTable, owner: u32, key: u64, v
 }
 
 @cold
-fn ElementTable.grow(mut table: ElementTable) {
+priv fn ElementTable.grow(mut table: ElementTable) {
     let mask = table.slots.len() * 4 - 1
     let slots: Vec<u32> = Vec.filled(mask + 1, 0)
     for position in 0..table.keys.len() {

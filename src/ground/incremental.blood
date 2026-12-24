@@ -32,13 +32,13 @@ pub fn IncrementalLoop.start(mut session: Session) -> IncrementalLoop needs { st
     }
 }
 
-fn Session.number_constant(mut session: Session, name: str, default: i32) -> i32 {
+priv fn Session.number_constant(mut session: Session, name: str, default: i32) -> i32 {
     let .Some(symbol) = session.constant(name) else { return default }
     if symbol.is_number() { symbol.number() } else { default }
 }
 
 /// The text of a string or the name of a constant.
-fn Symbols.plain_name(symbols: Symbols, symbol: Symbol) -> Option<str> {
+priv fn Symbols.plain_name(symbols: Symbols, symbol: Symbol) -> Option<str> {
     match symbol.kind() {
         .String | .Constant | .ConstantNegative => {
             .Some(std.text.from_utf8_lossy(symbols.text(StringId { index: symbol.bits.to_u32() })))
@@ -74,7 +74,7 @@ pub fn IncrementalLoop.ground_step(mut loop_state: IncrementalLoop, mut session:
     .None
 }
 
-fn Session.query_atom(mut session: Session, step: i32) -> Symbol {
+priv fn Session.query_atom(mut session: Session, step: i32) -> Symbol {
     let name = session.grounder.context.symbols.intern(std.bytes.of_str("query"))
     session.grounder.context.symbols.function(name, [number_symbol(step)])
 }

@@ -128,7 +128,7 @@ pub fn hash_mix(hash: u64, value: u64) -> u64 {
     mixed ^ (mixed >> 32)
 }
 
-fn hash_bytes(text: [u8]) -> u64 {
+priv fn hash_bytes(text: [u8]) -> u64 {
     let hash: u64 = text.len()
     for byte in text { hash = hash_mix(hash, byte.to_u64()) }
     hash
@@ -151,7 +151,7 @@ pub fn Symbols.intern(mut symbols: Symbols, text: [u8]) -> StringId {
 }
 
 @cold
-fn Symbols.grow_strings(mut symbols: Symbols) {
+priv fn Symbols.grow_strings(mut symbols: Symbols) {
     let count = symbols.string_slots.len() * 2
     let mask = count - 1
     let slots: Vec<u32> = Vec.filled(count, 0)
@@ -170,7 +170,7 @@ pub fn Symbols.text(symbols: Symbols, id: StringId) -> [u8] from { symbols } {
     symbols.string_bytes.view_of()[start..symbols.string_ends[index].to_u64()]
 }
 
-fn hash_function(signature: Signature, arguments: [Symbol]) -> u64 {
+priv fn hash_function(signature: Signature, arguments: [Symbol]) -> u64 {
     let sign: u64 = if signature.is_negative { 1 } else { 0 }
     let hash = hash_mix((signature.arity.to_u64() << 1) | sign, signature.name.index.to_u64())
     for argument in arguments { hash = hash_mix(hash, argument.bits) }
@@ -205,10 +205,10 @@ pub fn Symbols.signed_function(mut symbols: Symbols, signature: Signature, argum
 }
 
 @inline
-fn function_symbol(index: u32) -> Symbol { Symbol { bits: (5 << 32) | index.to_u64() } }
+priv fn function_symbol(index: u32) -> Symbol { Symbol { bits: (5 << 32) | index.to_u64() } }
 
 @inline
-fn Symbols.is_same_function(symbols: Symbols, index: u32, hash: u32, signature: Signature, arguments: [Symbol]) -> bool {
+priv fn Symbols.is_same_function(symbols: Symbols, index: u32, hash: u32, signature: Signature, arguments: [Symbol]) -> bool {
     let function = symbols.functions[index.to_u64()]
     if function.hash != hash { return false }
     if function.signature != signature { return false }
@@ -221,7 +221,7 @@ fn Symbols.is_same_function(symbols: Symbols, index: u32, hash: u32, signature: 
 
 /// The slot of a function only depends on the lower half of its hash, which `Function` has.
 @cold
-fn Symbols.grow_functions(mut symbols: Symbols) {
+priv fn Symbols.grow_functions(mut symbols: Symbols) {
     let count = symbols.function_slots.len() * 2
     assert count <= 1 << 32
     let mask = count - 1
@@ -289,7 +289,7 @@ pub fn Symbols.compare_signatures(symbols: Symbols, left: Signature, right: Sign
 }
 
 /// Compares everything but functions, whose arguments are left to the caller.
-fn Symbols.compare_shallow(symbols: Symbols, left: Symbol, right: Symbol) -> Ordering {
+priv fn Symbols.compare_shallow(symbols: Symbols, left: Symbol, right: Symbol) -> Ordering {
     if left == right { return .Equal }
     let kind = left.bits >> 32
     if kind != right.bits >> 32 { return kind.cmp(right.bits >> 32) }

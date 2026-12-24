@@ -32,17 +32,17 @@ priv struct AggregateAnalysis {
 }
 
 /// Makes the end of an interval inclusive if it is a number.
-fn closed_bound(bound: Bound, step: i32) -> Bound {
+priv fn closed_bound(bound: Bound, step: i32) -> Bound {
     if bound.is_inclusive || !bound.symbol.is_number() { return bound }
     Bound { symbol: number_symbol(bound.symbol.number().wrapping_add(step)), is_inclusive: true }
 }
 
-fn open_bound(bound: Bound, step: i32) -> Bound {
+priv fn open_bound(bound: Bound, step: i32) -> Bound {
     if !bound.is_inclusive || !bound.symbol.is_number() { return bound }
     Bound { symbol: number_symbol(bound.symbol.number().wrapping_add(step)), is_inclusive: false }
 }
 
-fn outer_bounds(symbols: Symbols, aggregate: AggregateUse) -> Vec<OuterBounds> {
+priv fn outer_bounds(symbols: Symbols, aggregate: AggregateUse) -> Vec<OuterBounds> {
     let closed = IntervalSet.new()
     for item in aggregate.bounds.items {
         closed.add(symbols, SymbolInterval { left: closed_bound(item.left, 1), right: closed_bound(item.right, -1) })
@@ -64,13 +64,14 @@ fn outer_bounds(symbols: Symbols, aggregate: AggregateUse) -> Vec<OuterBounds> {
 }
 
 /// The signs of the weights that belong to elements with a positive literal.
+@derive(Copy)
 priv struct WeightSigns {
     has_positive_literal: bool
     has_positive: bool
     has_negative: bool
 }
 
-fn Output.weight_signs(output: Output, elements: [GroupedElement]) -> WeightSigns {
+priv fn Output.weight_signs(output: Output, elements: [GroupedElement]) -> WeightSigns {
     let signs = WeightSigns { has_positive_literal: false, has_positive: false, has_negative: false }
     for element in elements {
         let is_positive = false
@@ -90,7 +91,7 @@ fn Output.weight_signs(output: Output, elements: [GroupedElement]) -> WeightSign
     signs
 }
 
-fn Output.analyze_aggregate(
+priv fn Output.analyze_aggregate(
     output: Output
     symbols: Symbols
     aggregate: AggregateUse
@@ -153,7 +154,7 @@ fn Output.equal_aggregate(
     output.simple_literal(mut domains, literal)
 }
 
-fn Output.open_aggregate(
+priv fn Output.open_aggregate(
     mut output: Output
     mut domains: Domains
     symbols: Symbols
@@ -184,7 +185,7 @@ fn Output.open_aggregate(
     output.translate_sum(mut domains, symbols, analysis, weighted, is_recursive)
 }
 
-fn Output.translate_extremum(
+priv fn Output.translate_extremum(
     mut output: Output
     mut domains: Domains
     symbols: Symbols
@@ -228,7 +229,7 @@ fn Output.translate_extremum(
     output.simple_literal(mut domains, literal)
 }
 
-fn Output.recursive_implication(
+priv fn Output.recursive_implication(
     mut output: Output
     mut domains: Domains
     symbols: Symbols
@@ -252,9 +253,9 @@ priv struct SumLiterals {
     weights: Vec<i32>
 }
 
-fn SumLiterals.new() -> SumLiterals { SumLiterals { literals: [], weights: [] } }
+priv fn SumLiterals.new() -> SumLiterals { SumLiterals { literals: [], weights: [] } }
 
-fn SumLiterals.add(mut sum: SumLiterals, literal: LiteralId, weight: i32) {
+priv fn SumLiterals.add(mut sum: SumLiterals, literal: LiteralId, weight: i32) {
     assert weight > 0
     sum.literals.push(literal)
     sum.weights.push(weight)
@@ -268,7 +269,7 @@ priv struct SumParts {
     negative: SumLiterals
 }
 
-fn Domains.sum_parts(domains: Domains, elements: [WeightedElement], is_recursive: bool) -> SumParts {
+priv fn Domains.sum_parts(domains: Domains, elements: [WeightedElement], is_recursive: bool) -> SumParts {
     let parts = SumParts {
         positive_recursive: SumLiterals.new(), negative_recursive: SumLiterals.new(), positive: SumLiterals.new()
         negative: SumLiterals.new()
@@ -287,7 +288,7 @@ fn Domains.sum_parts(domains: Domains, elements: [WeightedElement], is_recursive
     parts
 }
 
-fn Output.translate_sum(
+priv fn Output.translate_sum(
     mut output: Output
     mut domains: Domains
     symbols: Symbols
@@ -335,7 +336,7 @@ fn Output.translate_sum(
 
 /// Adds a rule for `head` if the sum reaches `bound`, or if the negated sum does if `is_negated`. A literal with a weight
 /// below zero becomes its negation with the weight above zero.
-fn Output.add_sum(
+priv fn Output.add_sum(
     mut output: Output
     mut domains: Domains
     head: LiteralId
@@ -369,11 +370,11 @@ fn Output.add_sum(
         output.add_rule(mut domains, false, [auxiliary], [head])
         output.add_rule(mut domains, false, [auxiliary, literal, head.negated()], [])
     }
-    for i in 0..literals.len() { literals[i] = output.simple_literal(mut domains, literals[i]) }
+    for literal in mut literals { literal = output.simple_literal(mut domains, literal) }
     output.write_sum_rule(mut domains, head, reached, literals, weights)
 }
 
-fn Output.write_sum_rule(
+priv fn Output.write_sum_rule(
     mut output: Output
     mut domains: Domains
     head: LiteralId

@@ -39,7 +39,7 @@ const MESSAGE_NAMES: [(str, MessageKind); 5] = [
     ("global-variable", .GlobalVariable), ("other", .Other)
 ]
 
-fn GroundOptions.set_message(mut options: GroundOptions, kind: MessageKind, is_enabled: bool) {
+priv fn GroundOptions.set_message(mut options: GroundOptions, kind: MessageKind, is_enabled: bool) {
     let kept: Vec<MessageKind> = []
     for disabled in options.disabled { if disabled != kind { kept.push(disabled) } }
     if !is_enabled { kept.push(kind) }

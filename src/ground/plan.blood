@@ -21,14 +21,14 @@ priv struct PlannedLiteral {
     variables: Vec<u32>
 }
 
-fn Grounder.collect_names(grounder: Grounder, terms: [TermId], mut names: Set<StringId>) {
+priv fn Grounder.collect_names(grounder: Grounder, terms: [TermId], mut names: Set<StringId>) {
     let occurrences: Vec<Occurrence> = []
     grounder.context.terms.collect_all(terms, false, mut occurrences)
     for occurrence in occurrences { names.insert(occurrence.name) }
 }
 
 /// The variables that matter for what the statement does with an instance.
-fn Grounder.important_names(grounder: Grounder, index: u64) -> Set<StringId> {
+priv fn Grounder.important_names(grounder: Grounder, index: u64) -> Set<StringId> {
     let names: Set<StringId> = Set.new()
     let statement = grounder.program.statements[index]
     for head in statement.heads { grounder.collect_names([grounder.program.heads[head.to_u64()].term], mut names) }
@@ -46,7 +46,7 @@ fn Grounder.important_names(grounder: Grounder, index: u64) -> Set<StringId> {
     names
 }
 
-fn Grounder.collect_literal_names(grounder: Grounder, literal: u32, mut names: Set<StringId>) {
+priv fn Grounder.collect_literal_names(grounder: Grounder, literal: u32, mut names: Set<StringId>) {
     let occurrences: Vec<Occurrence> = []
     grounder.program.collect_literal(
         grounder.context.terms, grounder.program.literals[literal.to_u64()], mut occurrences
@@ -55,7 +55,7 @@ fn Grounder.collect_literal_names(grounder: Grounder, literal: u32, mut names: S
 }
 
 /// Whether what the output says about an instance can change after the instance was found.
-fn Grounder.is_output_recursive(grounder: Grounder, literals: CodeRange) -> bool {
+priv fn Grounder.is_output_recursive(grounder: Grounder, literals: CodeRange) -> bool {
     for i in literals.start..literals.end {
         let literal = grounder.program.literals[i.to_u64()]
         if !literal.is_auxiliary && grounder.program.is_recursive(literal) { return true }
@@ -64,7 +64,7 @@ fn Grounder.is_output_recursive(grounder: Grounder, literals: CodeRange) -> bool
 }
 
 /// Whether instances of the literal are more than facts, so that it matters which one is used.
-fn GroundProgram.can_differ(program: GroundProgram, literal: GroundLiteral) -> bool {
+priv fn GroundProgram.can_differ(program: GroundProgram, literal: GroundLiteral) -> bool {
     if literal.is_auxiliary { return false }
     let .Some(occurrence) = literal.occurrence else { return false }
     !(program.occurrences[occurrence.to_u64()].occurrence_type is .PositivelyStratified)
@@ -93,13 +93,13 @@ fn Grounder.plan_statement(mut grounder: Grounder, index: u64, is_positive: bool
     grounder.evaluator.reserve_slots(slots.len())
 }
 
-fn Grounder.is_disjunction_element(grounder: Grounder, index: u64) -> bool {
+priv fn Grounder.is_disjunction_element(grounder: Grounder, index: u64) -> bool {
     let .Accumulate { aggregate, .. } = grounder.program.statements[index].kind else { return false }
     grounder.program.aggregates[aggregate.to_u64()].kind is .Disjunction
 }
 
 /// The literals that the heads of an element have on their own.
-fn Grounder.plan_heads(mut grounder: Grounder, index: u64, mut slots: Slots, is_positive: bool) {
+priv fn Grounder.plan_heads(mut grounder: Grounder, index: u64, mut slots: Slots, is_positive: bool) {
     let .Accumulate { aggregate, .. } = grounder.program.statements[index].kind else { return }
     let important: Set<StringId> = Set.new()
     if grounder.program.statements[index].element_head is .Some(head) {
@@ -113,7 +113,7 @@ fn Grounder.plan_heads(mut grounder: Grounder, index: u64, mut slots: Slots, is_
 }
 
 /// Statements that complete an aggregate run once for each round in which its elements change.
-fn Grounder.plan_complete(mut grounder: Grounder, index: u64, aggregate: u64) {
+priv fn Grounder.plan_complete(mut grounder: Grounder, index: u64, aggregate: u64) {
     let instantiator = grounder.instantiators.len().to_u32()
     let first = grounder.steps.len()
     grounder.steps.push(Step { kind: .Once, depends: CODE_EMPTY })
@@ -127,7 +127,7 @@ fn Grounder.plan_complete(mut grounder: Grounder, index: u64, aggregate: u64) {
 
 /// Lets the heads that derive what the occurrence asks for know about the updater. Heads of earlier components do not
 /// derive anything any more.
-fn Grounder.add_update(mut grounder: Grounder, occurrence: u32, updater: Updater, instantiator: Option<u32>) {
+priv fn Grounder.add_update(mut grounder: Grounder, occurrence: u32, updater: Updater, instantiator: Option<u32>) {
     for i in 0..grounder.program.occurrences[occurrence.to_u64()].defined_by.len() {
         let head = grounder.program.occurrences[occurrence.to_u64()].defined_by[i].to_u64()
         if !grounder.program.heads[head].is_active { continue }
@@ -135,7 +135,7 @@ fn Grounder.add_update(mut grounder: Grounder, occurrence: u32, updater: Updater
     }
 }
 
-fn HeadDefinition.add_update(mut head: HeadDefinition, updater: Updater, instantiator: Option<u32>) {
+priv fn HeadDefinition.add_update(mut head: HeadDefinition, updater: Updater, instantiator: Option<u32>) {
     for update in mut head.updates {
         if update.updater != updater { continue }
         if instantiator is .Some(added) { update.instantiators.push(added) }
@@ -147,7 +147,7 @@ fn HeadDefinition.add_update(mut head: HeadDefinition, updater: Updater, instant
 }
 
 /// Tells the aggregate whether literals of its elements can still change.
-fn Grounder.mark_recursive(mut grounder: Grounder, index: u64) {
+priv fn Grounder.mark_recursive(mut grounder: Grounder, index: u64) {
     let kind = grounder.program.statements[index].kind
     if !grounder.is_output_recursive(grounder.program.statements[index].literals) { return }
     match kind {
@@ -162,7 +162,7 @@ fn Grounder.mark_recursive(mut grounder: Grounder, index: u64) {
 }
 
 /// The rounds of the literals for each list of steps.
-fn Grounder.rounds(grounder: Grounder, literals: CodeRange) -> Vec<Vec<Round>> {
+priv fn Grounder.rounds(grounder: Grounder, literals: CodeRange) -> Vec<Vec<Round>> {
     let count = (literals.end - literals.start).to_u64()
     let recursive: Vec<u64> = []
     for i in 0..count {
@@ -184,7 +184,7 @@ fn Grounder.rounds(grounder: Grounder, literals: CodeRange) -> Vec<Vec<Round>> {
 }
 
 /// Adds an instantiator for each list of steps.
-fn Grounder.plan_literals(
+priv fn Grounder.plan_literals(
     mut grounder: Grounder
     index: u64
     mut slots: Slots
@@ -215,7 +215,7 @@ fn Grounder.plan_literals(
 }
 
 /// Which literal needs values from which other.
-fn Grounder.plan_order(
+priv fn Grounder.plan_order(
     grounder: Grounder
     mut plan: Plan
     literals: CodeRange
@@ -248,7 +248,7 @@ fn Grounder.plan_order(
     planned
 }
 
-fn Grounder.plan_steps(
+priv fn Grounder.plan_steps(
     mut grounder: Grounder
     mut plan: Plan
     instantiator: u32
@@ -294,21 +294,21 @@ fn Grounder.plan_steps(
     grounder.add_step(.Solution, solution_depends)
 }
 
-fn distinct_steps(mut steps: Vec<u32>) -> Vec<u32> {
+priv fn distinct_steps(mut steps: Vec<u32>) -> Vec<u32> {
     steps.sort()
     let distinct: Vec<u32> = []
     for step in steps { if distinct.len() == 0 || distinct[distinct.len() - 1] != step { distinct.push(step) } }
     distinct
 }
 
-fn Grounder.add_step(mut grounder: Grounder, kind: StepKind, depends: [u32]) {
+priv fn Grounder.add_step(mut grounder: Grounder, kind: StepKind, depends: [u32]) {
     let start = grounder.depends.len().to_u32()
     for step in depends { grounder.depends.push(step) }
     let range = CodeRange { start, end: grounder.depends.len().to_u32() }
     grounder.steps.push(Step { kind, depends: range })
 }
 
-fn round_rank(round: Round) -> u32 {
+priv fn round_rank(round: Round) -> u32 {
     match round {
         .New => 0
         .Old => 1
@@ -317,7 +317,7 @@ fn round_rank(round: Round) -> u32 {
 }
 
 /// Whether the first literal should be used before the second.
-fn Grounder.is_better(grounder: Grounder, bound: Set<StringId>, left: PlannedLiteral, right: PlannedLiteral) -> bool {
+priv fn Grounder.is_better(grounder: Grounder, bound: Set<StringId>, left: PlannedLiteral, right: PlannedLiteral) -> bool {
     let left_score = grounder.score(bound, left.literal)
     let right_score = grounder.score(bound, right.literal)
     if left_score < 0.0 || right_score < 0.0 { return left_score < right_score }
@@ -328,7 +328,7 @@ fn Grounder.is_better(grounder: Grounder, bound: Set<StringId>, left: PlannedLit
 }
 
 /// A guess at how many instances the literal has. Below zero for one that is a mere test.
-fn Grounder.score(grounder: Grounder, bound: Set<StringId>, literal: u32) -> f64 {
+priv fn Grounder.score(grounder: Grounder, bound: Set<StringId>, literal: u32) -> f64 {
     match grounder.program.literals[literal.to_u64()].kind {
         .Atom { domain, negation, term, .. } => {
             if negation is .Positive { grounder.estimate_atoms(bound, domain, term) } else { 0.0 }
@@ -348,7 +348,7 @@ fn Grounder.score(grounder: Grounder, bound: Set<StringId>, literal: u32) -> f64
     }
 }
 
-fn Grounder.estimate_atoms(grounder: Grounder, bound: Set<StringId>, domain: u32, term: TermId) -> f64 {
+priv fn Grounder.estimate_atoms(grounder: Grounder, bound: Set<StringId>, domain: u32, term: TermId) -> f64 {
     let size = grounder.domains.items[domain.to_u64()].atoms.len().to_f64()
     let occurrences: Vec<Occurrence> = []
     grounder.context.terms.collect(term, false, mut occurrences)
@@ -367,13 +367,13 @@ priv struct EstimateFrame {
     sum: f64
 }
 
-fn Context.estimate_leaf(context: Context, bound: Set<StringId>, term: TermId, size: f64) -> f64 {
+priv fn Context.estimate_leaf(context: Context, bound: Set<StringId>, term: TermId, size: f64) -> f64 {
     let variable = if context.terms.kind(term) is .Linear { .. } { context.terms.child(term, 0) } else { term }
     let .Variable { name, .. } = context.terms.kind(variable) else { return 0.0 }
     if bound.contains(name) { 0.0 } else { size }
 }
 
-fn Context.estimate_frame(context: Context, term: TermId, size: f64) -> Option<EstimateFrame> {
+priv fn Context.estimate_frame(context: Context, term: TermId, size: f64) -> Option<EstimateFrame> {
     let .Function(name) = context.terms.kind(term) else { return .None }
     let count = context.terms.child_count(term)
     if count == 0 { return .None }
@@ -382,7 +382,7 @@ fn Context.estimate_frame(context: Context, term: TermId, size: f64) -> Option<E
     .Some(EstimateFrame { term, size: root, argument: 0, sum: 0.0 })
 }
 
-fn Context.estimate(context: Context, bound: Set<StringId>, term: TermId, size: f64) -> f64 {
+priv fn Context.estimate(context: Context, bound: Set<StringId>, term: TermId, size: f64) -> f64 {
     let .Some(root) = context.estimate_frame(term, size) else { return context.estimate_leaf(bound, term, size) }
     let frames: Vec<EstimateFrame> = [root]
     loop {
@@ -405,7 +405,7 @@ fn Context.estimate(context: Context, bound: Set<StringId>, term: TermId, size: 
 }
 
 /// Compiles the literal for the variables that have a value, and gives values to the others.
-fn Grounder.make_step(
+priv fn Grounder.make_step(
     mut grounder: Grounder
     mut plan: Plan
     literal: u32
@@ -459,11 +459,11 @@ fn Grounder.make_step(
     }
 }
 
-fn Grounder.compile(mut grounder: Grounder, mut slots: Slots, term: TermId) -> CodeRange {
+priv fn Grounder.compile(mut grounder: Grounder, mut slots: Slots, term: TermId) -> CodeRange {
     grounder.evaluator.compile_value(grounder.context.terms, mut slots, term)
 }
 
-fn Grounder.compile_binding(mut grounder: Grounder, mut plan: Plan, term: TermId, use: PatternUse) -> CodeRange {
+priv fn Grounder.compile_binding(mut grounder: Grounder, mut plan: Plan, term: TermId, use: PatternUse) -> CodeRange {
     grounder.evaluator.compile_pattern(grounder.context.terms, mut plan.slots, mut plan.bound, term, use)
 }
 
@@ -478,7 +478,7 @@ priv struct AtomPlace {
     import_first: u32
 }
 
-fn Grounder.make_atom_step(
+priv fn Grounder.make_atom_step(
     mut grounder: Grounder
     mut plan: Plan
     place: AtomPlace
@@ -504,20 +504,20 @@ fn Grounder.make_atom_step(
 }
 
 /// Runs the instantiator when there is a new atom that matches the term, whose variables are all known.
-fn Grounder.watch(mut grounder: Grounder, place: AtomPlace, instantiator: u32) {
+priv fn Grounder.watch(mut grounder: Grounder, place: AtomPlace, instantiator: u32) {
     let pattern = grounder.evaluator.compile_index(grounder.context.terms, place.term, [])
     let index = grounder.domains.items[place.domain.to_u64()].add_watch(move pattern)
     grounder.add_literal_update(place, .Watch { domain: place.domain, index }, instantiator)
 }
 
-fn Grounder.add_literal_update(mut grounder: Grounder, place: AtomPlace, updater: Updater, instantiator: u32) {
+priv fn Grounder.add_literal_update(mut grounder: Grounder, place: AtomPlace, updater: Updater, instantiator: u32) {
     let .Some(occurrence) = grounder.program.literals[place.literal.to_u64()].occurrence else { return }
     let started: Option<u32> = .None
     if place.round is .New { started = .Some(instantiator) }
     grounder.add_update(occurrence, updater, started)
 }
 
-fn Grounder.make_index_step(mut grounder: Grounder, mut plan: Plan, place: AtomPlace, instantiator: u32) -> StepKind {
+priv fn Grounder.make_index_step(mut grounder: Grounder, mut plan: Plan, place: AtomPlace, instantiator: u32) -> StepKind {
     let occurrences: Vec<Occurrence> = []
     grounder.context.terms.collect(place.term, true, mut occurrences)
     let keys: Vec<StringId> = []
@@ -548,7 +548,7 @@ fn Grounder.make_index_step(mut grounder: Grounder, mut plan: Plan, place: AtomP
 }
 
 /// Compiles the terms that are evaluated for each instance.
-fn Grounder.compile_statement(mut grounder: Grounder, index: u64, mut slots: Slots) {
+priv fn Grounder.compile_statement(mut grounder: Grounder, index: u64, mut slots: Slots) {
     let statement = grounder.program.statements[index].clone()
     for head in statement.heads { grounder.compile_head(mut slots, head) }
     if statement.element_head is .Some(head) { grounder.compile_head(mut slots, head) }
@@ -574,12 +574,12 @@ fn Grounder.compile_statement(mut grounder: Grounder, index: u64, mut slots: Slo
     grounder.program.statements[index].codes = move codes
 }
 
-fn Grounder.compile_head(mut grounder: Grounder, mut slots: Slots, head: u32) {
+priv fn Grounder.compile_head(mut grounder: Grounder, mut slots: Slots, head: u32) {
     let code = grounder.compile(mut slots, grounder.program.heads[head.to_u64()].term)
     grounder.program.heads[head.to_u64()].code = code
 }
 
-fn GroundKindOfStatement.aggregate(kind: GroundKindOfStatement) -> Option<u32> {
+priv fn GroundKindOfStatement.aggregate(kind: GroundKindOfStatement) -> Option<u32> {
     match kind {
         .Accumulate { aggregate, .. } | .TheoryRule { aggregate, .. } => .Some(aggregate)
         .ConjunctionEmpty { aggregate } | .ConjunctionCondition { aggregate } => .Some(aggregate)
@@ -599,7 +599,7 @@ priv enum TheoryOperation {
     Tuple { tuple: TheoryTuple, count: u32 }
 }
 
-fn Grounder.compile_theory(mut grounder: Grounder, mut slots: Slots, id: TermId) -> CodeRange {
+priv fn Grounder.compile_theory(mut grounder: Grounder, mut slots: Slots, id: TermId) -> CodeRange {
     let start = grounder.theory_code.len().to_u32()
     let pending: Vec<(TermId, bool)> = [(id, false)]
     while pending.try_pop() is .Some(entry) {
@@ -660,7 +660,7 @@ fn Grounder.theory_value(mut grounder: Grounder, code: CodeRange) -> u32 {
     stack[0]
 }
 
-fn tuple_base(tuple: TheoryTuple) -> i32 {
+priv fn tuple_base(tuple: TheoryTuple) -> i32 {
     match tuple {
         .Parenthesis => BASE_PARENTHESIS
         .Brace => BASE_BRACE

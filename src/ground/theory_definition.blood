@@ -1,6 +1,7 @@
 /// `#theory` definitions, and what they do to theory atoms.
 namespace clok.ground
 
+@derive(Copy)
 pub struct TheoryOperator {
     pub location: Location
     pub name: StringId
@@ -41,7 +42,7 @@ pub fn Context.write_signature(mut context: Context, signature: Signature) {
 }
 
 /// `<location>: error: <what>:` and the name on the next line. True if the caller has to add a note and to finish.
-fn Context.start_name_error(mut context: Context, location: Location, what: str, name: StringId) -> bool {
+priv fn Context.start_name_error(mut context: Context, location: Location, what: str, name: StringId) -> bool {
     if !context.messages.start_at(.Error, location) { return false }
     context.messages.out.push_str(": error: ")
     context.messages.out.push_str(what)
@@ -51,7 +52,7 @@ fn Context.start_name_error(mut context: Context, location: Location, what: str,
     true
 }
 
-fn Context.finish_note(mut context: Context, location: Location, note: str) {
+priv fn Context.finish_note(mut context: Context, location: Location, note: str) {
     context.messages.push_location(location)
     context.messages.out.push_str(": note: ")
     context.messages.out.push_str(note)
@@ -59,7 +60,7 @@ fn Context.finish_note(mut context: Context, location: Location, note: str) {
     context.messages.finish()
 }
 
-fn Context.report_signature(mut context: Context, location: Location, what: str, signature: Signature) {
+priv fn Context.report_signature(mut context: Context, location: Location, what: str, signature: Signature) {
     if !context.messages.start_at(.Error, location) { return }
     context.messages.out.push_str(": error: ")
     context.messages.out.push_str(what)
@@ -81,7 +82,7 @@ pub fn Context.add_theory_operator(
         }
         return
     }
-    definition.operators.push(operator.clone())
+    definition.operators.push(operator)
 }
 
 pub fn Context.add_theory_terms(mut context: Context, mut theory: Theory, definition: TheoryTermDefinition) {
@@ -140,9 +141,9 @@ pub fn Context.check_theories(mut context: Context, theories: [Theory]) {
     }
 }
 
-fn TheoryTermDefinition.lookup(definition: TheoryTermDefinition, name: StringId, is_unary: bool) -> Option<TheoryOperator> {
+priv fn TheoryTermDefinition.lookup(definition: TheoryTermDefinition, name: StringId, is_unary: bool) -> Option<TheoryOperator> {
     for operator in definition.operators {
-        if operator.name == name && operator.is_unary == is_unary { return .Some(operator.clone()) }
+        if operator.name == name && operator.is_unary == is_unary { return .Some(operator) }
     }
     .None
 }
@@ -155,7 +156,7 @@ priv struct PendingOperator {
 }
 
 /// Applies the last operator to the last operands.
-fn Context.reduce_operator(
+priv fn Context.reduce_operator(
     mut context: Context
     mut operators: Vec<PendingOperator>
     mut operands: Vec<TermId>
@@ -169,7 +170,7 @@ fn Context.reduce_operator(
 }
 
 /// Turns `a op b op c` into a tree by the priorities of the operators.
-fn Context.parse_sequence(
+priv fn Context.parse_sequence(
     mut context: Context
     definition: TheoryTermDefinition
     location: Location
@@ -208,7 +209,7 @@ fn Context.parse_sequence(
 }
 
 /// Brings all sequences in the term into a tree.
-fn Context.parse_theory_term(
+priv fn Context.parse_theory_term(
     mut context: Context
     definition: TheoryTermDefinition
     location: Location
@@ -227,13 +228,13 @@ fn Context.parse_theory_term(
     results[0]
 }
 
-fn find_terms(theory: Theory, name: StringId) -> Option<TheoryTermDefinition> {
+priv fn find_terms(theory: Theory, name: StringId) -> Option<TheoryTermDefinition> {
     for definition in theory.terms { if definition.name == name { return .Some(definition.clone()) } }
     .None
 }
 
 /// What is wrong with an atom of this definition in this place.
-fn misplacement(place: TheoryAtomKind, is_head: bool, has_body: bool) -> Option<str> {
+priv fn misplacement(place: TheoryAtomKind, is_head: bool, has_body: bool) -> Option<str> {
     if is_head {
         if place is .Body { return .Some("theory head atom used in body") }
         if place is .Directive && has_body { return .Some("theory directive used with body") }
@@ -244,7 +245,7 @@ fn misplacement(place: TheoryAtomKind, is_head: bool, has_body: bool) -> Option<
     .None
 }
 
-fn Context.parse_guard(
+priv fn Context.parse_guard(
     mut context: Context
     theory: Theory
     definition: TheoryAtomDefinition
@@ -277,7 +278,7 @@ fn Context.parse_guard(
 }
 
 /// The atom as its definition reads it.
-fn Context.parse_theory_atom(
+priv fn Context.parse_theory_atom(
     mut context: Context
     theories: [Theory]
     group: Group
