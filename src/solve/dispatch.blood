@@ -9,7 +9,7 @@ pub fn propagate_constraint(mut solver: Solver, reference: Reference, literal: L
         KIND_CORES => propagate_cores(mut solver, literal, data)
         KIND_ENUMERATION => propagate_enumeration(mut solver, data)
         KIND_UNFOUNDED => propagate_unfounded_watch(mut solver, literal, data)
-        KIND_ACYCLICITY => propagate_acyclicity_watch(mut solver, literal, data)
+        KIND_ACYCLICITY => propagate_acyclicity_watch(mut solver, data)
         KIND_DOMAIN => {
             propagate_domain(mut solver, data)
             Reaction { is_ok: true }
@@ -52,7 +52,6 @@ fn undo_constraint(mut solver: Solver, reference: Reference) {
         KIND_MINIMIZE => undo_minimize(mut solver)
         KIND_CORES => undo_cores(mut solver)
         KIND_UNFOUNDED => undo_unfounded(mut solver)
-        KIND_ACYCLICITY => undo_acyclicity(mut solver)
         KIND_DOMAIN => undo_domain(mut solver)
         KIND_TESTER => undo_tester(mut solver, reference.index())
         _ => assert false

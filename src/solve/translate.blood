@@ -76,6 +76,7 @@ fn LogicProgram.prepare(mut program: LogicProgram, mut problem: Problem) {
     program.is_frozen = true
     if program.has_conflict || !program.propagate_changed(true) || !program.preprocess() {
         program.has_conflict = true
+        program.atoms[0].node.literal = LITERAL_FALSE
         return
     }
     if any_support != 0 && !(program.assign_atom(any_support, VALUE_FALSE, NO_EDGE) && program.propagate_changed(true)) {

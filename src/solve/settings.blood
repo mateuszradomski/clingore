@@ -196,6 +196,8 @@ pub struct Settings {
     pub contraction: u32 = 0
     pub replacement: u32 = REPLACE_NONE
     pub loops: u32 = LOOPS_SHARED
+    /// `#edge` also excludes edges that would close a cycle, not only those that did.
+    pub acyclicity_propagates_backward: bool = true
 
     pub restarts: Schedule = Schedule { kind: SCHEDULE_LUBY, base: 60 }
     pub dynamic_restarts: DynamicRestarts = DynamicRestarts {}

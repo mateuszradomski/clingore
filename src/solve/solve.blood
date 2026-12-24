@@ -63,6 +63,7 @@ pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving 
     let models_max: i64 = 0
     if failure.is_empty() {
         problem = program.translate_into(mut solver)
+        solver.attach_edges(problem.edges)
         solver.prepare_objective(mut problem, options, mut warnings)
         if !solver.has_conflict() {
             solver.collect_domain_defaults(problem.shown)
