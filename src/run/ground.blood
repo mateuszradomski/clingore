@@ -42,7 +42,9 @@ fn solve_steps(mut run: Run, mut session: clok.ground.Session)
     let is_first = true
     while steps.has_next(result) {
         if !run.is_consistent {
+            run.reporter.begin_search()
             run.skip_call()
+            run.flush_or_fail()?
             steps.skip_step()
             continue
         }
