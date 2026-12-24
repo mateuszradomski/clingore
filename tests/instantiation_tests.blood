@@ -54,18 +54,11 @@ priv fn comparison_with(mut t: std.Tape) -> str {
     clok.testing.one_of(mut t, ["X < Y", "X != Y", "X = Y", "0 < X <= Y", "X + Y = 3", "not X < Y", "X*Y > 1", "(X,1) < (Y,Y)"])
 }
 
-/// For conditional literals. clingo gets them wrong when their condition depends on the head of the rule, and so does
-/// clok: see "bugs of clingo" in `clingo_tests.blood`. The same goes for disjunctions over elements in a recursion,
-/// so those have a predicate that no body uses.
-priv fn fixed_condition(mut t: std.Tape) -> str {
-    clok.testing.one_of(mut t, ["d(Z)", "d(Z), X < Z", "d(Z), not d(3-Z)", "Z = 1..Y, d(Z)"])
-}
-
 priv fn random_list(mut t: std.Tape) -> (str, str, str) {
     let condition = "${binder(mut t, "Z")}, ${clok.testing.one_of(mut t, ["", "not "])}${atom_with(mut t, "X", "Z")}"
     let relation = clok.testing.one_of(mut t, [">= 1", "< Y", "= X", "!= 2"])
     match t.pick(5) {
-        0 => ("", "${atom_with(mut t, "Z", "Y")} : ${fixed_condition(mut t)}", "")
+        0 => ("", "${atom_with(mut t, "Z", "Y")} : $condition", "")
         1 => ("#count { ", "Z,X : $condition", " } $relation")
         2 => ("#sum { ", "Z-Y,Z : $condition", " } $relation")
         3 => ("not #max { ", "Z : $condition", " } $relation")
@@ -76,9 +69,10 @@ priv fn random_list(mut t: std.Tape) -> (str, str, str) {
 priv fn random_rule_with_variables(mut t: std.Tape) -> RuleWithVariables {
     let is_choice = t.pick(3) == 1
     let is_over_elements = t.pick(3) == 2
-    let element_condition = if is_choice { binder(mut t, "Z") } else { fixed_condition(mut t) }
-    let head_condition = if is_over_elements { element_condition } else { "" }
+    let head_condition = if is_over_elements { binder(mut t, "Z") } else { "" }
     let head = atom_with(mut t, "X", if is_over_elements { "Z" } else { "Y" })
+    // In a recursion, clingo gets disjunctions over elements wrong, and so does clok: see "bugs of clingo" in
+    // `clingo_tests.blood`. So these have a predicate that no body uses.
     if is_over_elements && !is_choice { head = "e(${term(mut t, "X")},Z)" }
     let body: Vec<str> = [binder(mut t, "X"), binder(mut t, "Y")]
     for _ in 0..t.pick(3) {
