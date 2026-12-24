@@ -43,6 +43,9 @@ pub struct Statistics {
     pub bounded_jumps: u64 = 0
     pub bounded_levels: u64 = 0
     pub bounded_longest: u64 = 0
+    /// How often assumptions were made, and how many.
+    pub assumed: u64 = 0
+    pub assumed_literals: u64 = 0
 }
 
 /// What preprocessing knows about a variable, as in `VarInfo` of clasp.
@@ -125,6 +128,8 @@ pub struct Solver {
     simplified_len: u32 = 0
     /// How much of the trail was there at the end of the setup.
     pub top_level_len: u32 = 0
+    /// The search ended because someone asked for that.
+    pub was_interrupted: bool = false
     /// What the other propagators are allowed to do yet.
     has_propagators: bool = false
 
@@ -149,8 +154,8 @@ pub fn Solver.new(settings: Settings) -> Solver {
         clause_watches: Lists.new(), other_watches: Lists.new()
         conflict: [], learned: [], learned_info: info_of(TYPE_CONFLICT), scratch: [], bumped: [], epoch: [], todo: []
         conflict_stamps: [], order: Order.new(settings), limiter: Limiter {}, model: []
-        minimize: Minimize {}, cores: Cores {}, unfounded: Unfounded.new(), acyclicity: Acyclicity {}
-        enumeration: Enumeration {}, tester: Tester {}, preprocessor: Preprocessor {}
+        minimize: Minimize.new(), cores: Cores {}, unfounded: Unfounded.new(), acyclicity: Acyclicity {}
+        enumeration: Enumeration.new(), tester: Tester {}, preprocessor: Preprocessor {}
     }
     let sentinel = solver.add_variable(VARIABLE_FROZEN)
     assert sentinel == 0
@@ -518,6 +523,8 @@ pub fn Solver.push_roots(mut solver: Solver, literals: [Literal]) -> bool {
     if !solver.pop_root_level(0) { return false }
     if !solver.simplify() { return false }
     if !solver.propagate() { return false }
+    solver.statistics.assumed += 1
+    solver.statistics.assumed_literals += literals.len()
     for literal in literals {
         if !solver.push_root(literal) { return false }
     }

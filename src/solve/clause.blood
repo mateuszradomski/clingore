@@ -236,9 +236,9 @@ fn Solver.new_clause(mut solver: Solver, mut literals: Vec<Literal>, info: u32, 
     }
     let limit = solver.settings.contraction
     let is_contracted = limit > 0 && size > SHORT_CLAUSE_MAX && size >= limit && solver.is_false(literals[1])
-    if is_contracted { sort_by_level(solver, mut literals) }
+    if is_contracted { sort_by_level(solver, mut literals, 2) }
     let reference = solver.store_clause(literals, info)
-    if is_contracted { contract_clause(mut solver, reference, size) }
+    if is_contracted { contract_clause(mut solver, reference, size, 3) }
     if flags & CLAUSE_NO_ADD == 0 {
         solver.learnts.push(reference)
         solver.count_learnt(size.to_u64(), type_of(info))
@@ -246,11 +246,11 @@ fn Solver.new_clause(mut solver: Solver, mut literals: Vec<Literal>, info: u32, 
     reference
 }
 
-/// All but the first two, those of the highest level first.
-fn sort_by_level(solver: Solver, mut literals: Vec<Literal>) {
-    let tail: Vec<Literal> = literals.slice(2, literals.len())
+/// Literals from `start` on, those of the highest level first.
+fn sort_by_level(solver: Solver, mut literals: Vec<Literal>, start: u64) {
+    let tail: Vec<Literal> = literals.slice(start, literals.len())
     tail.sort_by { left, right => solver.level_of(right).cmp(solver.level_of(left)) }
-    for i in 0..tail.len() { literals[i + 2] = tail[i] }
+    for i in 0..tail.len() { literals[start + i] = tail[i] }
 }
 
 /// For a clause of the problem.
@@ -322,17 +322,19 @@ fn Solver.store_clause(mut solver: Solver, literals: [Literal], info: u32) -> Re
     reference
 }
 
-/// Hides all but the first three literals of a new clause, in which only the first is not false.
-fn contract_clause(mut solver: Solver, reference: Reference, size: u32) {
+/// Hides the literals of a new long clause from `start` on. They are false, and sorted by level.
+fn contract_clause(mut solver: Solver, reference: Reference, size: u32, start: u32) {
+    if start >= size { return }
+    assert start >= 3
     let clause = reference.offset()
     let head = clause + CLAUSE_HEAD
     solver.arena.words[head + size - 1] = solver.arena.words[head + size - 1] | 1
-    let hidden = solver.arena.literal(head + 3)
+    let hidden = solver.arena.literal(head + start)
     let level = solver.level_of(hidden)
     let flags = CLAUSE_LONG
     if level > 0 {
         flags = flags | CLAUSE_CONTRACTED
         solver.add_undo(level, reference)
     }
-    solver.arena.words[clause] = 3 << CLAUSE_SIZE_SHIFT | flags
+    solver.arena.words[clause] = start << CLAUSE_SIZE_SHIFT | flags
 }

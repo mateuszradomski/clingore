@@ -1,0 +1,380 @@
+/// Branch and bound: keeps the sums of an objective below those of the best model.
+namespace clok.solve
+
+const UNDO_NEW_LEVEL: u32 = 1 << 31
+const REFERENCE_MINIMIZE: Reference = Reference { code: KIND_MINIMIZE }
+
+pub struct Minimize {
+    pub is_active: bool = false
+    pub objective: Objective
+    /// The strategy, `OPTIMIZE_*`.
+    kind: u32 = OPTIMIZE_LINEAR
+    step_size: u32 = 0
+    step_level: u32 = 0
+    /// True while a tentative bound holds.
+    tag: Literal = LITERAL_TRUE
+
+    // By level.
+    bound: Vec<i64>
+    sum: Vec<i64>
+    scratch: Vec<i64>
+    low: Vec<i64>
+
+    /// The first literal that could still exceed the bound.
+    position: u32 = 0
+    /// Below this level the sums equal the bound.
+    active_level: u32 = 0
+    /// By literal of the objective, whether it is part of the sum.
+    is_counted: Vec<bool>
+    /// Counted literals; the first of a decision level is marked.
+    undo: Vec<u32>
+    /// `position` at the start of each decision level with counted literals.
+    positions: Vec<u32>
+}
+
+pub fn Minimize.new() -> Minimize {
+    Minimize {
+        objective: Objective.new(), bound: [], sum: [], scratch: [], low: [], is_counted: [], undo: [], positions: []
+    }
+}
+
+@inline
+fn Minimize.levels_len(minimize: Minimize) -> u32 { minimize.sum.len().to_u32() }
+
+@inline
+fn Minimize.has_bound(minimize: Minimize) -> bool { minimize.bound[0] != NO_BOUND }
+
+/// The solver takes the objective. After the constraints, before the end of the setup.
+pub fn Solver.attach_objective(mut solver: Solver, move objective: Objective) {
+    assert solver.level() == 0
+    let levels_len = objective.levels_len().to_u64()
+    let literals_len = objective.literals.len() - 1
+    let kind = solver.settings.optimize
+    if kind == OPTIMIZE_HIERARCHIC && levels_len == 1 { kind = OPTIMIZE_LINEAR }
+    let minimize = Minimize.new()
+    minimize.objective = move objective
+    minimize.is_active = true
+    minimize.kind = kind
+    minimize.bound = Vec.filled(levels_len, NO_BOUND)
+    minimize.sum = Vec.filled(levels_len, 0)
+    minimize.scratch = Vec.filled(levels_len, 0)
+    minimize.low = Vec.filled(levels_len, 0)
+    minimize.is_counted = Vec.filled(literals_len, false)
+    minimize.start_step(0)
+    solver.minimize = move minimize
+    let satisfied: Vec<u32> = []
+    for i in 0..literals_len.to_u32() {
+        let literal = solver.minimize.objective.literals[i].literal
+        if solver.is_free(literal) { solver.watch(literal, REFERENCE_MINIMIZE, i) }
+        if solver.is_true(literal) { satisfied.push(i) }
+    }
+    for index in satisfied { let _ = propagate_minimize(mut solver, LITERAL_TRUE, index) }
+}
+
+fn Solver.last_minimize_level(solver: Solver) -> u32 {
+    let count = solver.minimize.undo.len()
+    if count == 0 { return 0 }
+    solver.level_of(solver.minimize.literal_at(count.to_u32() - 1))
+}
+
+@inline
+fn Minimize.item_at(minimize: Minimize, undo_index: u32) -> WeightedLiteral {
+    minimize.objective.literals[minimize.undo[undo_index] & (UNDO_NEW_LEVEL - 1)]
+}
+
+@inline
+fn Minimize.literal_at(minimize: Minimize, undo_index: u32) -> Literal { minimize.item_at(undo_index).literal }
+
+fn propagate_minimize(mut solver: Solver, literal: Literal, data: u32) -> Reaction {
+    let entry = data
+    if solver.last_minimize_level() != solver.level() {
+        solver.minimize.positions.push(solver.minimize.position)
+        solver.add_undo(solver.level(), REFERENCE_MINIMIZE)
+        entry = entry | UNDO_NEW_LEVEL
+    }
+    solver.minimize.undo.push(entry)
+    solver.minimize.is_counted[data] = true
+    let item = solver.minimize.objective.literals[data]
+    solver.minimize.objective.add_to(mut solver.minimize.sum, item)
+    Reaction { is_ok: solver.propagate_bound(false) }
+}
+
+/// Whether the item would exceed the bound.
+@inline
+fn Minimize.is_too_much(mut minimize: Minimize, item: WeightedLiteral) -> bool {
+    minimize.objective.exceeds(minimize.sum, item, minimize.bound, mut minimize.active_level)
+}
+
+/// Makes literals false that would exceed the bound. After a new bound, they may be implied on an earlier level.
+fn Solver.propagate_bound(mut solver: Solver, is_new_bound: bool) -> bool {
+    let index = solver.minimize.position
+    let level = solver.level()
+    let implied_level = if is_new_bound { level + 1 } else { level }
+    let reason_len = solver.minimize.undo.len().to_u32()
+    let last_weight: i32 = -1
+    solver.minimize.active_level = std.num.min(
+        solver.minimize.active_level, solver.minimize.objective.level_at(index)
+    )
+    while true {
+        let item = solver.minimize.objective.literals[index]
+        if item.literal.is_sentinel() { return true }
+        if solver.minimize.is_counted[index] || (!is_new_bound && solver.is_false(item.literal)) {
+            index += 1
+            continue
+        }
+        if item.weight != last_weight {
+            if !solver.minimize.is_too_much(item) {
+                solver.minimize.position = index
+                return true
+            }
+            if is_new_bound { implied_level = solver.find_implication(item, mut reason_len) }
+            last_weight = item.weight
+        }
+        let is_false = solver.is_false(item.literal)
+        if !is_false || (implied_level < level && solver.level_of(item.literal) > implied_level) {
+            if implied_level != level { level = solver.undo_until_with(implied_level, UNDO_POP_BACKTRACK) }
+            let antecedent = because_of_with(REFERENCE_MINIMIZE, reason_len)
+            if !solver.force_at(item.literal.not(), implied_level, antecedent) { return false }
+        }
+        index += 1
+    }
+    assert false
+}
+
+/// The first level on which the item exceeds the bound, and how many counted literals that takes.
+fn Solver.find_implication(mut solver: Solver, item: WeightedLiteral, mut reason_len: u32) -> u32 {
+    let level_min = std.num.max(solver.level_of(solver.minimize.tag), solver.level_of(solver.step))
+    reason_len = solver.minimize.shortest_reason(item)
+    if reason_len == 0 { return level_min }
+    std.num.max(solver.level_of(solver.minimize.literal_at(reason_len - 1)), level_min)
+}
+
+/// How many of the counted literals are needed so that the item exceeds the bound.
+fn Minimize.shortest_reason(mut minimize: Minimize, item: WeightedLiteral) -> u32 {
+    let active_level = minimize.active_level
+    for i in 0..minimize.sum.len() { minimize.scratch[i] = minimize.sum[i] }
+    let count = minimize.undo.len().to_u32()
+    while count > 0 {
+        let counted = minimize.item_at(count - 1)
+        minimize.objective.subtract_from(mut minimize.scratch, counted, mut active_level)
+        if !minimize.objective.exceeds(minimize.scratch, item, minimize.bound, mut active_level) { return count }
+        count -= 1
+    }
+    0
+}
+
+fn undo_minimize(mut solver: Solver) { solver.minimize.undo_level() }
+
+fn Minimize.undo_level(mut minimize: Minimize) {
+    let last = minimize.positions.len() - 1
+    let position = minimize.positions[last]
+    minimize.positions.truncate(last)
+    while true {
+        let at = minimize.undo.len() - 1
+        let entry = minimize.undo[at]
+        minimize.undo.truncate(at)
+        let index = entry & (UNDO_NEW_LEVEL - 1)
+        minimize.is_counted[index] = false
+        let item = minimize.objective.literals[index]
+        minimize.objective.subtract_from(mut minimize.sum, item, mut minimize.active_level)
+        if entry & UNDO_NEW_LEVEL != 0 { break }
+    }
+    if position < minimize.position {
+        minimize.position = position
+        minimize.active_level = std.num.min(minimize.active_level, minimize.objective.level_at(position))
+    }
+}
+
+fn push_minimize_reason(solver: Solver, antecedent: Antecedent, literal: Literal, mut out: Vec<Literal>) {
+    let tag = solver.minimize.tag
+    assert solver.is_true(tag)
+    let count = antecedent.data()
+    assert count <= solver.minimize.undo.len()
+    if !solver.step.is_sentinel() && solver.is_true(solver.step) { out.push(solver.step) }
+    if solver.level_of(tag) > 0 { out.push(tag) }
+    for i in 0..count { out.push(solver.minimize.literal_at(i)) }
+}
+
+// Bounds.
+
+fn Minimize.start_step(mut minimize: Minimize, level: u32) {
+    minimize.step_size = if minimize.kind == OPTIMIZE_DECREASING { 0 } else { 1 }
+    if minimize.kind == OPTIMIZE_LINEAR {
+        minimize.step_level = minimize.levels_len() - 1
+        return
+    }
+    minimize.step_level = level
+    if level != minimize.levels_len() { minimize.low[level] = -NO_BOUND }
+}
+
+/// The solver is in a model.
+fn Minimize.commit_model(mut minimize: Minimize) {
+    minimize.objective.set_optimum(minimize.sum)
+    if minimize.kind == OPTIMIZE_INCREASING { minimize.step_size = minimize.step_size * 2 }
+}
+
+/// There is no model below the bound of the current step. Whether there is another step.
+fn Solver.commit_lower_bound(mut solver: Solver, is_global: bool) -> bool {
+    let level = solver.minimize.step_level
+    let count = solver.minimize.levels_len()
+    let has_more = level < count && (solver.minimize.step_size > 1 || level != count - 1)
+    if !solver.minimize.has_bound() || !solver.minimize.objective.should_improve() { return has_more }
+    if solver.minimize.kind == OPTIMIZE_LINEAR || level >= count { return has_more }
+    let low = solver.minimize.bound[level] + 1
+    if is_global {
+        let known = solver.minimize.objective.raise_lower(level, low)
+        if known == low {
+            solver.lower_level = level
+            solver.lower_bound = low + solver.minimize.objective.adjust[level]
+        }
+        low = known
+    }
+    solver.minimize.low[level] = low
+    if solver.minimize.kind == OPTIMIZE_INCREASING { solver.minimize.step_size = 1 }
+    has_more
+}
+
+/// After a search without a model. `restored` gets assumptions that the caller has to make again.
+fn Solver.handle_minimize_conflict(mut solver: Solver, is_global: bool, mut restored: Vec<Literal>) {
+    let has_more = solver.minimize.objective.is_optimizing() && solver.commit_lower_bound(is_global)
+    let tag = solver.minimize.tag
+    let level = if solver.is_true(tag) { solver.level_of(tag) } else { 0 }
+    solver.minimize.relax(false)
+    if !has_more || level == 0 || level > solver.root_level { return }
+    for i in level + 1..=solver.root_level { restored.push(solver.decision(i)) }
+    let _ = solver.pop_root_level(solver.root_level - level)
+    let _ = solver.pop_root_level(1)
+}
+
+fn Minimize.relax(mut minimize: Minimize, is_full: bool) {
+    if minimize.has_bound() {
+        for i in 0..minimize.bound.len() { minimize.bound[i] = NO_BOUND }
+    }
+    minimize.position = 0
+    minimize.active_level = 0
+    if is_full || !minimize.objective.is_optimizing() { minimize.start_step(0) }
+}
+
+fn Solver.prepare_tag(mut solver: Solver, uses_tag: bool) -> bool {
+    assert !solver.is_false(solver.minimize.tag)
+    if uses_tag && solver.minimize.tag == LITERAL_TRUE {
+        if solver.tag.is_sentinel() { solver.tag = positive(solver.push_auxiliary()) }
+        solver.minimize.tag = solver.tag
+    }
+    let tag = solver.minimize.tag
+    if solver.is_true(tag) || solver.has_conflict() { return !solver.has_conflict() }
+    if uses_tag { solver.push_root(tag) } else { solver.force(tag, NO_ANTECEDENT) }
+}
+
+/// Applies the best bound that is known. False if that leaves nothing to search for.
+fn Solver.integrate_bound(mut solver: Solver) -> bool {
+    let is_optimizing = solver.minimize.objective.is_optimizing()
+    let uses_tag = is_optimizing
+        && (solver.minimize.kind != OPTIMIZE_LINEAR || solver.minimize.objective.mode == GOAL_FIND_ALL)
+    if !solver.prepare_tag(uses_tag) { return false }
+    if uses_tag && solver.level_of(solver.minimize.tag) == 0 {
+        solver.minimize.kind = OPTIMIZE_LINEAR
+        solver.minimize.start_step(0)
+    }
+    if solver.minimize.has_bound() && !solver.minimize.objective.should_improve() { return !solver.has_conflict() }
+    while !solver.has_conflict() && solver.minimize.update_bounds(solver.minimize.objective.should_improve()) {
+        if solver.apply_bound() { return true }
+        if !solver.minimize.objective.should_improve() { break }
+        let level = solver.minimize.step_level
+        if solver.minimize.kind == OPTIMIZE_LINEAR {
+            solver.minimize.step_level += 1
+        } else {
+            solver.minimize.bound[level] = solver.minimize.bound[level] + 1
+            solver.minimize.low[level] = solver.minimize.bound[level]
+        }
+    }
+    solver.minimize.relax(false)
+    if !solver.has_conflict() {
+        let _ = solver.undo_until(0)
+        solver.set_stop_conflict()
+    }
+    false
+}
+
+/// Goes back to where the sums are within the new bound. False if they are above it in any case.
+fn Solver.apply_bound(mut solver: Solver) -> bool {
+    let objective_len = solver.minimize.objective.weights.len().to_i32()
+    let least = WeightedLiteral { literal: LITERAL_TRUE, weight: if objective_len == 0 { 0 } else { objective_len - 1 } }
+    let level = solver.level() + 1
+    if solver.minimize.is_too_much(least) {
+        let reason_len: u32 = 0
+        level = solver.find_implication(least, mut reason_len)
+        if level <= solver.root_level { return false }
+    }
+    level -= 1
+    while !solver.has_conflict() || solver.resolve_conflict() {
+        if solver.undo_until_with(level, UNDO_POP_BACKTRACK) > level {
+            let _ = solver.backtrack()
+        } else if solver.propagate_bound(true) {
+            return true
+        }
+    }
+    false
+}
+
+/// Sets the bounds to the best sums, and that of the current level below it. False if no step is left.
+fn Minimize.update_bounds(mut minimize: Minimize, is_step: bool) -> bool {
+    let count = minimize.levels_len()
+    let has_low = minimize.kind != OPTIMIZE_LINEAR
+    let applied = if is_step { minimize.step_level } else { count }
+    for i in 0..count {
+        let upper = minimize.objective.upper_at(i)
+        if i != applied {
+            let lower = minimize.objective.lower[i]
+            if has_low {
+                if i > minimize.step_level || lower > minimize.low[i] {
+                    minimize.low[i] = lower
+                } else {
+                    lower = minimize.low[i]
+                }
+            }
+            if i > applied {
+                minimize.bound[i] = NO_BOUND
+            } else if upper >= lower {
+                minimize.bound[i] = upper
+            } else {
+                minimize.start_step(count)
+                return false
+            }
+            continue
+        }
+        if has_low {
+            let lower = std.num.max(minimize.low[i], minimize.objective.lower[i])
+            minimize.low[i] = lower
+            if upper < lower {
+                minimize.start_step(count)
+                return false
+            }
+            if minimize.bound[i] < lower { return false }
+            if minimize.bound[i] < upper { return true }
+            if upper == lower {
+                minimize.bound[i] = upper
+                applied += 1
+                minimize.start_step(applied)
+                continue
+            }
+            minimize.adapt_step(upper, lower)
+        }
+        assert minimize.step_size != 0
+        minimize.bound[i] = upper - minimize.step_size.to_i64()
+        minimize.active_level = 0
+        minimize.position = 0
+    }
+    minimize.step_level != count || !is_step
+}
+
+@overflow(wrap)
+fn Minimize.adapt_step(mut minimize: Minimize, upper: i64, lower: i64) {
+    let difference = upper - lower
+    let half = ((difference >> 1 | difference & 1) & 0xFFFF_FFFF).to_u32()
+    if minimize.kind == OPTIMIZE_INCREASING {
+        minimize.step_size = std.num.min(minimize.step_size, half)
+    } else if minimize.kind == OPTIMIZE_DECREASING {
+        minimize.step_size = if minimize.step_size == 0 { (difference & 0xFFFF_FFFF).to_u32() } else { half }
+    }
+}

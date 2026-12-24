@@ -203,6 +203,8 @@ pub struct Settings {
     pub counter_restarts: u32 = 0
     pub counter_bump: u32 = 9973
     pub restarts_on_model: u32 = RESTARTS_CONTINUE
+    /// Search starts at level 0 after a model.
+    pub does_model_restart: bool = false
 
     pub reduce_algorithm: u32 = REDUCE_LINEAR
     pub reduce_percent: u32 = 50

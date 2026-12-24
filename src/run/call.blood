@@ -1,0 +1,79 @@
+/// One call of the solver after the other, with what it reports.
+namespace clok.run
+
+pub struct RunOptions {
+    pub report: ReportOptions = ReportOptions {}
+    pub solve: clok.solve.Options
+    pub inputs: Vec<str>
+}
+
+pub extern service ProcessClock {
+    /// In microseconds.
+    fn used() -> i64 = "clock"
+}
+
+fn processor_ns() -> u64 needs { ProcessClock } { std.num.max(ProcessClock.used(), 0).to_u64() * 1000 }
+
+pub struct Run {
+    pub options: RunOptions
+    pub reporter: Reporter
+    total: CallSummary = CallSummary {}
+    last: CallSummary = CallSummary {}
+}
+
+pub fn Run.new(move options: RunOptions) -> Run {
+    let reporter = Reporter.new(options.report)
+    Run { options, reporter }
+}
+
+fn Run.flush(mut run: Run) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if run.reporter.out.len() == 0 { return }
+    std.sys.Stdio.write_out(run.reporter.out.view_of())?
+    run.reporter.out.clear()
+}
+
+fn Run.elapsed(run: Run) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() - run.reporter.start_ns }
+
+fn Run.start_clock(mut run: Run) needs { std.sys.Clock } { run.reporter.start_ns = std.sys.Clock.now() }
+
+/// Solves the program and reports everything about that.
+pub fn Run.call(
+    mut run: Run, ground: clok.program.Program, call_start_ns: u64, processor_start_ns: u64
+) -> clok.solve.Solving needs { std.sys.Clock, std.sys.Stdio, ProcessClock } fails { std.sys.IoError } {
+    let prepare_ns = std.sys.Clock.now()
+    let solving = clok.solve.Solving.start(ground, run.options.solve)
+    run.reporter.phase("Preprocessing", std.sys.Clock.now() - prepare_ns)
+    for warning in solving.warnings { std.sys.Stdio.eprintln("*** Warn : (clingo): $warning") }
+    run.reporter.begin_search()
+    run.flush()?
+    let summary = CallSummary { call: run.total.call }
+    let search_ns = std.sys.Clock.now()
+    let last_ns = search_ns
+    while true {
+        let event = solving.next()
+        run.reporter.now_ns = run.elapsed()
+        if event == clok.solve.EVENT_END { break }
+        if event == clok.solve.EVENT_PROGRESS {
+            run.reporter.progress(solving, ground, solving.is_updated)
+        } else {
+            last_ns = run.reporter.now_ns + run.reporter.start_ns
+            if solving.models_len == 1 { summary.first_model_ns = last_ns - search_ns }
+            run.reporter.model(solving, ground)
+        }
+        run.flush()?
+    }
+    let end_ns = std.sys.Clock.now()
+    summary.result = solving.result()
+    summary.is_exhausted = solving.is_exhausted
+    summary.models_len = solving.models_len
+    summary.optimal_len = solving.optimal_len
+    summary.total_ns = end_ns - call_start_ns
+    summary.solve_ns = end_ns - search_ns
+    summary.proof_ns = if solving.is_exhausted { end_ns - last_ns } else { 0 }
+    summary.processor_ns = processor_ns() - processor_start_ns
+    run.last = summary
+    run.total.add(summary)
+    run.reporter.end_call(solving, ground, summary)
+    run.flush()?
+    solving
+}

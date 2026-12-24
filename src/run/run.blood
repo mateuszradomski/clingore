@@ -1,0 +1,49 @@
+/// `clok run`: grounds and solves programs like clingo 5.8.0.
+namespace clok.run
+
+pub const VERSION: str = "5.8.0"
+
+const EXIT_ERROR: u8 = 65
+
+pub fn run(arguments: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, ProcessClock } {
+    let options = RunOptions { solve: clok.solve.Options.new(), inputs: [] }
+    for argument in arguments {
+        if argument.starts_with("--stats") { options.report.statistics = 2 }
+        else if argument.starts_with("-V") { options.report.verbosity = argument.byte(2).to_u32() - 48 }
+        else if argument.starts_with("-") { }
+        else if (std.num.parse_i64(argument) ?? -1) >= 0 { options.solve.enumeration.models_max = std.num.parse_i64(argument) ?? 0 }
+        else { options.inputs.push(argument.clone()) }
+    }
+    try { solve_aspif(move options)? } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("*** ERROR: (clingo): $path $kind")
+            EXIT_ERROR
+        }
+        clok.program.AspifError { line, message } => {
+            std.sys.Stdio.eprintln("*** ERROR: (clingo): parse error in line $line: $message")
+            EXIT_ERROR
+        }
+    }
+}
+
+fn solve_aspif(move options: RunOptions) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, ProcessClock } fails { std.sys.IoError, clok.program.AspifError } {
+    let run = Run.new(move options)
+    let call_start_ns = std.sys.Clock.now()
+    let processor_start_ns = processor_ns()
+    run.start_clock()
+    run.reporter.begin("clingo", VERSION, run.options.inputs)
+    let input = std.sys.Fs.read(run.options.inputs[0])?
+    let ground = clok.program.Program.new()
+    let reader = clok.program.AspifReader {}
+    reader.start(input, mut ground)?
+    let _ = reader.read_step(input, mut ground)?
+    let solving = run.call(ground, call_start_ns, processor_start_ns)?
+    if !solving.failure.is_empty() {
+        std.sys.Stdio.eprintln("*** ERROR: (clingo): ${solving.failure}")
+        return EXIT_ERROR
+    }
+    run.reporter.end(solving, run.last, run.total)
+    run.flush()?
+    (if solving.models_len > 0 { 10 } else { 0 }) + (if solving.is_exhausted { 20 } else { 0 })
+}

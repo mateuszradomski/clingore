@@ -7,6 +7,7 @@ pub fn propagate_constraint(mut solver: Solver, reference: Reference, literal: L
         KIND_WEIGHT => propagate_weight(mut solver, reference, literal, mut data)
         KIND_MINIMIZE => propagate_minimize(mut solver, literal, data)
         KIND_CORES => propagate_cores(mut solver, literal, data)
+        KIND_ENUMERATION => propagate_enumeration(mut solver, data)
         KIND_UNFOUNDED => propagate_unfounded_watch(mut solver, literal, data)
         KIND_ACYCLICITY => propagate_acyclicity_watch(mut solver, literal, data)
         KIND_DOMAIN => {
@@ -35,6 +36,7 @@ pub fn Solver.push_reason(
         KIND_WEIGHT => push_weight_reason(solver, antecedent, mut out)
         KIND_MINIMIZE => push_minimize_reason(solver, antecedent, literal, mut out)
         KIND_CORES => push_cores_reason(solver, antecedent, literal, mut out)
+        KIND_ENUMERATION => push_enumeration_reason(solver, literal, mut out)
         KIND_UNFOUNDED => push_unfounded_reason(solver, literal, mut out)
         KIND_ACYCLICITY => push_acyclicity_reason(solver, literal, mut out)
         KIND_TESTER => push_tester_reason(mut solver, reference.index(), literal, mut out)

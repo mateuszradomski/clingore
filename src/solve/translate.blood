@@ -6,6 +6,8 @@ pub struct Shown {
     pub literal: Literal
     /// The index of the output statement.
     pub output: u32
+    /// The condition is one atom or its negation.
+    pub is_atom: bool
 }
 
 @derive(Copy)
@@ -310,7 +312,7 @@ fn LogicProgram.collect_outputs(mut program: LogicProgram, mut problem: Problem,
     for show in shows {
         let literal = program.condition_literal(show.condition)
         if !literal.is_sentinel() {
-            problem.shown.push(Shown { literal, output: show.output })
+            problem.shown.push(Shown { literal, output: show.output, is_atom: show.condition.code & CONDITION_BODY == 0 })
         } else if literal == LITERAL_TRUE {
             problem.facts.push(show.output)
         }

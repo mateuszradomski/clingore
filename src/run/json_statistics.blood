@@ -1,0 +1,146 @@
+/// `--stats` in JSON.
+namespace clok.run
+
+fn Reporter.push_json_statistics(mut reporter: Reporter, solving: clok.solve.Solving, is_final: bool) {
+    reporter.close_json_until(if is_final { 1 } else { 3 })
+    reporter.open_json("Stats", '{', false)
+    let s = solving.solver.statistics
+    reporter.open_json("Core", '{', false)
+    reporter.json_count("Choices", s.choices)
+    reporter.json_count("Conflicts", s.conflicts)
+    reporter.json_count("Backtracks", s.conflicts - s.analyzed)
+    reporter.json_count("Backjumps", s.analyzed)
+    reporter.json_count("Restarts", s.restarts)
+    reporter.json_number("RestartAvg", ratio(s.analyzed, s.restarts))
+    reporter.json_count("RestartLast", s.last_restart)
+    reporter.close_json()
+    if reporter.options.statistics > 1 {
+        reporter.push_json_details(s)
+        reporter.push_json_jumps(s)
+    }
+    reporter.push_json_program(solving.program_statistics)
+    reporter.push_json_problem(solving.solver)
+    reporter.close_json()
+}
+
+fn Reporter.push_json_details(mut reporter: Reporter, s: clok.solve.Statistics) {
+    reporter.open_json("More", '{', false)
+    reporter.json_number("CPU", 0.0)
+    reporter.json_count("Models", s.models)
+    if s.domain_choices > 0 { reporter.json_count("DomChoices", s.domain_choices) }
+    if s.stability_tests > 0 {
+        reporter.open_json("StabTests", '{', false)
+        reporter.json_count("Sum", s.stability_tests)
+        reporter.json_count("Full", s.stability_tests - s.partial_tests)
+        reporter.json_count("Partial", s.partial_tests)
+        reporter.close_json()
+    }
+    if s.models > 0 { reporter.json_number("AvgModel", ratio(s.model_levels, s.models)) }
+    reporter.json_count("Splits", 0)
+    reporter.json_count("Problems", s.assumed)
+    reporter.json_number("AvgGPLength", ratio(s.assumed_literals, s.assumed))
+    reporter.open_json("Lemma", '{', false)
+    let sum = s.learnt[0] + s.learnt[1] + s.learnt[2]
+    reporter.json_count("Sum", sum)
+    reporter.json_count("Deleted", s.deleted)
+    reporter.open_json("Type", '[', false)
+    let short = s.learnt_binary + s.learnt_ternary
+    reporter.open_json("", '{', false)
+    reporter.json_text("Type", "Short")
+    reporter.json_count("Sum", short)
+    reporter.json_number("Ratio", percent(short, sum))
+    reporter.json_count("Binary", s.learnt_binary)
+    reporter.json_count("Ternary", s.learnt_ternary)
+    reporter.close_json()
+    let names = ["Conflict", "Loop", "Other"]
+    for i in 0..3u32 {
+        reporter.open_json("", '{', false)
+        reporter.json_text("Type", names[i])
+        reporter.json_count("Sum", s.learnt[i])
+        reporter.json_number("AvgLen", ratio(s.learnt_literals[i], s.learnt[i]))
+        reporter.close_json()
+    }
+    for _ in 0..3 { reporter.close_json() }
+}
+
+fn Reporter.push_json_jumps(mut reporter: Reporter, s: clok.solve.Statistics) {
+    reporter.open_json("Jumps", '{', false)
+    reporter.json_count("Sum", s.jumps)
+    reporter.json_count("Max", s.jump_longest)
+    reporter.json_count("MaxExec", s.jump_longest_done)
+    reporter.json_number("Avg", ratio(s.jump_levels, s.jumps))
+    reporter.json_number("AvgExec", ratio(s.jump_levels - s.bounded_levels, s.jumps))
+    reporter.json_count("Levels", s.jump_levels)
+    reporter.json_count("LevelsExec", s.jump_levels - s.bounded_levels)
+    reporter.open_json("Bounded", '{', false)
+    reporter.json_count("Sum", s.bounded_jumps)
+    reporter.json_count("Max", s.bounded_longest)
+    reporter.json_number("Avg", ratio(s.bounded_levels, s.bounded_jumps))
+    reporter.json_count("Levels", s.bounded_levels)
+    reporter.close_json()
+    reporter.close_json()
+}
+
+fn Reporter.json_change(mut reporter: Reporter, before: u64, after: u64) {
+    reporter.json_count("Original", before)
+    reporter.json_count("Final", after)
+}
+
+fn Reporter.push_json_program(mut reporter: Reporter, s: clok.solve.ProgramStatistics) {
+    reporter.open_json("LP", '{', false)
+    reporter.open_json("Rules", '{', false)
+    reporter.json_change(sum_of(s.rules), sum_of(s.rules_translated))
+    let rule_names = ["Normal", "Choice", "Minimize", "Acyc", "Heuristic"]
+    for i in 1..5u32 {
+        if s.rules[i] == 0 { continue }
+        reporter.open_json(rule_names[i], '{', false)
+        reporter.json_change(s.rules[i].to_u64(), s.rules_translated[i].to_u64())
+        reporter.close_json()
+    }
+    reporter.close_json()
+    reporter.json_count("Atoms", s.atoms.to_u64())
+    if s.auxiliary_atoms > 0 { reporter.json_count("AuxAtoms", s.auxiliary_atoms.to_u64()) }
+    if s.disjunctions[0] > 0 {
+        reporter.open_json("Disjunctions", '{', false)
+        reporter.json_change(s.disjunctions[0].to_u64(), s.disjunctions[1].to_u64())
+        reporter.close_json()
+    }
+    reporter.open_json("Bodies", '{', false)
+    reporter.json_change(sum_of(s.bodies), sum_of(s.bodies_translated))
+    let body_names = ["Normal", "Count", "Sum"]
+    for i in 1..3u32 {
+        if s.bodies[i] == 0 { continue }
+        reporter.open_json(body_names[i], '{', false)
+        reporter.json_change(s.bodies[i].to_u64(), s.bodies_translated[i].to_u64())
+        reporter.close_json()
+    }
+    reporter.close_json()
+    reporter.json_text("Tight", if s.components == 0 { "yes" } else { "no" })
+    if s.components > 0 {
+        reporter.json_count("SCCs", s.components.to_u64())
+        reporter.json_count("NonHcfs", s.components_non_hcf.to_u64())
+        reporter.json_count("UfsNodes", s.unfounded_nodes.to_u64())
+        reporter.json_count("NonHcfGammas", s.gammas.to_u64())
+    }
+    reporter.open_json("Equivalences", '{', false)
+    reporter.json_count("Sum", (s.atom_equivalences + s.body_equivalences + s.other_equivalences).to_u64())
+    reporter.json_count("Atom", s.atom_equivalences.to_u64())
+    reporter.json_count("Body", s.body_equivalences.to_u64())
+    reporter.json_count("Other", s.other_equivalences.to_u64())
+    reporter.close_json()
+    reporter.close_json()
+}
+
+fn Reporter.push_json_problem(mut reporter: Reporter, solver: clok.solve.Solver) {
+    reporter.open_json("Problem", '{', false)
+    reporter.json_count("Variables", solver.problem_variables().to_u64())
+    reporter.json_count("Eliminated", solver.assignment.eliminated_count.to_u64())
+    reporter.json_count("Frozen", solver.frozen_count.to_u64())
+    reporter.open_json("Constraints", '{', false)
+    reporter.json_count("Sum", solver.setup_constraints.to_u64())
+    reporter.json_count("Binary", solver.setup_binary.to_u64())
+    reporter.json_count("Ternary", solver.setup_ternary.to_u64())
+    reporter.close_json()
+    reporter.json_count("AcycEdges", solver.edges_len().to_u64())
+    reporter.close_json()
+}

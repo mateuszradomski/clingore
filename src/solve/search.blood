@@ -87,8 +87,7 @@ fn Solver.decide_next(mut solver: Solver, random_probability: f64) -> bool {
 
 fn Solver.is_model(mut solver: Solver) -> bool {
     if solver.has_conflict() { return false }
-    if solver.unfounded.is_active && !is_unfounded_model(mut solver) { return false }
-    !solver.enumeration.is_active || is_enumeration_model(mut solver)
+    !solver.unfounded.is_active || is_unfounded_model(mut solver)
 }
 
 fn Solver.store_model(mut solver: Solver) {
@@ -218,7 +217,6 @@ pub fn Search.run(mut search: Search, mut solver: Solver, mut allowed: SolveLimi
     let settings = solver.settings
     let restarts = settings.restarts
     let growth = search.reduce_growth
-    if growth.base != 0 { growth = search.reduce_growth }
     let limits = SearchLimits { is_restart_local: settings.are_restarts_local }
     let has_restarts = !(search.restarts == U32_MAX && settings.restarts_on_model == RESTARTS_DISABLE)
     if settings.dynamic_restarts.is_enabled && has_restarts {
@@ -261,6 +259,7 @@ pub fn Search.run(mut search: Search, mut solver: Solver, mut allowed: SolveLimi
         }
     }
     solver.limiter.is_active = false
+    solver.statistics.last_restart = solver.statistics.analyzed - solver.statistics.last_restart
     search.finish(solver, result, reset_mode, growth, open)
     if allowed.conflicts != U64_MAX { allowed.conflicts = open.global }
     result

@@ -1,12 +1,12 @@
 /// What to minimize, and the best values so far.
 namespace clok.solve
 
-pub const OPTIMIZE_IGNORE: u32 = 0
-pub const OPTIMIZE_FIND: u32 = 1
+pub const GOAL_IGNORE: u32 = 0
+pub const GOAL_FIND: u32 = 1
 /// Only models within the given bound.
-pub const OPTIMIZE_ENUMERATE: u32 = 2
+pub const GOAL_ENUMERATE: u32 = 2
 /// First an optimal model, then all of them.
-pub const OPTIMIZE_FIND_ALL: u32 = 3
+pub const GOAL_FIND_ALL: u32 = 3
 
 const NO_BOUND: i64 = I64_MAX
 
@@ -20,7 +20,7 @@ struct LevelWeight {
 }
 
 pub struct Objective {
-    pub mode: u32 = OPTIMIZE_FIND
+    pub mode: u32 = GOAL_FIND
     /// Ends with `LITERAL_TRUE`. With one level a literal comes with its weight, otherwise with an index in `weights`.
     literals: Vec<WeightedLiteral>
     weights: Vec<LevelWeight>
@@ -45,11 +45,11 @@ pub fn Objective.new() -> Objective {
 /// Whether models still have to be better than the last one.
 pub fn Objective.is_optimizing(objective: Objective) -> bool {
     if objective.optimal_generation != 0 { return objective.should_improve() }
-    objective.mode != OPTIMIZE_ENUMERATE
+    objective.mode != GOAL_ENUMERATE
 }
 
 fn Objective.should_improve(objective: Objective) -> bool {
-    objective.mode != OPTIMIZE_ENUMERATE && objective.generation != objective.optimal_generation
+    objective.mode != GOAL_ENUMERATE && objective.generation != objective.optimal_generation
 }
 
 @inline
@@ -57,7 +57,7 @@ fn Objective.upper_at(objective: Objective, level: u32) -> i64 { objective.upper
 
 /// The sum of the last model, without `adjust`.
 pub fn Objective.sum_at(objective: Objective, level: u32) -> i64 {
-    if objective.mode == OPTIMIZE_ENUMERATE { objective.upper[1][level] } else { objective.upper_at(level) }
+    if objective.mode == GOAL_ENUMERATE { objective.upper[1][level] } else { objective.upper_at(level) }
 }
 
 /// The level of the most important weight of the literal.
@@ -183,7 +183,7 @@ fn Objective.set_optimum(mut objective: Objective, sums: Vec<i64>) {
     if objective.optimal_generation != 0 { return }
     let next = 1 - (objective.generation & 1)
     objective.upper[next] = sums.clone()
-    if objective.mode != OPTIMIZE_ENUMERATE { objective.generation += 1 }
+    if objective.mode != GOAL_ENUMERATE { objective.generation += 1 }
 }
 
 fn Objective.raise_lower(mut objective: Objective, level: u32, low: i64) -> i64 {

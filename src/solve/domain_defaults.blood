@@ -1,0 +1,54 @@
+/// Which atoms `--dom-mod` applies to.
+namespace clok.solve
+
+/// After the constraints and the objective, before the end of the setup.
+fn Solver.collect_domain_defaults(mut solver: Solver, shown: [Shown]) {
+    if solver.settings.order != ORDER_DOMAIN || solver.settings.domain.modifier == 0 { return }
+    let preference = solver.settings.domain.preference
+    let atoms: Vec<DomainDefault> = []
+    if preference & PREFER_SHOW != 0 || preference == 0 {
+        let reason = if preference == 0 { PREFER_ATOM } else { PREFER_SHOW }
+        for entry in shown {
+            if preference == 0 && !(entry.literal.is_negative() && entry.is_atom) { continue }
+            atoms.push(DomainDefault { literal: entry.literal, preference: reason, strength: reason })
+        }
+    }
+    if preference == 0 {
+        for variable in 1..=solver.problem_variables() {
+            if solver.flags_of(variable) & VARIABLE_BODY != 0 { continue }
+            atoms.push(DomainDefault { literal: positive(variable), preference: PREFER_ATOM, strength: PREFER_ATOM })
+        }
+    }
+    if preference & PREFER_MINIMIZE != 0 { solver.push_objective_defaults(mut atoms) }
+    solver.push_component_defaults(preference, mut atoms)
+    solver.order.domain.default_atoms = move atoms
+}
+
+fn Solver.push_objective_defaults(solver: Solver, mut atoms: Vec<DomainDefault>) {
+    if !solver.minimize.is_active { return }
+    let last_weight: i32 = -1
+    let strength = PREFER_SHOW
+    for item in solver.minimize.objective.literals {
+        if item.literal.is_sentinel() { return }
+        if item.weight != last_weight && strength > PREFER_DISJUNCTIVE {
+            strength -= 1
+            last_weight = item.weight
+        }
+        atoms.push(DomainDefault { literal: item.literal, preference: PREFER_MINIMIZE, strength })
+    }
+}
+
+fn Solver.push_component_defaults(solver: Solver, preference: u32, mut atoms: Vec<DomainDefault>) {
+    if !solver.unfounded.is_active { return }
+    if preference & (PREFER_SCC | PREFER_HCC | PREFER_DISJUNCTIVE) == 0 { return }
+    for atom in solver.unfounded.graph.atoms {
+        let literal = atom.literal
+        if preference & PREFER_DISJUNCTIVE != 0 && atom.flags & GRAPH_IN_DISJUNCTION != 0 {
+            atoms.push(DomainDefault { literal, preference: PREFER_DISJUNCTIVE, strength: 3 })
+        } else if preference & PREFER_HCC != 0 && atom.flags & GRAPH_IN_NON_HCF != 0 {
+            atoms.push(DomainDefault { literal, preference: PREFER_HCC, strength: 2 })
+        } else if preference & PREFER_SCC != 0 {
+            atoms.push(DomainDefault { literal, preference: PREFER_SCC, strength: 1 })
+        }
+    }
+}
