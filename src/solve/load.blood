@@ -12,10 +12,8 @@ pub fn load_program(ground: clok.program.Program, options: ProgramOptions) -> Lo
         return program
     }
     for theory_atom in ground.theory_atoms { program.add_theory_atom(theory_atom.atom) }
-    program.load_rules(ground)
+    program.load_statements(ground)
     if !program.failure.is_empty() { return program }
-    for external in ground.externals { program.add_external(external.atom, external_value(external.value)) }
-    program.load_conditions(ground)
     program.load_minimizes(ground)
     if ground.has_projection { program.add_projection(ground.projections) }
     for literal in ground.assumptions { program.assumptions.push(goal_of(literal)) }
@@ -59,10 +57,46 @@ fn fill_weighted(literals: [clok.program.WeightedLiteral], mut goals: Vec<Litera
     }
 }
 
-fn LogicProgram.load_rules(mut program: LogicProgram, ground: clok.program.Program) {
+/// How many statements of each kind are done.
+@derive(Copy)
+struct LoadProgress {
+    rules_len: u32 = 0
+    outputs_len: u32 = 0
+    externals_len: u32 = 0
+    heuristics_len: u32 = 0
+    edges_len: u32 = 0
+}
+
+/// The order matters because each condition with more than one literal gets a body of its own.
+fn LogicProgram.load_statements(mut program: LogicProgram, ground: clok.program.Program) {
+    let progress = LoadProgress {}
     let goals: Vec<Literal> = []
     let weights: Vec<i32> = []
-    for rule in ground.rules {
+    for mark in ground.marks {
+        program.load_rules(ground, mut progress, mark.rules_len, mut goals, mut weights)
+        if !program.failure.is_empty() { return }
+        match mark.kind {
+            .Output => program.load_output(ground, mut progress, mut goals)
+            .External => program.load_external(ground, mut progress)
+            .Heuristic => program.load_heuristic(ground, mut progress, mut goals)
+            .Edge => program.load_edge(ground, mut progress, mut goals)
+        }
+    }
+    program.load_rules(ground, mut progress, ground.rules.len().to_u32(), mut goals, mut weights)
+    if !program.failure.is_empty() { return }
+    while progress.externals_len < ground.externals.len() { program.load_external(ground, mut progress) }
+    while progress.outputs_len < ground.outputs.len() { program.load_output(ground, mut progress, mut goals) }
+    while progress.heuristics_len < ground.heuristics.len() { program.load_heuristic(ground, mut progress, mut goals) }
+    while progress.edges_len < ground.edges.len() { program.load_edge(ground, mut progress, mut goals) }
+}
+
+fn LogicProgram.load_rules(
+    mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress, rules_len: u32
+    mut goals: Vec<Literal>, mut weights: Vec<i32>
+) {
+    while progress.rules_len < rules_len {
+        let rule = ground.rules[progress.rules_len]
+        progress.rules_len += 1
         let is_choice = rule.head_kind == .Choice
         match rule.body_kind {
             .Normal => {
@@ -78,24 +112,36 @@ fn LogicProgram.load_rules(mut program: LogicProgram, ground: clok.program.Progr
     }
 }
 
-/// Statements that hold only under a condition, which may need a body of its own.
-fn LogicProgram.load_conditions(mut program: LogicProgram, ground: clok.program.Program) {
-    let goals: Vec<Literal> = []
-    let index: u32 = 0
-    for output in ground.outputs {
-        fill_goals(ground.literals_of(output.condition), mut goals)
-        program.add_output(index, goals)
-        index += 1
-    }
-    for heuristic in ground.heuristics {
-        fill_goals(ground.literals_of(heuristic.condition), mut goals)
-        let modifier = heuristic_modifier(heuristic.modifier)
-        program.add_heuristic(heuristic.atom, modifier, heuristic.bias, heuristic.priority, goals)
-    }
-    for edge in ground.edges {
-        fill_goals(ground.literals_of(edge.condition), mut goals)
-        program.add_edge(edge.source, edge.target, goals)
-    }
+fn LogicProgram.load_external(mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress) {
+    let external = ground.externals[progress.externals_len]
+    progress.externals_len += 1
+    program.add_external(external.atom, external_value(external.value))
+}
+
+fn LogicProgram.load_output(
+    mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress, mut goals: Vec<Literal>
+) {
+    fill_goals(ground.literals_of(ground.outputs[progress.outputs_len].condition), mut goals)
+    program.add_output(progress.outputs_len, goals)
+    progress.outputs_len += 1
+}
+
+fn LogicProgram.load_heuristic(
+    mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress, mut goals: Vec<Literal>
+) {
+    let heuristic = ground.heuristics[progress.heuristics_len]
+    progress.heuristics_len += 1
+    fill_goals(ground.literals_of(heuristic.condition), mut goals)
+    program.add_heuristic(heuristic.atom, heuristic_modifier(heuristic.modifier), heuristic.bias, heuristic.priority, goals)
+}
+
+fn LogicProgram.load_edge(
+    mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress, mut goals: Vec<Literal>
+) {
+    let edge = ground.edges[progress.edges_len]
+    progress.edges_len += 1
+    fill_goals(ground.literals_of(edge.condition), mut goals)
+    program.add_edge(edge.source, edge.target, goals)
 }
 
 fn LogicProgram.load_minimizes(mut program: LogicProgram, ground: clok.program.Program) {

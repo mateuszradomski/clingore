@@ -87,11 +87,13 @@ priv fn AspifReader.read_directive(mut reader: AspifReader, input: [u8], mut pro
         DIRECTIVE_OUTPUT => {
             let name = reader.text(input, mut program)?
             let condition = reader.literals(input, mut program)?
+            program.mark(.Output)
             program.outputs.push(Output { name, condition })
         }
         DIRECTIVE_EXTERNAL => {
             let atom = reader.atom(input, mut program)?
             let value = external_value_of(reader.natural(input, 3, "value expected")?)
+            program.mark(.External)
             program.externals.push(External { atom, value })
         }
         DIRECTIVE_ASSUME => {
@@ -104,12 +106,14 @@ priv fn AspifReader.read_directive(mut reader: AspifReader, input: [u8], mut pro
             let bias = reader.integer(input)?
             let priority = reader.natural(input, INTEGER_MAX, "invalid heuristic priority")?.to_u32()
             let condition = reader.literals(input, mut program)?
+            program.mark(.Heuristic)
             program.heuristics.push(Heuristic { modifier, atom, bias, priority, condition })
         }
         DIRECTIVE_EDGE => {
             let source = reader.natural(input, INTEGER_MAX, "invalid edge, start node expected")?.to_i32()
             let target = reader.natural(input, INTEGER_MAX, "invalid edge, end node expected")?.to_i32()
             let condition = reader.literals(input, mut program)?
+            program.mark(.Edge)
             program.edges.push(Edge { source, target, condition })
         }
         DIRECTIVE_THEORY => reader.read_theory(input, mut program)?

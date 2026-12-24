@@ -126,6 +126,17 @@ pub struct TheoryAtom {
     pub guard: Option<TheoryGuard>
 }
 
+@derive(Copy, Eq)
+pub enum StatementKind { Output, External, Heuristic, Edge }
+
+/// Where a statement stands among the rules. Statements of one kind are in order anyway.
+@derive(Copy)
+pub struct Mark {
+    pub kind: StatementKind
+    /// How many rules come before.
+    pub rules_len: u32
+}
+
 pub struct Program {
     pub is_incremental: bool = false
     /// The highest number of an atom so far.
@@ -146,6 +157,8 @@ pub struct Program {
     pub assumptions: Vec<i32>
     pub heuristics: Vec<Heuristic>
     pub edges: Vec<Edge>
+    /// Optional: without marks, these statements come after all rules. It never changes answer sets, only their order.
+    pub marks: Vec<Mark>
 
     pub theory_ids: Vec<u32>
     pub theory_terms: Vec<TheoryTerm>
@@ -156,7 +169,7 @@ pub struct Program {
 pub fn Program.new() -> Program {
     Program {
         atoms: [], literals: [], weighted: [], text: std.bytes.Bytes.new()
-        rules: [], minimizes: [], outputs: [], projections: [], externals: [], assumptions: [], heuristics: [], edges: []
+        rules: [], minimizes: [], outputs: [], projections: [], externals: [], assumptions: [], heuristics: [], edges: [], marks: []
         theory_ids: [], theory_terms: [], theory_elements: [], theory_atoms: []
     }
 }
@@ -215,6 +228,11 @@ pub fn Program.push_text(mut program: Program, text: [u8]) -> Range {
     let start = program.text.len().to_u32()
     program.text.push_bytes(text)
     Range { start, end: program.text.len().to_u32() }
+}
+
+/// The next statement of this kind is about to be added.
+pub fn Program.mark(mut program: Program, kind: StatementKind) {
+    program.marks.push(Mark { kind, rules_len: program.rules.len().to_u32() })
 }
 
 @inline

@@ -532,6 +532,16 @@ pub fn Solver.push_roots(mut solver: Solver, literals: [Literal]) -> bool {
     true
 }
 
+/// clasp looks for the assumptions that are to blame at the end, which shows in the number of conflicts.
+pub fn Solver.replay(mut solver: Solver, assumptions: [Literal]) {
+    let _ = solver.pop_root_level(solver.root_level)
+    for literal in assumptions {
+        if solver.is_true(literal) { continue }
+        if !solver.push_root(literal) { break }
+    }
+    let _ = solver.pop_root_level(solver.root_level)
+}
+
 pub fn Solver.pop_root_level(mut solver: Solver, count: u32) -> bool {
     solver.clear_stop_conflict()
     if count > 0 { solver.learned_info = with_activity(solver.learned_info, 1) }

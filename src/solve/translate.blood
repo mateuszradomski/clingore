@@ -47,7 +47,7 @@ pub fn LogicProgram.translate_into(mut program: LogicProgram, mut solver: Solver
     program.prepare(mut problem)
     solver.adopt_variables(program.variables)
     solver.start_constraints()
-    if !program.add_constraints(mut solver) { return problem }
+    let _ = program.add_constraints(mut solver)
     program.add_domain_rules(mut solver)
     program.add_conditional_edges(solver, mut problem)
     problem

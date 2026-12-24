@@ -256,6 +256,7 @@ pub fn Solving.stop(mut solving: Solving) -> u32 {
 
 fn Solving.finish(mut solving: Solving, is_exhausted: bool) -> u32 {
     solving.solver.end_enumeration()
+    if solving.models_len == 0 && !solving.solver.was_interrupted { solving.solver.replay(solving.problem.assumptions) }
     solving.is_over = true
     solving.is_exhausted = is_exhausted
     if solving.models_len > 0 && solving.solver.enumeration.is_optimal && solving.optimal_len == 0 {
