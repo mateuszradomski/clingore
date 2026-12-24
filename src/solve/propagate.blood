@@ -46,7 +46,8 @@ pub fn Solver.propagate_units(mut solver: Solver) -> bool {
         }
         if solver.clause_watches.spans[id].len > 0 {
             let found = propagate_clauses(
-                mut solver.arena.words, mut solver.clause_watches, mut solver.assignment, literal, level
+                mut solver.arena.words, mut solver.clause_watches, mut solver.assignment.assigned,
+                mut solver.assignment.reasons, mut solver.assignment.trail, literal, level
             )
             if found.is_conflict {
                 solver.set_conflict(found.failed, because_of(found.reference))
@@ -121,9 +122,10 @@ fn Solver.propagate_ternary(mut solver: Solver, literal: Literal) -> bool {
 }
 
 /// Two of the first three literals of a clause are watched, and one of them is now false. Finds another, or the other
-/// watched literal is implied.
+/// watched literal is implied. This is the hottest loop, and takes slices because their addresses stay in registers.
 fn propagate_clauses(
-    mut words: Vec<u32>, mut watches: Lists, mut assignment: Assignment, literal: Literal, level: u32
+    mut words: [u32], mut watches: Lists, mut assigned: [u32], mut reasons: [Antecedent], mut trail: Vec<Literal>,
+    literal: Literal, level: u32
 ) -> ClauseConflict {
     let list = literal.id()
     let span = watches.spans[list]
@@ -138,7 +140,7 @@ fn propagate_clauses(
         let head = reference.offset() + CLAUSE_HEAD
         let is_second: u32 = if words[head + 1] >> 1 == falsified.code >> 1 { 1 } else { 0 }
         let other = literal_at(words, head + 1 - is_second)
-        let other_value = assignment.value(other.variable())
+        let other_value = assigned[other.variable()] & 3
         if other_value == other.true_value() {
             watches.words[kept] = code
             kept += 1
@@ -146,10 +148,10 @@ fn propagate_clauses(
         }
         let third = literal_at(words, head + 2)
         let watched = third
-        if assignment.value(third.variable()) != third.false_value() {
+        if (assigned[third.variable()] & 3) != third.false_value() {
             words[head + 2] = falsified.code
         } else {
-            watched = replace_from_tail(mut words, assignment, reference.offset(), falsified)
+            watched = replace_from_tail(mut words, assigned, reference.offset(), falsified)
         }
         if !watched.is_sentinel() {
             words[head + is_second] = watched.code
@@ -159,7 +161,9 @@ fn propagate_clauses(
         watches.words[kept] = code
         kept += 1
         if other_value == VALUE_FREE {
-            assignment.put(other, level, because_of(reference))
+            assigned[other.variable()] = level << 4 | other.true_value()
+            reasons[other.variable()] = because_of(reference)
+            trail.push(other.unflagged())
             continue
         }
         while at < end {
@@ -176,12 +180,12 @@ fn propagate_clauses(
 
 /// Swaps a literal after the first three that is not false with `falsified` and gives it back, or `LITERAL_TRUE`.
 @inline
-fn replace_from_tail(mut words: Vec<u32>, assignment: Assignment, clause: u32, falsified: Literal) -> Literal {
+fn replace_from_tail(mut words: [u32], assigned: [u32], clause: u32, falsified: Literal) -> Literal {
     let local = words[clause]
     if local & CLAUSE_LONG == 0 {
         for i in 0u32..2 {
             let candidate = literal_at(words, clause + i)
-            if assignment.value(candidate.variable()) != candidate.false_value() {
+            if (assigned[candidate.variable()] & 3) != candidate.false_value() {
                 words[clause + i] = falsified.code
                 return candidate
             }
@@ -194,7 +198,7 @@ fn replace_from_tail(mut words: Vec<u32>, assignment: Assignment, clause: u32, f
     let at = first
     while at < end {
         let candidate = literal_at(words, at)
-        if assignment.value(candidate.variable()) != candidate.false_value() {
+        if (assigned[candidate.variable()] & 3) != candidate.false_value() {
             words[at] = falsified.code
             words[clause + CLAUSE_SEARCH] = at + 1 - start
             return candidate
@@ -204,7 +208,7 @@ fn replace_from_tail(mut words: Vec<u32>, assignment: Assignment, clause: u32, f
     at = start
     while at < first {
         let candidate = literal_at(words, at)
-        if assignment.value(candidate.variable()) != candidate.false_value() {
+        if (assigned[candidate.variable()] & 3) != candidate.false_value() {
             words[at] = falsified.code
             words[clause + CLAUSE_SEARCH] = at + 1 - start
             return candidate

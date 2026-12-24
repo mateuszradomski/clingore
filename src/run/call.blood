@@ -11,6 +11,8 @@ fn processor_ns() -> u64 needs { ProcessClock } { std.num.max(ProcessClock.used(
 /// How many decisions pass between two looks at the clock and for signals.
 const PAUSE_STEPS: u32 = 256
 
+const MODELS_PER_SIGNAL_CHECK: u64 = 64
+
 const NS_PER_SECOND: u64 = 1_000_000_000
 
 pub struct Run {
@@ -136,7 +138,9 @@ fn Run.search(mut run: Run, ground: clok.program.Program, watcher: std.sys.Signa
         if event == clok.solve.EVENT_PROGRESS { run.reporter.progress(run.solving, ground, run.solving.is_updated) }
         run.flush_or_fail()?
         if now_ns >= run.deadline_ns() { stopped = STOPPED_BY_TIME }
-        else if has_signal(watcher) { stopped = STOPPED_BY_SIGNAL }
+        // Looking for signals is a system call, which takes longer than finding a model of an easy program.
+        let is_signal_due = event != clok.solve.EVENT_MODEL || run.solving.models_len % MODELS_PER_SIGNAL_CHECK == 0
+        if is_signal_due && has_signal(watcher) { stopped = STOPPED_BY_SIGNAL }
     }
     if stopped != STOPPED_NOT {
         print_info("INTERRUPTED by signal!")

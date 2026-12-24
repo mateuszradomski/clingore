@@ -112,20 +112,42 @@ pub fn Lists.truncate(mut lists: Lists, list: u32, len: u32) {
 
 /// Removes the first `word` and keeps the order.
 pub fn Lists.remove(mut lists: Lists, list: u32, word: u32) -> bool {
-    lists.remove_record(list, word, 1)
+    let span = lists.spans[list]
+    let index = index_of_word(lists.words.view_of()[span.start.to_u64()..(span.start + span.len).to_u64()], word)
+    if index == span.len { return false }
+    lists.cut(list, index, 1)
+    true
 }
 
 /// Removes the first record of `width` words that begins with `word`, and keeps the order.
 pub fn Lists.remove_record(mut lists: Lists, list: u32, word: u32, width: u32) -> bool {
     let span = lists.spans[list]
-    let at = span.start
-    let end = span.start + span.len
-    while at < end && lists.words[at] != word { at += width }
-    if at >= end { return false }
-    while at + width < end {
-        lists.words[at] = lists.words[at + width]
-        at += 1
-    }
-    lists.spans[list].len = span.len - width
+    assert span.len % width == 0
+    let index: u32 = 0
+    while index < span.len && lists.words[span.start + index] != word { index += width }
+    if index == span.len { return false }
+    lists.cut(list, index, width)
     true
+}
+
+priv fn Lists.cut(mut lists: Lists, list: u32, index: u32, count: u32) {
+    let span = lists.spans[list]
+    assert index + count <= span.len
+    let start = (span.start + index).to_u64()
+    lists.words.copy_within(start, start + count.to_u64(), (span.len - index - count).to_u64())
+    lists.spans[list].len = span.len - count
+}
+
+/// The length if there is none. Lists of watches can have thousands of entries, so this compares eight at a time.
+priv fn index_of_word(words: [u32], word: u32) -> u32 {
+    let wanted = std.simd.u32x8.splat(word)
+    let at: u64 = 0
+    while at + 8 <= words.len() {
+        let equal = std.simd.u32x8.load_slice(words, at) == wanted
+        let mask = equal.bitmask()
+        if mask != 0 { return at.to_u32() + mask.trailing_zeros() }
+        at += 8
+    }
+    while at < words.len() && words[at] != word { at += 1 }
+    at.to_u32()
 }

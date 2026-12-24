@@ -1,7 +1,13 @@
-/// Memory for clauses and loop formulas: one buffer of words, given out in blocks of four words.
+/// Memory for clauses and loop formulas: one buffer of words, given out in blocks.
 namespace clok.solve
 
-const BLOCK_WORDS: u32 = 4
+const BLOCK_WORDS: u32 = 8
+/// Small clauses have 8 words and should not lie across two cache lines, because propagation waits for that memory more
+/// than for anything else. A big allocation starts 16 bytes behind a page, so that word 12 begins a line. Index 0 means
+/// none.
+const WORDS_FIRST: u32 = 12
+/// The allocator only maps pages of their own for allocations from 128 KiB. Unused pages cost nothing.
+const WORDS_RESERVED: u64 = 1 << 16
 /// Sizes up to this many blocks have a free list each. Larger ones share lists by their logarithm.
 const EXACT_BLOCKS: u32 = 64
 
@@ -11,8 +17,9 @@ pub struct Arena {
 }
 
 pub fn Arena.new() -> Arena {
-    // The first block stays unused, because index 0 means none.
-    Arena { words: Vec.filled(BLOCK_WORDS.to_u64(), 0), free: Vec.filled((EXACT_BLOCKS + 32).to_u64(), 0) }
+    let words = Vec.with_capacity<u32>(WORDS_RESERVED)
+    for _ in 0..WORDS_FIRST { words.push(0) }
+    Arena { words, free: Vec.filled((EXACT_BLOCKS + 32).to_u64(), 0) }
 }
 
 /// How many words a request for `words` really takes.
@@ -39,7 +46,7 @@ pub fn Arena.allocate(mut arena: Arena, words: u32) -> u32 {
         return start
     }
     let end = arena.words.len().to_u32()
-    assert end / BLOCK_WORDS <= REFERENCE_INDEX_MAX
+    assert end / 4 <= REFERENCE_INDEX_MAX
     for _ in 0..size { arena.words.push(0) }
     end
 }
