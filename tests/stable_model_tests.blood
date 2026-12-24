@@ -14,6 +14,12 @@ priv const SEARCH_OPTIONS: [str; 14] = [
     "--restarts=F,1 --deletion=basic,75", "--rand-freq=0.5 --seed=7"
 ]
 
+priv const STRATEGIES: [str; 12] = [
+    "bb,lin", "bb,hier", "bb,inc", "bb,dec", "usc,oll", "usc,pmres", "usc,k", "usc,one", "usc,oll,stratify"
+    "usc,oll,disjoint,succinct --opt-usc-shrink=rgs", "usc,k,2,succinct,stratify --opt-usc-shrink=min,1"
+    "usc,pmres,disjoint,stratify --opt-usc-shrink=bin"
+]
+
 /// `0` for an atom, `1` for `not`, `2` for `not not`.
 priv struct SignedAtom {
     sign: u64
@@ -285,7 +291,7 @@ priv fn misses_optima(mut t: std.Tape) -> str {
         best = std.num.min(best, cost)
         if cost == best { optima.push(model) }
     }
-    let strategy = clok.testing.one_of(mut t, ["bb,lin", "bb,hier", "bb,inc", "bb,dec", "usc,oll", "usc,pmres", "usc,k"])
+    let strategy = clok.testing.one_of(mut t, STRATEGIES)
     let options = "0 --opt-mode=optN --quiet=1 --opt-strategy=$strategy"
     difference(program.text(), options, listed(optima), answers(program.text(), options))
 }
