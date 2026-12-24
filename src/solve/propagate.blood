@@ -1,0 +1,247 @@
+/// Unit propagation: implications, then clauses, then everything else, for each literal of the trail in turn.
+namespace clok.solve
+
+/// What propagation of one literal through its clauses found. `failed` is the literal that cannot become true.
+@derive(Copy)
+struct ClauseConflict {
+    is_conflict: bool
+    failed: Literal
+    reference: Reference
+}
+
+const NO_CLAUSE_CONFLICT: ClauseConflict = ClauseConflict {
+    is_conflict: false, failed: LITERAL_TRUE, reference: NO_REFERENCE
+}
+
+pub fn Solver.propagate(mut solver: Solver) -> bool {
+    if solver.propagate_units() && solver.propagate_others(NO_REFERENCE) {
+        assert solver.queue_len() == 0
+        return true
+    }
+    solver.cancel_propagation()
+    false
+}
+
+/// Everything before the propagator `stop`.
+pub fn Solver.propagate_until(mut solver: Solver, stop: Reference) -> bool {
+    solver.propagate_units() && solver.propagate_others(stop)
+}
+
+pub fn Solver.cancel_propagation(mut solver: Solver) {
+    solver.assignment.front = solver.trail_len()
+    if solver.has_propagators { reset_propagators(mut solver) }
+}
+
+pub fn Solver.propagate_units(mut solver: Solver) -> bool {
+    assert !solver.has_conflict()
+    let level = solver.level()
+    let implications_len = solver.binary.spans.len()
+    while solver.assignment.front < solver.assignment.trail.len() {
+        let literal = solver.assignment.trail[solver.assignment.front]
+        solver.assignment.front += 1
+        let id = literal.id()
+        if id < implications_len {
+            if solver.binary.spans[id].len > 0 && !solver.propagate_binary(literal) { return false }
+            if solver.ternary.spans[id].len > 0 && !solver.propagate_ternary(literal) { return false }
+        }
+        if solver.clause_watches.spans[id].len > 0 {
+            let found = propagate_clauses(
+                mut solver.arena.words, mut solver.clause_watches, mut solver.assignment, literal, level
+            )
+            if found.is_conflict {
+                solver.set_conflict(found.failed, because_of(found.reference))
+                return false
+            }
+        }
+        if solver.other_watches.spans[id].len > 0 && !solver.propagate_constraints(literal) { return false }
+    }
+    if level == 0 { solver.mark_units() }
+    true
+}
+
+/// What is true on level 0 stays seen, so that conflict analysis skips it.
+fn Solver.mark_units(mut solver: Solver) {
+    while solver.assignment.units != solver.assignment.front {
+        solver.mark_seen(solver.assignment.trail[solver.assignment.units].variable())
+        solver.assignment.units += 1
+    }
+}
+
+fn Solver.propagate_binary(mut solver: Solver, literal: Literal) -> bool {
+    let level = solver.level()
+    let span = solver.binary.spans[literal.id()]
+    let antecedent = because_one(literal)
+    let failed = assign_all(
+        solver.binary.words.view_of()[span.start.to_u64()..(span.start + span.len).to_u64()]
+        mut solver.assignment, level, antecedent
+    )
+    if failed.is_sentinel() { return true }
+    solver.set_conflict(failed, antecedent)
+    false
+}
+
+/// The first literal that is false, or `LITERAL_TRUE`.
+fn assign_all(codes: [u32], mut assignment: Assignment, level: u32, antecedent: Antecedent) -> Literal {
+    for code in codes {
+        let implied = Literal { code }
+        let value = assignment.value(implied.variable())
+        if value == VALUE_FREE {
+            assignment.put(implied, level, antecedent)
+        } else if value != implied.true_value() {
+            return implied
+        }
+    }
+    LITERAL_TRUE
+}
+
+fn Solver.propagate_ternary(mut solver: Solver, literal: Literal) -> bool {
+    let level = solver.level()
+    let span = solver.ternary.spans[literal.id()]
+    let at = span.start
+    let end = span.start + span.len
+    while at < end {
+        let first = Literal { code: solver.ternary.words[at] }
+        let second = Literal { code: solver.ternary.words[at + 1] }
+        at += 2
+        let first_value = solver.value(first.variable())
+        if first_value == first.true_value() { continue }
+        let second_value = solver.value(second.variable())
+        if second_value == second.true_value() { continue }
+        if first_value + second_value == 0 { continue }
+        if first_value == VALUE_FREE {
+            solver.assignment.put(first, level, because_two(literal, second.not()))
+        } else if second_value == VALUE_FREE {
+            solver.assignment.put(second, level, because_two(literal, first.not()))
+        } else {
+            solver.set_conflict(second, because_two(literal, first.not()))
+            return false
+        }
+    }
+    true
+}
+
+/// Two of the first three literals of a clause are watched, and one of them is now false. Finds another, or the other
+/// watched literal is implied.
+fn propagate_clauses(
+    mut words: Vec<u32>, mut watches: Lists, mut assignment: Assignment, literal: Literal, level: u32
+) -> ClauseConflict {
+    let list = literal.id()
+    let span = watches.spans[list]
+    let end = span.start + span.len
+    let kept = span.start
+    let at = span.start
+    let falsified = literal.not()
+    while at < end {
+        let code = watches.words[at]
+        at += 1
+        let reference = Reference { code }
+        let head = reference.offset() + CLAUSE_HEAD
+        let is_second: u32 = if words[head + 1] >> 1 == falsified.code >> 1 { 1 } else { 0 }
+        let other = literal_at(words, head + 1 - is_second)
+        let other_value = assignment.value(other.variable())
+        if other_value == other.true_value() {
+            watches.words[kept] = code
+            kept += 1
+            continue
+        }
+        let third = literal_at(words, head + 2)
+        let watched = third
+        if assignment.value(third.variable()) != third.false_value() {
+            words[head + 2] = falsified.code
+        } else {
+            watched = replace_from_tail(mut words, assignment, reference.offset(), falsified)
+        }
+        if !watched.is_sentinel() {
+            words[head + is_second] = watched.code
+            watches.push(watched.not().id(), code)
+            continue
+        }
+        watches.words[kept] = code
+        kept += 1
+        if other_value == VALUE_FREE {
+            assignment.put(other, level, because_of(reference))
+            continue
+        }
+        while at < end {
+            watches.words[kept] = watches.words[at]
+            kept += 1
+            at += 1
+        }
+        watches.spans[list].len = kept - span.start
+        return ClauseConflict { is_conflict: true, failed: other, reference }
+    }
+    watches.spans[list].len = kept - span.start
+    NO_CLAUSE_CONFLICT
+}
+
+/// Swaps a literal after the first three that is not false with `falsified` and gives it back, or `LITERAL_TRUE`.
+@inline
+fn replace_from_tail(mut words: Vec<u32>, assignment: Assignment, clause: u32, falsified: Literal) -> Literal {
+    let local = words[clause]
+    if local & CLAUSE_LONG == 0 {
+        for i in 0u32..2 {
+            let candidate = literal_at(words, clause + i)
+            if assignment.value(candidate.variable()) != candidate.false_value() {
+                words[clause + i] = falsified.code
+                return candidate
+            }
+        }
+        return LITERAL_TRUE
+    }
+    let start = clause + CLAUSE_TAIL
+    let end = clause + CLAUSE_HEAD + (local >> CLAUSE_SIZE_SHIFT)
+    let first = start + words[clause + CLAUSE_SEARCH]
+    let at = first
+    while at < end {
+        let candidate = literal_at(words, at)
+        if assignment.value(candidate.variable()) != candidate.false_value() {
+            words[at] = falsified.code
+            words[clause + CLAUSE_SEARCH] = at + 1 - start
+            return candidate
+        }
+        at += 1
+    }
+    at = start
+    while at < first {
+        let candidate = literal_at(words, at)
+        if assignment.value(candidate.variable()) != candidate.false_value() {
+            words[at] = falsified.code
+            words[clause + CLAUSE_SEARCH] = at + 1 - start
+            return candidate
+        }
+        at += 1
+    }
+    LITERAL_TRUE
+}
+
+/// What a constraint says after one of its literals became true.
+@derive(Copy)
+pub struct Reaction {
+    pub is_ok: bool
+    pub keeps_watch: bool = true
+}
+
+fn Solver.propagate_constraints(mut solver: Solver, literal: Literal) -> bool {
+    let list = literal.id()
+    let index: u32 = 0
+    let kept: u32 = 0
+    let count = solver.other_watches.spans[list].len
+    let is_ok = true
+    while index < count {
+        let start = solver.other_watches.spans[list].start
+        let code = solver.other_watches.words[start + index]
+        let data = solver.other_watches.words[start + index + 1]
+        index += 2
+        let reaction = Reaction { is_ok: true, keeps_watch: true }
+        if is_ok { reaction = propagate_constraint(mut solver, Reference { code }, literal, mut data) }
+        is_ok = is_ok && reaction.is_ok
+        if !reaction.keeps_watch { continue }
+        // Other lists may have grown and moved this one is not among them, but its buffer may be another.
+        start = solver.other_watches.spans[list].start
+        solver.other_watches.words[start + kept] = code
+        solver.other_watches.words[start + kept + 1] = data
+        kept += 2
+    }
+    solver.other_watches.truncate(list, kept)
+    is_ok
+}

@@ -1,0 +1,84 @@
+/// From the problem to the start of search: the solver learns about variables, then about constraints.
+namespace clok.solve
+
+/// After all variables of the problem are known. Constraints can be added from here on.
+pub fn Solver.start_constraints(mut solver: Solver) {
+    let count = solver.variables.len().to_u32()
+    solver.binary.resize(count * 2)
+    solver.ternary.resize(count * 2)
+    solver.resize_variables(count)
+}
+
+fn Solver.resize_variables(mut solver: Solver, count: u32) {
+    solver.assignment.resize(count)
+    solver.clause_watches.resize(count * 2)
+    solver.other_watches.resize(count * 2)
+    solver.order.resize(count)
+}
+
+/// Variables that were added after `start_constraints`.
+fn Solver.acquire_variable(mut solver: Solver, variable: u32) {
+    if solver.has_variable(variable) || solver.is_setup_done { return }
+    solver.start_constraints()
+}
+
+/// A variable that only this solver knows. It is false unless something needs it.
+pub fn Solver.push_auxiliary(mut solver: Solver) -> u32 {
+    let variable = solver.assignment.variables_len()
+    solver.resize_variables(variable + 1)
+    solver.assignment.set_phase(variable, PHASE_DEFAULT, VALUE_FALSE)
+    if solver.order.kind != ORDER_NONE { solver.order.update(variable) }
+    variable
+}
+
+/// Whether clauses go to the preprocessor instead of into the solver.
+@inline
+fn Solver.collects_clauses(solver: Solver) -> bool { solver.preprocessor.is_active && !solver.is_setup_done }
+
+pub fn Solver.add_fact(mut solver: Solver, literal: Literal) -> bool {
+    solver.acquire_variable(literal.variable())
+    solver.force(literal, NO_ANTECEDENT)
+}
+
+/// All constraints are known. False if there is a conflict without any assumption.
+pub fn Solver.finish_constraints(mut solver: Solver) -> bool {
+    assert !solver.is_setup_done
+    solver.order.domain.simplify()
+    solver.setup_variables = solver.problem_variables()
+    let is_ok = !solver.has_conflict() && solver.finish_setup()
+    solver.setup_binary = solver.binary_count[0] + solver.binary_count[1]
+    solver.setup_ternary = solver.ternary_count[0] + solver.ternary_count[1]
+    solver.setup_constraints = solver.setup_binary + solver.setup_ternary + solver.constraints.len().to_u32()
+    solver.setup_complexity = solver.problem_complexity()
+    solver.top_level_len = solver.assignment.front
+    solver.is_setup_done = true
+    if !is_ok { solver.set_stop_conflict() }
+    is_ok
+}
+
+fn Solver.finish_setup(mut solver: Solver) -> bool {
+    if solver.unfounded.is_active && !init_unfounded(mut solver) { return false }
+    if solver.acyclicity.is_active && !init_acyclicity(mut solver) { return false }
+    if solver.preprocessor.is_active {
+        solver.preprocessor.is_active = false
+        if !solver.preprocess() { return false }
+    }
+    solver.finish_order()
+    if solver.settings.is_sign_fixed { solver.fix_signs() }
+    solver.has_propagators = true
+    solver.propagate() && solver.simplify()
+}
+
+fn Solver.fix_signs(mut solver: Solver) {
+    for variable in 1..=solver.variables_len() {
+        let literal = solver.decision_literal(variable, 0)
+        solver.assignment.set_phase(variable, PHASE_USER, literal.true_value())
+    }
+}
+
+fn Solver.problem_complexity(solver: Solver) -> u32 {
+    if solver.frozen_count == 0 { return solver.setup_constraints }
+    let result = solver.setup_binary + solver.setup_ternary
+    for reference in solver.constraints { result += constraint_complexity(solver, reference) }
+    result
+}

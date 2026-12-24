@@ -1,0 +1,356 @@
+/// The domain heuristic: `#heuristic` directives change the level, factor, sign and score of variables.
+namespace clok.solve
+
+pub const MODIFIER_LEVEL: u32 = 0
+pub const MODIFIER_SIGN: u32 = 1
+pub const MODIFIER_FACTOR: u32 = 2
+pub const MODIFIER_INIT: u32 = 3
+/// Level and sign at once.
+pub const MODIFIER_TRUE: u32 = 4
+pub const MODIFIER_FALSE: u32 = 5
+
+/// Bits of `DomainDefaults.modifier` below 6.
+const DEFAULT_LEVEL: u32 = 1
+const DEFAULT_SIGN_POSITIVE: u32 = 2
+const DEFAULT_SIGN_NEGATIVE: u32 = 4
+const DEFAULT_INIT: u32 = 6
+const DEFAULT_FACTOR: u32 = 7
+
+pub const PREFER_ATOM: u32 = 0
+pub const PREFER_SCC: u32 = 1
+pub const PREFER_HCC: u32 = 2
+pub const PREFER_DISJUNCTIVE: u32 = 4
+pub const PREFER_MINIMIZE: u32 = 8
+pub const PREFER_SHOW: u32 = 16
+
+/// A `#heuristic` directive.
+@derive(Copy)
+pub struct DomainEntry {
+    pub variable: u32
+    pub modifier: u32
+    pub bias: i32
+    pub priority: u32
+    pub condition: Literal
+}
+
+/// An atom that `--dom-mod` applies to, why, and how strong that is.
+@derive(Copy)
+pub struct DomainDefault {
+    pub literal: Literal
+    pub preference: u32
+    pub strength: u32
+}
+
+const UNDO_END: u32 = U32_MAX
+
+@derive(Copy)
+struct DomainAction {
+    variable: u32
+    modifier: u32
+    bias: i32
+    priority: u32
+    /// The action to undo after this one.
+    undo: u32 = UNDO_END
+    /// The next action has the same condition.
+    has_next: bool = false
+}
+
+@derive(Copy)
+struct DomainFrame {
+    level: u32
+    /// The last action on that level.
+    head: u32 = UNDO_END
+}
+
+@derive(Copy)
+struct SavedScore {
+    variable: u32
+    score: f64
+}
+
+const NO_KEY: u32 = U32_MAX
+
+pub struct DomainOrder {
+    defaults: DomainDefaults
+    pub entries: Vec<DomainEntry>
+    pub default_atoms: Vec<DomainDefault>
+    /// By variable: `priorities` has four numbers for each key, one per modifier.
+    keys: Vec<u32>
+    priorities: Vec<u32>
+    is_signed: Vec<bool>
+    actions: Vec<DomainAction>
+    frames: Vec<DomainFrame>
+}
+
+fn DomainOrder.new(defaults: DomainDefaults) -> DomainOrder {
+    DomainOrder {
+        defaults, entries: [], default_atoms: [], keys: [], priorities: [], is_signed: [], actions: []
+        frames: [DomainFrame { level: 0 }]
+    }
+}
+
+fn DomainOrder.resize(mut domain: DomainOrder, count: u32) {
+    while domain.keys.len() < count {
+        domain.keys.push(NO_KEY)
+        domain.is_signed.push(false)
+    }
+}
+
+@inline
+fn DomainOrder.is_modified(domain: DomainOrder, variable: u32) -> bool { domain.keys[variable] != NO_KEY }
+
+pub fn DomainOrder.add(mut domain: DomainOrder, entry: DomainEntry) {
+    if entry.condition == LITERAL_FALSE { return }
+    if entry.modifier == MODIFIER_INIT && entry.condition != LITERAL_TRUE { return }
+    domain.entries.push(entry)
+}
+
+fn compare_entries(left: DomainEntry, right: DomainEntry) -> Ordering {
+    if left.condition != right.condition { return left.condition.id().cmp(right.condition.id()) }
+    left.variable.cmp(right.variable)
+}
+
+/// What several directives for the same variable and condition say together.
+struct MergedModifiers {
+    biases: [i32; 4] = [0, 0, 0, 0]
+    priorities: [u32; 4] = [0, 0, 0, 0]
+    is_set: [bool; 4] = [false, false, false, false]
+}
+
+fn MergedModifiers.merge(mut merged: MergedModifiers, modifier: u32, bias: i32, priority: u32) {
+    if priority < merged.priorities[modifier] { return }
+    merged.biases[modifier] = bias
+    merged.priorities[modifier] = priority
+    merged.is_set[modifier] = true
+}
+
+/// Sorts the directives and leaves the one with the highest priority of each kind.
+pub fn DomainOrder.simplify(mut domain: DomainOrder) {
+    domain.entries.sort_by(compare_entries)
+    let kept: Vec<DomainEntry> = []
+    let start: u64 = 0
+    while start < domain.entries.len() {
+        let first = domain.entries[start]
+        let end = start + 1
+        while end < domain.entries.len() && compare_entries(domain.entries[end], first) == .Equal { end += 1 }
+        if end - start == 1 {
+            kept.push(first)
+        } else {
+            push_merged(domain.entries.view_of()[start..end], mut kept)
+        }
+        start = end
+    }
+    domain.entries = move kept
+}
+
+fn push_merged(entries: [DomainEntry], mut kept: Vec<DomainEntry>) {
+    let merged = MergedModifiers {}
+    for entry in entries {
+        if entry.modifier < MODIFIER_TRUE {
+            merged.merge(entry.modifier, entry.bias, entry.priority)
+        } else {
+            merged.merge(MODIFIER_LEVEL, entry.bias, entry.priority)
+            merged.merge(MODIFIER_SIGN, if entry.modifier == MODIFIER_TRUE { 1 } else { -1 }, entry.priority)
+        }
+    }
+    let first = entries[0]
+    let sign = merged.biases[MODIFIER_SIGN]
+    let level_priority = merged.priorities[MODIFIER_LEVEL]
+    let is_both = merged.is_set[MODIFIER_LEVEL] && merged.is_set[MODIFIER_SIGN]
+    let from: u32 = 0
+    if is_both && sign != 0 && level_priority == merged.priorities[MODIFIER_SIGN] {
+        first.modifier = if sign > 0 { MODIFIER_TRUE } else { MODIFIER_FALSE }
+        first.bias = merged.biases[MODIFIER_LEVEL]
+        first.priority = level_priority
+        kept.push(first)
+        from = MODIFIER_SIGN + 1
+    }
+    for modifier in from..4 {
+        if !merged.is_set[modifier] { continue }
+        first.modifier = modifier
+        first.bias = merged.biases[modifier]
+        first.priority = merged.priorities[modifier]
+        kept.push(first)
+    }
+}
+
+/// Applies the directives without a condition and watches the conditions of the others.
+fn Solver.init_domain(mut solver: Solver) {
+    let saved: Vec<SavedScore> = []
+    let last_condition = LITERAL_TRUE
+    let keys_len = (solver.order.domain.priorities.len() / 4).to_u32()
+    for i in 0..solver.order.domain.entries.len() {
+        let entry = solver.order.domain.entries[i]
+        if solver.top_value(entry.variable) != VALUE_FREE || solver.is_false(entry.condition) { continue }
+        if solver.order.domain.keys[entry.variable] == NO_KEY {
+            solver.order.domain.keys[entry.variable] = keys_len
+            keys_len += 1
+            for _ in 0..4 { solver.order.domain.priorities.push(0) }
+        }
+        if entry.modifier < MODIFIER_TRUE {
+            solver.add_domain_action(entry, mut saved, mut last_condition)
+            continue
+        }
+        let level = entry
+        level.modifier = MODIFIER_LEVEL
+        solver.add_domain_action(level, mut saved, mut last_condition)
+        let sign = entry
+        sign.modifier = MODIFIER_SIGN
+        sign.bias = if entry.modifier == MODIFIER_TRUE { 1 } else { -1 }
+        solver.add_domain_action(sign, mut saved, mut last_condition)
+    }
+    for entry in saved {
+        solver.order.scores[entry.variable] = solver.order.scores[entry.variable] + entry.score
+    }
+    if solver.order.domain.defaults.modifier == 0 { return }
+    for i in 0..solver.order.domain.default_atoms.len() {
+        solver.add_default(solver.order.domain.default_atoms[i], keys_len + 1)
+    }
+}
+
+fn Solver.add_domain_action(
+    mut solver: Solver, entry: DomainEntry, mut saved: Vec<SavedScore>, mut last_condition: Literal
+) {
+    let condition_value = solver.top_value(entry.condition.variable())
+    let is_static = entry.condition == LITERAL_TRUE || condition_value == entry.condition.true_value()
+    let slot = solver.order.domain.keys[entry.variable] * 4 + entry.modifier
+    if entry.priority < solver.order.domain.priorities[slot] { return }
+    if !is_static && entry.modifier == MODIFIER_INIT { return }
+    if entry.modifier == MODIFIER_INIT {
+        let is_saved = false
+        for other in saved { is_saved = is_saved || other.variable == entry.variable }
+        if !is_saved {
+            saved.push(SavedScore { variable: entry.variable, score: solver.order.scores[entry.variable] })
+        }
+    }
+    let action = DomainAction {
+        variable: entry.variable, modifier: entry.modifier, bias: entry.bias, priority: entry.priority
+    }
+    if entry.modifier == MODIFIER_SIGN && entry.bias != 0 {
+        action.bias = (if entry.bias > 0 { VALUE_TRUE } else { VALUE_FALSE }).to_i32()
+    }
+    if is_static {
+        solver.apply_domain_action(mut action)
+        if entry.modifier == MODIFIER_SIGN { solver.order.domain.is_signed[entry.variable] = true }
+        return
+    }
+    let count = solver.order.domain.actions.len()
+    if entry.condition != last_condition {
+        last_condition = entry.condition
+        solver.watch(entry.condition, reference_of(KIND_DOMAIN, 0), count.to_u32())
+    } else {
+        solver.order.domain.actions[count - 1].has_next = true
+    }
+    solver.order.domain.actions.push(action)
+}
+
+/// Swaps what the action says with what holds now, so that applying it again undoes it.
+fn Solver.apply_domain_action(mut solver: Solver, mut action: DomainAction) {
+    let variable = action.variable
+    let slot = solver.order.domain.keys[variable] * 4 + action.modifier
+    let priority = solver.order.domain.priorities[slot]
+    solver.order.domain.priorities[slot] = action.priority
+    action.priority = priority
+    match action.modifier {
+        MODIFIER_INIT => { solver.order.scores[variable] = action.bias.to_f64() }
+        MODIFIER_FACTOR => {
+            let factor = solver.order.factors[variable]
+            solver.order.factors[variable] = action.bias.to_i16()
+            action.bias = factor.to_i32()
+        }
+        MODIFIER_LEVEL => {
+            let level = solver.order.levels[variable]
+            solver.order.levels[variable] = action.bias.to_i16()
+            action.bias = level.to_i32()
+            if solver.order.is_queued(variable) { solver.order.update(variable) }
+        }
+        _ => {
+            let phase = solver.assignment.phase(variable) & 3
+            solver.assignment.set_phase(variable, PHASE_USER, action.bias.to_u32())
+            action.bias = phase.to_i32()
+        }
+    }
+}
+
+fn Solver.add_default(mut solver: Solver, atom: DomainDefault, first_key: u32) {
+    let variable = atom.literal.variable()
+    let key = first_key
+    let preference = atom.preference
+    while preference > 1 {
+        preference = preference >> 1
+        key += 1
+    }
+    if solver.value(variable) != VALUE_FREE || solver.order.domain.keys[variable] < key { return }
+    let modifier = solver.order.domain.defaults.modifier
+    let strength = std.num.max(atom.strength, 1).to_i32()
+    if solver.order.domain.keys[variable] > key {
+        if modifier == DEFAULT_INIT {
+            solver.order.scores[variable] = solver.order.scores[variable] + (strength * 100).to_f64()
+        } else if modifier == DEFAULT_FACTOR {
+            let more = 1 + (if strength > 3 { 1 } else { 0 }) + (if strength > 15 { 1 } else { 0 })
+            solver.order.factors[variable] = solver.order.factors[variable] + more
+        } else if modifier & DEFAULT_LEVEL != 0 {
+            solver.order.levels[variable] = solver.order.levels[variable] + strength.to_i16()
+        }
+    }
+    if modifier < DEFAULT_INIT && modifier & (DEFAULT_SIGN_POSITIVE | DEFAULT_SIGN_NEGATIVE) != 0 {
+        solver.add_default_sign(atom.literal, key)
+    }
+    solver.order.domain.keys[variable] = key
+}
+
+fn Solver.add_default_sign(mut solver: Solver, literal: Literal, key: u32) {
+    let variable = literal.variable()
+    let is_positive = solver.order.domain.defaults.modifier & DEFAULT_SIGN_POSITIVE != 0
+    let before = solver.assignment.phase(variable) & 3
+    let after = if is_positive { literal.true_value() } else { literal.false_value() }
+    let is_signed = solver.order.domain.is_signed[variable]
+    if before == VALUE_FREE || (is_signed && key != solver.order.domain.keys[variable]) {
+        solver.assignment.set_phase(variable, PHASE_USER, after)
+        solver.order.domain.is_signed[variable] = true
+    } else if is_signed && before != after {
+        solver.assignment.set_phase(variable, PHASE_USER, VALUE_FREE)
+        solver.order.domain.is_signed[variable] = false
+    }
+}
+
+/// The condition of the actions from `first` on is true now.
+fn propagate_domain(mut solver: Solver, first: u32) {
+    let level = solver.level()
+    let index = first
+    while true {
+        let action = solver.order.domain.actions[index]
+        let slot = solver.order.domain.keys[action.variable] * 4 + action.modifier
+        let is_stronger = action.priority >= solver.order.domain.priorities[slot]
+        if solver.value(action.variable) == VALUE_FREE && is_stronger {
+            solver.apply_domain_action(mut action)
+            let last = solver.order.domain.frames.len() - 1
+            if solver.order.domain.frames[last].level != level {
+                solver.add_undo(level, reference_of(KIND_DOMAIN, 0))
+                solver.order.domain.frames.push(DomainFrame { level })
+                last += 1
+            }
+            action.undo = solver.order.domain.frames[last].head
+            solver.order.domain.frames[last].head = index
+            solver.order.domain.actions[index] = action
+        }
+        if !action.has_next { return }
+        index += 1
+    }
+}
+
+fn undo_domain(mut solver: Solver) {
+    while true {
+        let last = solver.order.domain.frames.len() - 1
+        let frame = solver.order.domain.frames[last]
+        if frame.level < solver.level() || last == 0 { return }
+        let index = frame.head
+        while index != UNDO_END {
+            let action = solver.order.domain.actions[index]
+            solver.apply_domain_action(mut action)
+            solver.order.domain.actions[index] = action
+            index = action.undo
+        }
+        solver.order.domain.frames.truncate(last)
+    }
+}

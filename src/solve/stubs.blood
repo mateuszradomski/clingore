@@ -1,0 +1,39 @@
+namespace clok.solve
+
+pub struct Minimize { pub is_active: bool = false }
+pub struct Cores { pub is_active: bool = false }
+pub struct Unfounded { pub is_active: bool = false }
+pub struct Acyclicity { pub is_active: bool = false }
+pub struct Enumeration { pub is_active: bool = false }
+pub struct Tester { pub is_active: bool = false }
+pub struct Preprocessor { pub is_active: bool = false }
+fn Preprocessor.add_clause(mut p: Preprocessor, literals: [Literal]) {}
+fn Preprocessor.has_eliminated(p: Preprocessor) -> bool { false }
+fn Preprocessor.extend_model(mut p: Preprocessor, mut model: Vec<u8>) {}
+fn Solver.preprocess(mut solver: Solver) -> bool { true }
+fn Solver.is_interrupted(solver: Solver) -> bool { false }
+fn propagate_minimize(mut solver: Solver, literal: Literal, data: u32) -> Reaction { assert false }
+fn propagate_cores(mut solver: Solver, literal: Literal, data: u32) -> Reaction { assert false }
+fn propagate_unfounded_watch(mut solver: Solver, literal: Literal, data: u32) -> Reaction { assert false }
+fn propagate_acyclicity_watch(mut solver: Solver, literal: Literal, data: u32) -> Reaction { assert false }
+fn propagate_tester_watch(mut solver: Solver, index: u32, literal: Literal, data: u32) -> Reaction { assert false }
+fn push_minimize_reason(solver: Solver, antecedent: Antecedent, literal: Literal, mut out: Vec<Literal>) {}
+fn push_cores_reason(solver: Solver, antecedent: Antecedent, literal: Literal, mut out: Vec<Literal>) {}
+fn push_unfounded_reason(solver: Solver, mut out: Vec<Literal>) {}
+fn push_acyclicity_reason(solver: Solver, literal: Literal, mut out: Vec<Literal>) {}
+fn push_tester_reason(mut solver: Solver, index: u32, literal: Literal, mut out: Vec<Literal>) {}
+fn undo_minimize(mut solver: Solver) {}
+fn undo_cores(mut solver: Solver) {}
+fn undo_unfounded(mut solver: Solver) {}
+fn undo_acyclicity(mut solver: Solver) {}
+fn undo_tester(mut solver: Solver, index: u32) {}
+fn propagate_unfounded(mut solver: Solver) -> bool { true }
+fn propagate_acyclicity(mut solver: Solver) -> bool { true }
+fn propagate_tester(mut solver: Solver) -> bool { true }
+fn reset_unfounded(mut solver: Solver) {}
+fn reset_acyclicity(mut solver: Solver) {}
+fn simplify_minimize(mut solver: Solver) {}
+fn init_unfounded(mut solver: Solver) -> bool { true }
+fn init_acyclicity(mut solver: Solver) -> bool { true }
+fn is_unfounded_model(mut solver: Solver) -> bool { true }
+fn is_enumeration_model(mut solver: Solver) -> bool { true }

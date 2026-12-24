@@ -1,0 +1,318 @@
+/// The order in which variables are decided: those that took part in recent conflicts first (VSIDS).
+namespace clok.solve
+
+const NOT_QUEUED: u32 = U32_MAX
+const SCORE_LIMIT: f64 = 1e100
+/// The smallest normal number times 1e100, so that no positive score becomes 0.
+const SCORE_FLOOR: f64 = 2.2250738585072014e-308 * 1e100
+
+pub struct Order {
+    kind: u32
+    scores: Vec<f64>
+    /// By variable: how much more often it was positive in learned constraints.
+    occurrences: Vec<i32>
+    /// A binary heap of variables, the best first, and the position of each.
+    heap: Vec<u32>
+    positions: Vec<u32>
+    increment: f64 = 1.0
+    growth: f64
+    /// What makes variables more active, by bits `1 << TYPE_*`.
+    types: u32
+    score: u32
+    /// Of the domain heuristic: compared before the scores.
+    levels: Vec<i16>
+    factors: Vec<i16>
+    pub domain: DomainOrder
+}
+
+/// 92, 0.92 and 9200 mean the same.
+fn decay_fraction(decay: u32) -> f64 {
+    let fraction = if decay == 0 { 0.95 } else { decay.to_f64() }
+    while fraction > 1.0 { fraction = fraction / 10.0 }
+    fraction
+}
+
+pub fn Order.new(settings: Settings) -> Order {
+    let types: u32 = 0
+    if settings.score_other >= OTHER_LOOP { types = types | 1 << TYPE_LOOP }
+    if settings.score_other == OTHER_ALL { types = types | 1 << TYPE_OTHER }
+    if settings.uses_moms { types = types | 1 << TYPE_STATIC }
+    if settings.score == SCORE_MIN { types = types | 1 << TYPE_CONFLICT }
+    Order {
+        kind: settings.order, scores: [], occurrences: [], heap: [], positions: []
+        growth: 1.0 / decay_fraction(settings.decay), types, score: settings.score, levels: [], factors: []
+        domain: DomainOrder.new(settings.domain)
+    }
+}
+
+/// Makes room for variables; those that are gone leave the queue.
+pub fn Order.resize(mut order: Order, count: u32) {
+    if order.kind == ORDER_NONE { return }
+    for variable in count..order.positions.len().to_u32() { order.remove(variable) }
+    while order.scores.len() < count {
+        order.scores.push(0.0)
+        order.occurrences.push(0)
+    }
+    while order.positions.len() < count { order.positions.push(NOT_QUEUED) }
+    if order.kind != ORDER_DOMAIN { return }
+    while order.levels.len() < count {
+        order.levels.push(0)
+        order.factors.push(1)
+    }
+    order.domain.resize(count)
+}
+
+@inline
+fn Order.is_better(order: Order, left: u32, right: u32) -> bool {
+    if order.kind == ORDER_DOMAIN && order.levels[left] != order.levels[right] {
+        return order.levels[left] > order.levels[right]
+    }
+    order.scores[left] > order.scores[right]
+}
+
+fn Order.sift_up(mut order: Order, position: u32) {
+    let at = position
+    let variable = order.heap[at]
+    while at != 0 {
+        let parent = (at - 1) >> 1
+        let other = order.heap[parent]
+        if !order.is_better(variable, other) { break }
+        order.heap[at] = other
+        order.positions[other] = at
+        at = parent
+    }
+    order.heap[at] = variable
+    order.positions[variable] = at
+}
+
+fn Order.sift_down(mut order: Order, position: u32) {
+    let at = position
+    let variable = order.heap[at]
+    let count = order.heap.len().to_u32()
+    while at * 2 + 1 < count {
+        let child = at * 2 + 1
+        if child + 1 < count && order.is_better(order.heap[child + 1], order.heap[child]) { child += 1 }
+        let other = order.heap[child]
+        if !order.is_better(other, variable) { break }
+        order.heap[at] = other
+        order.positions[other] = at
+        at = child
+    }
+    order.heap[at] = variable
+    order.positions[variable] = at
+}
+
+@inline
+fn Order.is_queued(order: Order, variable: u32) -> bool { order.positions[variable] != NOT_QUEUED }
+
+fn Order.push(mut order: Order, variable: u32) {
+    let position = order.heap.len().to_u32()
+    order.positions[variable] = position
+    order.heap.push(variable)
+    order.sift_up(position)
+}
+
+fn Order.pop(mut order: Order) {
+    let first = order.heap[0]
+    let count = order.heap.len() - 1
+    let last = order.heap[count]
+    order.heap[0] = last
+    order.positions[last] = 0
+    order.positions[first] = NOT_QUEUED
+    order.heap.truncate(count)
+    if count > 1 { order.sift_down(0) }
+}
+
+/// After the score or level changed in either direction.
+fn Order.update(mut order: Order, variable: u32) {
+    if !order.is_queued(variable) {
+        order.push(variable)
+        return
+    }
+    order.sift_up(order.positions[variable])
+    order.sift_down(order.positions[variable])
+}
+
+fn Order.remove(mut order: Order, variable: u32) {
+    if !order.is_queued(variable) { return }
+    let position = order.positions[variable]
+    let count = order.heap.len() - 1
+    let last = order.heap[count]
+    order.heap[position] = last
+    order.positions[last] = position
+    order.heap.truncate(count)
+    order.positions[variable] = NOT_QUEUED
+    if count > 1 && position != count {
+        order.sift_up(position)
+        order.sift_down(order.positions[last])
+    }
+}
+
+fn Order.clear_queue(mut order: Order) {
+    order.heap.clear()
+    for i in 0..order.positions.len() { order.positions[i] = NOT_QUEUED }
+}
+
+@inline
+pub fn Order.bump(mut order: Order, variable: u32, factor: f64) {
+    if order.kind == ORDER_NONE { return }
+    let scaled = factor
+    if order.kind == ORDER_DOMAIN && order.factors[variable] != 1 {
+        scaled = order.factors[variable].to_f64() * factor
+    }
+    let before = order.scores[variable]
+    let after = before + scaled * order.increment
+    order.scores[variable] = after
+    if after > SCORE_LIMIT { order.normalize() }
+    if !order.is_queued(variable) { return }
+    if after >= before {
+        order.sift_up(order.positions[variable])
+    } else {
+        order.sift_down(order.positions[variable])
+    }
+}
+
+@inline(never)
+fn Order.normalize(mut order: Order) {
+    order.increment = order.increment * 1e-100
+    for i in 0..order.scores.len() {
+        let score = order.scores[i]
+        if score > 0.0 { score = (score + SCORE_FLOOR) * 1e-100 }
+        order.scores[i] = score
+    }
+}
+
+/// A constraint was learned.
+pub fn Order.add_constraint(mut order: Order, literals: [Literal], kind: u32) {
+    if kind == TYPE_STATIC || order.kind == ORDER_NONE { return }
+    let is_active = order.types >> kind & 1 != 0
+    for literal in literals {
+        let variable = literal.variable()
+        order.occurrences[variable] = order.occurrences[variable] + (if literal.is_negative() { -1 } else { 1 })
+        if is_active { order.bump(variable, 1.0) }
+    }
+    if kind == TYPE_CONFLICT { order.increment = order.increment * order.growth }
+}
+
+/// Conflict analysis resolves with a reason over `resolved`.
+pub fn Order.update_reason(mut order: Order, assignment: Assignment, literals: [Literal], resolved: Literal) {
+    if order.score > SCORE_MIN {
+        let counts_twice = order.score == SCORE_MULTISET
+        for literal in literals {
+            let is_seen = assignment.assigned[literal.variable()] & literal.true_value() << 2 != 0
+            if counts_twice || !is_seen { order.bump(literal.variable(), 1.0) }
+        }
+    }
+    if order.score & 1 != 0 && resolved.variable() != 0 { order.bump(resolved.variable(), 1.0) }
+}
+
+/// The trail from `start` on is about to become free.
+pub fn Order.undo_until(mut order: Order, assignment: Assignment, start: u32) {
+    if order.kind == ORDER_NONE { return }
+    for i in start..assignment.trail.len().to_u32() {
+        let variable = assignment.trail[i].variable()
+        if !order.is_queued(variable) { order.push(variable) }
+    }
+}
+
+/// The trail from `start` on is true for good.
+pub fn Order.simplify(mut order: Order, assignment: Assignment, start: u32) {
+    if order.kind == ORDER_NONE { return }
+    for i in start..assignment.trail.len().to_u32() { order.remove(assignment.trail[i].variable()) }
+}
+
+/// Makes a decision. False if all variables are decided.
+pub fn Solver.decide(mut solver: Solver) -> bool {
+    if solver.free_len() == 0 { return false }
+    let variable: u32 = 1
+    if solver.order.kind == ORDER_NONE {
+        while solver.value(variable) != VALUE_FREE { variable += 1 }
+        return solver.assume(solver.decision_literal(variable, 0))
+    }
+    while solver.value(solver.order.heap[0]) != VALUE_FREE { solver.order.pop() }
+    variable = solver.order.heap[0]
+    let literal = solver.decision_literal(variable, solver.order.occurrences[variable])
+    if solver.order.kind == ORDER_DOMAIN && solver.order.domain.is_modified(variable) {
+        solver.statistics.domain_choices += 1
+    }
+    solver.assume(literal)
+}
+
+/// The best of some literals.
+pub fn Solver.select_from(solver: Solver, literals: [Literal]) -> Literal {
+    let best = literals[0]
+    if solver.order.kind == ORDER_NONE { return best }
+    for literal in literals {
+        if solver.order.is_better(literal.variable(), best.variable()) { best = literal }
+    }
+    best
+}
+
+/// The variable with the sign to try first. `occurrences` is how much more often it was positive.
+pub fn Solver.decision_literal(mut solver: Solver, variable: u32, occurrences: i32) -> Literal {
+    let phase = solver.assignment.phase(variable)
+    if occurrences != 0 && phase & 0x3F == 0 { return literal_of(variable, occurrences < 0) }
+    if phase != 0 { return literal_of(variable, is_false_phase(phase)) }
+    match solver.settings.sign {
+        SIGN_POSITIVE => positive(variable)
+        SIGN_NEGATIVE => negative(variable)
+        SIGN_RANDOM => literal_of(variable, solver.random_fraction() < 0.5)
+        _ => literal_of(variable, solver.flags_of(variable) & VARIABLE_BODY == 0)
+    }
+}
+
+/// Whether the first phase that is set is false: the lowest bit of a pair means true.
+fn is_false_phase(phase: u32) -> bool { phase.trailing_zeros() & 1 != 0 }
+
+/// The scores at the start: how much a decision would decide.
+pub fn Solver.finish_order(mut solver: Solver) {
+    if solver.order.kind == ORDER_NONE { return }
+    solver.order.clear_queue()
+    if solver.settings.uses_moms { solver.init_scores() }
+    if solver.order.kind == ORDER_DOMAIN { solver.init_domain() }
+    for variable in 1..=solver.variables_len() {
+        if solver.value(variable) != VALUE_FREE { continue }
+        if !solver.order.is_queued(variable) { solver.order.push(variable) }
+    }
+}
+
+fn Solver.init_scores(mut solver: Solver) {
+    let score_max: f64 = 0.0
+    for variable in 1..=solver.variables_len() {
+        if solver.value(variable) != VALUE_FREE || solver.order.scores[variable] != 0.0 { continue }
+        let score = solver.moms_score(variable).to_f64()
+        score_max = std.num.max(score_max, score)
+        if score != 0.0 { solver.order.scores[variable] = -score }
+    }
+    for variable in 1..=solver.variables_len() {
+        let score = solver.order.scores[variable]
+        if score < 0.0 { solver.order.scores[variable] = -score / score_max }
+    }
+}
+
+@overflow(wrap)
+fn Solver.moms_score(mut solver: Solver, variable: u32) -> u32 {
+    let first = solver.watches_len(positive(variable))
+    let second = solver.watches_len(negative(variable))
+    if solver.binary_count[0] + solver.binary_count[1] > 0 {
+        first = solver.count_implied(positive(variable))
+        second = solver.count_implied(negative(variable))
+    }
+    (first * second << 10) + first + second
+}
+
+/// How many free literals the binary clauses of a literal imply, up to the first conflict.
+fn Solver.count_implied(mut solver: Solver, literal: Literal) -> u32 {
+    let id = literal.id()
+    if id >= solver.binary.spans.len() { return 0 }
+    let start = solver.assignment.trail.len()
+    solver.assignment.put(literal, 0, NO_ANTECEDENT)
+    let span = solver.binary.spans[id]
+    let _ = assign_all(
+        solver.binary.words.view_of()[span.start.to_u64()..(span.start + span.len).to_u64()]
+        mut solver.assignment, 0, NO_ANTECEDENT
+    )
+    let count = (solver.assignment.trail.len() - start - 1).to_u32()
+    while solver.assignment.trail.len() > start { solver.assignment.undo_last() }
+    count
+}

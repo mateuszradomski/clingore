@@ -1,0 +1,375 @@
+/// The search loop: decide, propagate, learn; and when to restart and to forget.
+namespace clok.solve
+
+@derive(Copy)
+struct SearchLimits {
+    /// How many conflicts there were since `used` was 0.
+    used: u64 = 0
+    conflicts: u64 = U64_MAX
+    restart_conflicts: u64 = U64_MAX
+    is_restart_local: bool = false
+    learnts: u32 = U32_MAX
+}
+
+fn Solver.is_restart_reached(solver: Solver, limits: SearchLimits) -> bool {
+    let is_global = !limits.is_restart_local || solver.conflict_stamps.is_empty()
+    let count = if is_global {
+        limits.used
+    } else {
+        solver.conflict_stamps[solver.conflict_stamps.len() - 1].to_u64()
+    }
+    count >= limits.restart_conflicts || solver.limiter.is_reached()
+}
+
+fn Solver.is_reduce_reached(solver: Solver, limits: SearchLimits) -> bool { solver.learnts.len() > limits.learnts }
+
+/// Adds conflicts to the current level, and those of the levels above it that are gone.
+fn Solver.stamp_level(mut solver: Solver, conflicts: u32) {
+    let count = conflicts
+    while solver.conflict_stamps.len() > solver.level() + 1 {
+        let last = solver.conflict_stamps.len() - 1
+        count += solver.conflict_stamps[last]
+        solver.conflict_stamps.truncate(last)
+    }
+    while solver.conflict_stamps.len() < solver.level() + 1 { solver.conflict_stamps.push(0) }
+    let last = solver.conflict_stamps.len() - 1
+    solver.conflict_stamps[last] = solver.conflict_stamps[last] + count
+}
+
+/// Searches for a model until a limit is reached. `VALUE_FREE` if one was, `VALUE_FALSE` if there is no model.
+fn Solver.search(mut solver: Solver, mut limits: SearchLimits, random_probability: f64) -> u32 {
+    solver.lower_bound = I64_MIN
+    solver.lower_level = 0
+    if limits.is_restart_local && solver.level() == solver.root_level {
+        solver.conflict_stamps.clear()
+        for _ in 0..=solver.level() { solver.conflict_stamps.push(0) }
+    }
+    while true {
+        let is_conflict = solver.has_conflict() || !solver.propagate() || !solver.simplify()
+        while true {
+            if is_conflict {
+                let result = solver.resolve_conflicts(mut limits)
+                if result != VALUE_TRUE { return result }
+            }
+            if !solver.decide_next(random_probability) { break }
+            is_conflict = !solver.propagate()
+        }
+        if solver.is_model() { break }
+    }
+    solver.store_model()
+    VALUE_TRUE
+}
+
+/// `VALUE_TRUE` if search can go on.
+fn Solver.resolve_conflicts(mut solver: Solver, mut limits: SearchLimits) -> u32 {
+    let count: u32 = 1
+    while solver.resolve_conflict() && !solver.propagate() { count += 1 }
+    limits.used += count.to_u64()
+    if limits.is_restart_local { solver.stamp_level(count) }
+    if solver.has_conflict() || (solver.level() == 0 && !solver.simplify()) { return VALUE_FALSE }
+    if solver.free_len() == 0 { return VALUE_TRUE }
+    if limits.used >= limits.conflicts || solver.is_restart_reached(limits) { return VALUE_FREE }
+    if solver.is_reduce_reached(limits) { VALUE_FREE } else { VALUE_TRUE }
+}
+
+fn Solver.decide_next(mut solver: Solver, random_probability: f64) -> bool {
+    if random_probability <= 0.0 || solver.random_fraction() >= random_probability { return solver.decide() }
+    if solver.free_len() == 0 { return false }
+    let count = solver.variables_len() + 1
+    let variable = solver.random_below(count)
+    while solver.value(variable) != VALUE_FREE {
+        variable += 1
+        if variable == count { variable = 1 }
+    }
+    let literal = solver.decision_literal(variable, 0)
+    solver.assume(literal)
+}
+
+fn Solver.is_model(mut solver: Solver) -> bool {
+    if solver.has_conflict() { return false }
+    if solver.unfounded.is_active && !is_unfounded_model(mut solver) { return false }
+    !solver.enumeration.is_active || is_enumeration_model(mut solver)
+}
+
+fn Solver.store_model(mut solver: Solver) {
+    solver.model.clear()
+    for assigned in solver.assignment.assigned { solver.model.push((assigned & 3).to_u8()) }
+    if solver.preprocessor.has_eliminated() { solver.preprocessor.extend_model(mut solver.model) }
+}
+
+/// What remains of a search between models.
+pub struct Search {
+    /// Schedules as far as they got.
+    reduce_conflicts: Schedule
+    reduce_growth: Schedule
+    grow_next: u64
+    learnt_max: f64
+    learnt_high: f64
+    reduce_extra: u32
+    pinned: u32 = 0
+    restarts: u32 = 0
+    should_reset: bool = false
+}
+
+fn Solver.problem_size(solver: Solver) -> u32 {
+    let constraints = solver.setup_constraints
+    let variables = solver.setup_variables
+    let estimate = solver.settings.reduce_estimate
+    if estimate == ESTIMATE_DYNAMIC && solver.frozen_count > 0 {
+        let low = std.num.min(variables, constraints)
+        let high = std.num.max(variables, constraints)
+        return if high > low.to_u64() * 10 { high } else { low }
+    }
+    if estimate == ESTIMATE_COMPLEXITY { return solver.setup_complexity }
+    if estimate == ESTIMATE_VARIABLES { variables } else { constraints }
+}
+
+fn scaled_limit(base: u32, factor: f64, low: u32, high: u32) -> u32 {
+    let limit = if factor != 0.0 {
+        std.num.min(base.to_f64() * factor, U32_MAX.to_f64()).to_u32()
+    } else {
+        U32_MAX
+    }
+    if limit < low { return low }
+    if limit > high { high } else { limit }
+}
+
+/// A schedule without a base that is not turned off grows with each restart.
+fn is_default_schedule(schedule: Schedule) -> bool { schedule.base == 0 && schedule.kind == SCHEDULE_ARITHMETIC }
+
+pub fn Search.new(mut solver: Solver) -> Search {
+    let settings = solver.settings
+    let base = solver.problem_size()
+    let low = settings.learnt_max
+    let high = settings.learnt_max
+    if settings.reduce_growth.base != 0 || is_default_schedule(settings.reduce_growth) {
+        low = scaled_limit(base, settings.learnt_first_fraction, settings.learnt_first_min, settings.learnt_first_max)
+        low = std.num.min(low, settings.learnt_max)
+        high = scaled_limit(base, settings.learnt_factor_max, low, settings.learnt_max)
+    }
+    let search = Search {
+        reduce_conflicts: settings.reduce_conflicts, reduce_growth: settings.reduce_growth
+        grow_next: settings.reduce_growth.current(), learnt_max: low.to_f64(), learnt_high: high.to_f64()
+        reduce_extra: 0
+    }
+    if low < solver.learnts.len() {
+        let wanted = (solver.learnts.len() + settings.learnt_first_min.to_u64()).to_f64()
+        search.learnt_max = std.num.min(search.learnt_high, wanted)
+    }
+    if settings.reduce_conflicts.base != 0 {
+        search.reduce_extra = scaled_limit(
+            base, settings.learnt_first_fraction, settings.learnt_first_min, settings.learnt_first_max
+        )
+    }
+    if search.reduce_extra > 0 && settings.reduce_conflicts.kind != SCHEDULE_LUBY { search.adapt_reduce_schedule() }
+    if settings.dynamic_restarts.is_enabled { solver.limiter = Limiter.new(settings.dynamic_restarts) }
+    solver.statistics.last_restart = solver.statistics.analyzed
+    search
+}
+
+/// A small problem needs reductions earlier.
+fn Search.adapt_reduce_schedule(mut search: Search) {
+    let extra = search.reduce_extra
+    search.reduce_extra = 0
+    if extra >= search.reduce_conflicts.base { return }
+    let base = std.num.min(search.reduce_conflicts.base, std.num.max(extra, 5000))
+    if base != search.reduce_conflicts.base {
+        search.reduce_conflicts.grow = std.num.min(search.reduce_conflicts.grow, base.to_f64() / 2.0)
+    }
+    search.reduce_conflicts.base = base
+}
+
+/// What is left until the next event, in conflicts.
+@derive(Copy)
+struct ConflictLimits {
+    reduce: u64
+    grow: u64
+    restart: u64
+    global: u64
+}
+
+fn subtracted(limit: u64, count: u64) -> u64 { if limit == U64_MAX { limit } else { limit - count } }
+
+fn ConflictLimits.least(limits: ConflictLimits) -> u64 {
+    std.num.min(std.num.min(limits.reduce, limits.grow), std.num.min(limits.restart, limits.global))
+}
+
+fn ConflictLimits.subtract(mut limits: ConflictLimits, count: u64) {
+    limits.reduce = subtracted(limits.reduce, count)
+    limits.grow = subtracted(limits.grow, count)
+    limits.restart = subtracted(limits.restart, count)
+    limits.global = subtracted(limits.global, count)
+}
+
+/// `--solve-limit`.
+@derive(Copy)
+pub struct SolveLimits {
+    pub conflicts: u64 = U64_MAX
+    pub restarts: u64 = U64_MAX
+}
+
+/// Searches for the next model with restarts. `VALUE_FREE` if a limit was reached.
+pub fn Search.run(mut search: Search, mut solver: Solver, mut allowed: SolveLimits, reset_mode: u32) -> u32 {
+    if solver.has_conflict() && solver.level() == solver.root_level {
+        search.should_reset = search.should_reset || reset_mode & VALUE_FALSE != 0
+        return VALUE_FALSE
+    }
+    if search.should_reset { search = Search.new(mut solver) }
+    let settings = solver.settings
+    let restarts = settings.restarts
+    let growth = search.reduce_growth
+    if growth.base != 0 { growth = search.reduce_growth }
+    let limits = SearchLimits { is_restart_local: settings.are_restarts_local }
+    let has_restarts = !(search.restarts == U32_MAX && settings.restarts_on_model == RESTARTS_DISABLE)
+    if settings.dynamic_restarts.is_enabled && has_restarts {
+        limits.restart_conflicts = start_dynamic_restarts(mut solver, search.restarts == 0)
+    } else if has_restarts {
+        restarts.advance_to(if restarts.base != 0 { search.restarts } else { 0 })
+        limits.restart_conflicts = restarts.current()
+    }
+    let open = ConflictLimits {
+        reduce: added(search.reduce_conflicts.current(), search.reduce_extra), grow: search.grow_next
+        restart: U64_MAX, global: allowed.conflicts
+    }
+    let result = VALUE_FREE
+    while open.global > 0 {
+        open.restart = if limits.is_restart_local { U64_MAX } else { limits.restart_conflicts }
+        limits.used = 0
+        let more = if settings.does_glue_count { search.pinned.to_f64() } else { 0.0 }
+        limits.learnts = std.num.min(search.learnt_max + more, search.learnt_high).to_u32()
+        limits.conflicts = open.least()
+        assert limits.conflicts > 0
+        result = solver.search(mut limits, settings.random_probability)
+        let used = std.num.min(limits.used, limits.conflicts)
+        open.subtract(used)
+        if result != VALUE_FREE { break }
+        let is_restart = solver.is_restart_reached(limits)
+        if is_restart {
+            search.restart(mut solver, mut limits, mut restarts)
+            allowed.restarts = subtracted(allowed.restarts, 1)
+            if allowed.restarts == 0 { break }
+        } else if !limits.is_restart_local {
+            limits.restart_conflicts -= std.num.min(used, limits.restart_conflicts)
+        }
+        if open.reduce == 0 || solver.is_reduce_reached(limits) {
+            open.reduce = search.reduce(mut solver, limits, open.reduce == 0)
+        }
+        if open.grow == 0 || (is_default_schedule(growth) && is_restart) {
+            let step = if open.grow == 0 { growth.next() } else { limits.restart_conflicts }
+            if open.grow == 0 { open.grow = step }
+            search.grow(solver, step, mut growth, mut open)
+        }
+    }
+    solver.limiter.is_active = false
+    search.finish(solver, result, reset_mode, growth, open)
+    if allowed.conflicts != U64_MAX { allowed.conflicts = open.global }
+    result
+}
+
+fn added(limit: u64, extra: u32) -> u64 { if limit == U64_MAX { limit } else { limit + extra.to_u64() } }
+
+fn start_dynamic_restarts(mut solver: Solver, is_first: bool) -> u64 {
+    if is_first {
+        let factor = solver.settings.dynamic_restarts.factor.to_f32()
+        solver.limiter.reset_adjust(factor, LIMIT_BY_LBD, solver.limiter.limit)
+        solver.limiter.reset_run()
+    }
+    solver.limiter.is_active = true
+    let limit = solver.limiter.limit
+    (limit - std.num.min(solver.limiter.adjust_samples, limit - 1)).to_u64()
+}
+
+fn Search.finish(
+    mut search: Search, solver: Solver, result: u32, reset_mode: u32, growth: Schedule, open: ConflictLimits
+) {
+    let mode = solver.settings.restarts_on_model
+    if result == VALUE_TRUE && mode == RESTARTS_REPEAT { search.restarts = 0 }
+    if result == VALUE_TRUE && mode == RESTARTS_DISABLE { search.restarts = U32_MAX }
+    search.reduce_growth = growth
+    if result != VALUE_FREE && growth.base != 0 { search.grow_next = std.num.max(open.grow, 1) }
+    search.should_reset = reset_mode & result != 0
+}
+
+fn Search.restart(mut search: Search, mut solver: Solver, mut limits: SearchLimits, mut restarts: Schedule) {
+    let settings = solver.settings
+    search.restarts += 1
+    if settings.counter_restarts > 0 && search.restarts % settings.counter_restarts == 0 {
+        solver.bump_implied(settings.counter_bump)
+    }
+    limits.restart_conflicts = if settings.dynamic_restarts.is_enabled {
+        solver.limiter.restart(settings.dynamic_restarts.factor.to_f32()).to_u64()
+    } else {
+        restarts.next()
+    }
+    let _ = solver.undo_until_with(0, UNDO_DEFAULT)
+    solver.statistics.restarts += 1
+    solver.learned_info = with_bumped_activity(solver.learned_info)
+    if settings.reduce_on_restart_percent > 0 {
+        let fraction = settings.reduce_on_restart_percent.to_f32() / 100.0
+        search.pinned = solver.reduce_learnts(fraction, strategy_of(settings))
+    }
+    solver.statistics.last_restart = solver.statistics.analyzed
+}
+
+fn strategy_of(settings: Settings) -> ReduceStrategy {
+    ReduceStrategy {
+        algorithm: settings.reduce_algorithm, score: settings.reduce_score, glue: settings.glue
+        protected_lbd: settings.protected_lbd
+    }
+}
+
+/// Forgets learned constraints. How many conflicts there are until the next time.
+fn Search.reduce(mut search: Search, mut solver: Solver, limits: SearchLimits, is_scheduled: bool) -> u64 {
+    let settings = solver.settings
+    search.pinned = solver.reduce_learnts(settings.reduce_percent.to_f32() / 100.0, strategy_of(settings))
+    let next = if is_scheduled { search.reduce_conflicts.next() } else { search.reduce_conflicts.current() }
+    if solver.is_reduce_reached(limits) || search.pinned.to_f64() >= search.learnt_max {
+        search.pinned = search.pinned / 2
+        let _ = solver.reduce_learnts(0.5, ReduceStrategy {
+            algorithm: REDUCE_SORT, score: REDUCE_BY_BOTH, glue: 0, protected_lbd: 0
+        })
+        if solver.learnts.len() >= limits.learnts {
+            let more = std.num.max(100.0, solver.learnts.len().to_f64() / 10.0)
+            search.learnt_max = std.num.min(search.learnt_max + more, search.learnt_high)
+        }
+    }
+    added(next, search.reduce_extra)
+}
+
+fn Search.grow(mut search: Search, solver: Solver, step: u64, mut growth: Schedule, mut open: ConflictLimits) {
+    if solver.learnts.len().to_f64() + step.to_f64() > search.learnt_max {
+        search.learnt_max = search.learnt_max * solver.settings.learnt_grow
+    }
+    if search.learnt_max > search.learnt_high {
+        search.learnt_max = search.learnt_high
+        open.grow = U64_MAX
+        growth = SCHEDULE_NONE
+    }
+}
+
+/// Makes variables more active that long reasons imply (counter implication restarts).
+fn Solver.bump_implied(mut solver: Solver, factor: u32) {
+    if solver.level() == 0 { return }
+    let implied: Vec<WeightedLiteral> = []
+    let degree_max: u32 = 1
+    let at = solver.trail_len()
+    let stop = solver.level_start(1)
+    let reason: Vec<Literal> = []
+    while at > stop {
+        at -= 1
+        let literal = solver.assignment.trail[at]
+        let antecedent = solver.reason_of(literal)
+        if antecedent.is_null() || antecedent.tag() == TAG_BINARY { continue }
+        reason.clear()
+        solver.push_reason(antecedent, literal, mut reason, false)
+        let degree: u32 = 0
+        for other in reason {
+            if solver.level_of(other) != solver.level_of(literal) { degree += 1 }
+        }
+        if degree == 0 { continue }
+        implied.push(WeightedLiteral { literal, weight: degree.to_i32() })
+        degree_max = std.num.max(degree_max, degree)
+    }
+    let scale = factor.to_f64() / degree_max.to_f64()
+    for weighted in implied { solver.order.bump(weighted.literal.variable(), weighted.weight.to_f64() * scale) }
+}

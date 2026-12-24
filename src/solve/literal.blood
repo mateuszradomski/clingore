@@ -1,0 +1,197 @@
+/// The solver: a port of clasp 3.4.0 (the version in clingo 5.8.0), restricted to one thread and to answer set programs.
+/// clasp is Copyright (c) 2006-2024 Benjamin Kaufmann, distributed under the MIT License.
+///
+/// The port keeps clasp's order of variables, clauses, watches and decisions, so that it finds the same models in
+/// the same order with the same number of choices and conflicts. What looks arbitrary here is usually clasp's choice.
+namespace clok.solve
+
+/// A variable, its sign and a mark that belongs to whoever stores the literal. Equality ignores the mark.
+@derive(Copy)
+pub struct Literal {
+    /// `variable << 2 | is_negative << 1 | is_flagged`
+    pub code: u32
+}
+
+impl std.Eq for Literal {
+    @inline
+    fn eq(left: Literal, right: Literal) -> bool { left.code >> 1 == right.code >> 1 }
+}
+
+/// Variable 0 is always true.
+pub const LITERAL_TRUE: Literal = Literal { code: 0 }
+pub const LITERAL_FALSE: Literal = Literal { code: 2 }
+
+pub const VARIABLES_MAX: u32 = 1 << 30
+pub const U32_MAX: u32 = 0xFFFF_FFFF
+pub const U64_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFF
+pub const I64_MIN: i64 = std.i64.MIN
+pub const I64_MAX: i64 = std.i64.MAX
+
+/// Values of a variable, as in the low two bits of `Solver.assigned`.
+pub const VALUE_FREE: u32 = 0
+pub const VALUE_TRUE: u32 = 1
+pub const VALUE_FALSE: u32 = 2
+
+@inline
+pub fn positive(variable: u32) -> Literal { Literal { code: variable << 2 } }
+
+@inline
+pub fn negative(variable: u32) -> Literal { Literal { code: variable << 2 | 2 } }
+
+@inline
+pub fn literal_of(variable: u32, is_negative: bool) -> Literal {
+    Literal { code: variable << 2 | (if is_negative { 2 } else { 0 }) }
+}
+
+@inline
+pub fn Literal.variable(literal: Literal) -> u32 { literal.code >> 2 }
+
+@inline
+pub fn Literal.is_negative(literal: Literal) -> bool { literal.code & 2 != 0 }
+
+/// Counts literals from 0, for tables with an entry per literal.
+@inline
+pub fn Literal.id(literal: Literal) -> u32 { literal.code >> 1 }
+
+@inline
+pub fn literal_of_id(id: u32) -> Literal { Literal { code: id << 1 } }
+
+/// The complement, without the mark.
+@inline
+pub fn Literal.not(literal: Literal) -> Literal { Literal { code: (literal.code ^ 2) & 0xFFFF_FFFE } }
+
+/// The complement if `is_flipped`, without the mark.
+@inline
+pub fn Literal.flip_if(literal: Literal, is_flipped: bool) -> Literal {
+    if is_flipped { literal.not() } else { literal.unflagged() }
+}
+
+@inline
+pub fn Literal.is_flagged(literal: Literal) -> bool { literal.code & 1 != 0 }
+
+@inline
+pub fn Literal.flagged(literal: Literal) -> Literal { Literal { code: literal.code | 1 } }
+
+@inline
+pub fn Literal.unflagged(literal: Literal) -> Literal { Literal { code: literal.code & 0xFFFF_FFFE } }
+
+/// Whether it is about variable 0, which has a fixed value.
+@inline
+pub fn Literal.is_sentinel(literal: Literal) -> bool { literal.code < 4 }
+
+@inline
+pub fn Literal.true_value(literal: Literal) -> u32 { 1 + (literal.code >> 1 & 1) }
+
+@inline
+pub fn Literal.false_value(literal: Literal) -> u32 { 2 - (literal.code >> 1 & 1) }
+
+/// The order of ids.
+@inline
+pub fn Literal.is_before(left: Literal, right: Literal) -> bool { left.id() < right.id() }
+
+@derive(Copy)
+pub struct WeightedLiteral {
+    pub literal: Literal
+    pub weight: i32
+}
+
+/// Why a literal is true: nothing, one or two other literals, or a constraint.
+///
+/// A binary antecedent has the tag 2 and the id of its literal above bit 33, a ternary one the tag 1 and the second id
+/// above bit 2. A constraint has the tag 0, its reference above bit 2, and above bit 32 a number of its own choice.
+@derive(Copy, Eq)
+pub struct Antecedent { pub bits: u64 }
+
+pub const NO_ANTECEDENT: Antecedent = Antecedent { bits: 0 }
+
+pub const TAG_GENERIC: u64 = 0
+pub const TAG_TERNARY: u64 = 1
+pub const TAG_BINARY: u64 = 2
+
+@inline
+pub fn because_one(first: Literal) -> Antecedent {
+    Antecedent { bits: first.id().to_u64() << 33 | TAG_BINARY }
+}
+
+@inline
+pub fn because_two(first: Literal, second: Literal) -> Antecedent {
+    Antecedent { bits: first.id().to_u64() << 33 | second.id().to_u64() << 2 | TAG_TERNARY }
+}
+
+@inline
+pub fn because_of(reference: Reference) -> Antecedent { Antecedent { bits: reference.code.to_u64() << 2 } }
+
+@inline
+pub fn because_of_with(reference: Reference, data: u32) -> Antecedent {
+    Antecedent { bits: data.to_u64() << 32 | reference.code.to_u64() << 2 }
+}
+
+@inline
+pub fn Antecedent.is_null(antecedent: Antecedent) -> bool { antecedent.bits == 0 }
+
+@inline
+pub fn Antecedent.tag(antecedent: Antecedent) -> u64 { antecedent.bits & 3 }
+
+@inline
+pub fn Antecedent.first(antecedent: Antecedent) -> Literal { literal_of_id((antecedent.bits >> 33).to_u32()) }
+
+@inline
+pub fn Antecedent.second(antecedent: Antecedent) -> Literal {
+    literal_of_id((antecedent.bits >> 2).to_u32() & 0x7FFF_FFFF)
+}
+
+/// `NO_REFERENCE` for everything but a constraint.
+@inline
+pub fn Antecedent.reference(antecedent: Antecedent) -> Reference {
+    if antecedent.tag() != TAG_GENERIC { return NO_REFERENCE }
+    Reference { code: (antecedent.bits >> 2).to_u32() & 0x3FFF_FFFF }
+}
+
+@inline
+pub fn Antecedent.data(antecedent: Antecedent) -> u32 { (antecedent.bits >> 32).to_u32() }
+
+/// Names a constraint: its kind in the low four bits, and above them where it is.
+@derive(Copy, Eq)
+pub struct Reference { pub code: u32 }
+
+pub const NO_REFERENCE: Reference = Reference { code: 0 }
+pub const REFERENCE_INDEX_MAX: u32 = (1 << 26) - 1
+
+/// The index of these three is that of a block in `Solver.arena`.
+pub const KIND_CLAUSE: u32 = 1
+pub const KIND_LOOP: u32 = 2
+pub const KIND_WEIGHT: u32 = 3
+/// There is at most one of each of these.
+pub const KIND_MINIMIZE: u32 = 4
+pub const KIND_CORES: u32 = 5
+pub const KIND_ENUMERATION: u32 = 6
+pub const KIND_UNFOUNDED: u32 = 7
+pub const KIND_ACYCLICITY: u32 = 8
+pub const KIND_DOMAIN: u32 = 9
+/// The index is that in `Solver.testers`.
+pub const KIND_TESTER: u32 = 10
+
+@inline
+pub fn reference_of(kind: u32, index: u32) -> Reference {
+    assert index <= REFERENCE_INDEX_MAX
+    Reference { code: index << 4 | kind }
+}
+
+@inline
+pub fn Reference.kind(reference: Reference) -> u32 { reference.code & 15 }
+
+@inline
+pub fn Reference.index(reference: Reference) -> u32 { reference.code >> 4 }
+
+@inline
+pub fn Reference.is_none(reference: Reference) -> bool { reference.code == 0 }
+
+/// The offset in `Solver.arena` of a clause, a loop formula or a weight constraint.
+@inline
+pub fn Reference.offset(reference: Reference) -> u32 { reference.code >> 4 << 2 }
+
+@inline
+pub fn reference_at(kind: u32, offset: u32) -> Reference {
+    assert offset & 3 == 0
+    Reference { code: offset << 2 | kind }
+}

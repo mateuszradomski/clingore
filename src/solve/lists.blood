@@ -1,0 +1,131 @@
+/// Many growing lists of `u32` in one buffer: watches and implications have two lists per literal, and most are tiny.
+namespace clok.solve
+
+@derive(Copy)
+pub struct Span {
+    pub start: u32
+    pub len: u32
+    /// 0 or a power of two.
+    cap: u32
+}
+
+const SPAN_EMPTY: Span = Span { start: 0, len: 0, cap: 0 }
+const CAP_FIRST: u32 = 4
+/// No list can start here, because the first word of the buffer is never used.
+const NO_BLOCK: u32 = 0
+
+pub struct Lists {
+    pub words: Vec<u32>
+    pub spans: Vec<Span>
+    /// By the logarithm of the capacity: the first free block, whose first word is the next one.
+    free: Vec<u32>
+}
+
+pub fn Lists.new() -> Lists {
+    Lists { words: [0], spans: [], free: Vec.filled(32, NO_BLOCK) }
+}
+
+/// New lists are empty; those at the end go away.
+pub fn Lists.resize(mut lists: Lists, count: u32) {
+    while lists.spans.len() > count {
+        lists.release((lists.spans.len() - 1).to_u32())
+        lists.spans.truncate(lists.spans.len() - 1)
+    }
+    while lists.spans.len() < count { lists.spans.push(SPAN_EMPTY) }
+}
+
+@inline
+pub fn Lists.push(mut lists: Lists, list: u32, word: u32) {
+    let span = lists.spans[list]
+    if span.len == span.cap {
+        lists.grow(list)
+        span = lists.spans[list]
+    }
+    lists.words[span.start + span.len] = word
+    lists.spans[list].len = span.len + 1
+}
+
+@inline
+pub fn Lists.push_pair(mut lists: Lists, list: u32, first: u32, second: u32) {
+    let span = lists.spans[list]
+    if span.len + 2 > span.cap {
+        lists.grow(list)
+        span = lists.spans[list]
+    }
+    lists.words[span.start + span.len] = first
+    lists.words[span.start + span.len + 1] = second
+    lists.spans[list].len = span.len + 2
+}
+
+@inline(never)
+priv fn Lists.grow(mut lists: Lists, list: u32) {
+    let span = lists.spans[list]
+    let cap = if span.cap == 0 { CAP_FIRST } else { span.cap * 2 }
+    let start = lists.allocate(cap)
+    if span.len > 0 { lists.words.copy_within(start.to_u64(), span.start.to_u64(), span.len.to_u64()) }
+    lists.free_block(span)
+    lists.spans[list] = Span { start, len: span.len, cap }
+}
+
+priv fn Lists.allocate(mut lists: Lists, cap: u32) -> u32 {
+    let class = cap.trailing_zeros()
+    let start = lists.free[class]
+    if start != NO_BLOCK {
+        lists.free[class] = lists.words[start]
+        return start
+    }
+    let end = lists.words.len()
+    assert end + cap.to_u64() < 0xFFFF_FFFF
+    // A capacity that doubles would be more memory than a big program can afford, and `Vec` grows on its own.
+    for _ in 0..cap { lists.words.push(0) }
+    end.to_u32()
+}
+
+priv fn Lists.free_block(mut lists: Lists, span: Span) {
+    if span.cap == 0 { return }
+    let class = span.cap.trailing_zeros()
+    lists.words[span.start] = lists.free[class]
+    lists.free[class] = span.start
+}
+
+/// Empties the list and gives its memory back.
+pub fn Lists.release(mut lists: Lists, list: u32) {
+    lists.free_block(lists.spans[list])
+    lists.spans[list] = SPAN_EMPTY
+}
+
+@inline
+pub fn Lists.len(lists: Lists, list: u32) -> u32 { lists.spans[list].len }
+
+@inline
+pub fn Lists.at(lists: Lists, list: u32, index: u32) -> u32 {
+    let span = lists.spans[list]
+    assert index < span.len
+    lists.words[span.start + index]
+}
+
+@inline
+pub fn Lists.truncate(mut lists: Lists, list: u32, len: u32) {
+    assert len <= lists.spans[list].len
+    lists.spans[list].len = len
+}
+
+/// Removes the first `word` and keeps the order.
+pub fn Lists.remove(mut lists: Lists, list: u32, word: u32) -> bool {
+    lists.remove_record(list, word, 1)
+}
+
+/// Removes the first record of `width` words that begins with `word`, and keeps the order.
+pub fn Lists.remove_record(mut lists: Lists, list: u32, word: u32, width: u32) -> bool {
+    let span = lists.spans[list]
+    let at = span.start
+    let end = span.start + span.len
+    while at < end && lists.words[at] != word { at += width }
+    if at >= end { return false }
+    while at + width < end {
+        lists.words[at] = lists.words[at + width]
+        at += 1
+    }
+    lists.spans[list].len = span.len - width
+    true
+}
