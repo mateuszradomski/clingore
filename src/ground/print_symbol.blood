@@ -1,0 +1,61 @@
+/// Symbols as clingo prints them.
+namespace clok.ground
+
+fn push_quoted(mut out: std.bytes.Bytes, text: [u8]) {
+    out.push_byte('"')
+    for byte in text {
+        match byte {
+            '\n' => out.push_str("\\n")
+            '\\' => out.push_str("\\\\")
+            '"' => out.push_str("\\\"")
+            _ => out.push_byte(byte)
+        }
+    }
+    out.push_byte('"')
+}
+
+/// What is left to print, the next part last.
+@derive(Copy)
+priv enum Part { Whole(Symbol), Byte(u8) }
+
+fn Symbols.push_function(symbols: Symbols, mut out: std.bytes.Bytes, mut parts: Vec<Part>, symbol: Symbol) {
+    let signature = symbols.signature(symbol)
+    if signature.is_negative { out.push_byte('-') }
+    out.push_bytes(symbols.text(signature.name))
+    out.push_byte('(')
+    parts.push(.Byte(')'))
+    // `(x,)` is a tuple, `(x)` is `x`.
+    if signature.arity == 1 && signature.name == STRING_EMPTY { parts.push(.Byte(',')) }
+    let arguments = symbols.arguments_of(symbol)
+    let i = arguments.len()
+    while i > 0 {
+        i -= 1
+        parts.push(.Whole(arguments[i]))
+        if i > 0 { parts.push(.Byte(',')) }
+    }
+}
+
+pub fn Symbols.push_symbol(symbols: Symbols, mut out: std.bytes.Bytes, symbol: Symbol) {
+    let parts: Vec<Part> = [.Whole(symbol)]
+    while parts.try_pop() is .Some(part) {
+        match part {
+            .Byte(byte) => out.push_byte(byte)
+            .Whole(whole) => match whole.kind() {
+                .Infimum => out.push_str("#inf")
+                .Supremum => out.push_str("#sup")
+                .Special => out.push_str("#special")
+                .Number => out.push_i64(whole.number().to_i64())
+                .String => push_quoted(mut out, symbols.text(StringId { index: whole.bits.to_u32() }))
+                .Constant | .ConstantNegative => symbols.push_constant(mut out, whole)
+                .Function => symbols.push_function(mut out, mut parts, whole)
+            }
+        }
+    }
+}
+
+fn Symbols.push_constant(symbols: Symbols, mut out: std.bytes.Bytes, symbol: Symbol) {
+    let signature = symbols.signature(symbol)
+    if signature.is_negative { out.push_byte('-') }
+    // The empty tuple is the constant without a name.
+    if signature.name == STRING_EMPTY { out.push_str("()") } else { out.push_bytes(symbols.text(signature.name)) }
+}

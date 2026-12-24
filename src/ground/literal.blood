@@ -1,0 +1,237 @@
+/// Literals with variables, before they are grounded.
+namespace clok.ground
+
+/// `a`, `not a` and `not not a`
+@derive(Copy, Eq)
+pub enum Negation { Positive, Not, NotNot }
+
+/// `relation term`: a guard of an aggregate, or a link of a chain of comparisons.
+@derive(Copy)
+pub struct Guard {
+    pub relation: Relation
+    pub term: TermId
+}
+
+pub enum LiteralKind {
+    /// An auxiliary literal only gives values to variables. It is not in the ground rule.
+    Atom { negation: Negation, atom: TermId, is_auxiliary: bool }
+    /// The body of a rule that a projection added.
+    Projection { atom: TermId }
+    /// `left < right[0] < right[1]`, or one negated chain with several links.
+    Comparison { is_negated: bool, left: TermId, right: Vec<Guard> }
+    Interval(IntervalUse)
+    Script(ScriptUse)
+    /// The head that is left when the real one was moved into the body.
+    Void
+}
+
+pub struct Literal {
+    pub location: Location
+    pub kind: LiteralKind
+}
+
+pub fn atom_literal(location: Location, negation: Negation, atom: TermId) -> Literal {
+    Literal { location, kind: .Atom { negation, atom, is_auxiliary: false } }
+}
+
+pub fn comparison_literal(location: Location, left: TermId, relation: Relation, right: TermId) -> Literal {
+    Literal { location, kind: .Comparison { is_negated: false, left, right: [Guard { relation, term: right }] } }
+}
+
+/// A comparison of 0 with 0.
+pub fn Terms.truth_literal(mut terms: Terms, location: Location, is_true: bool) -> Literal {
+    let zero = terms.number(0, location)
+    comparison_literal(location, zero, if is_true { .Equal } else { .NotEqual }, zero)
+}
+
+/// A single negated comparison is the opposite comparison.
+pub fn chain_literal(location: Location, negation: Negation, left: TermId, right: Vec<Guard>) -> Literal {
+    if negation is .Not {
+        if right.len() == 1 { return comparison_literal(location, left, right[0].relation.negated(), right[0].term) }
+        return Literal { location, kind: .Comparison { is_negated: true, left, right: right.clone() } }
+    }
+    Literal { location, kind: .Comparison { is_negated: false, left, right: right.clone() } }
+}
+
+pub fn definition_literal(terms: Terms, definition: Definition) -> Literal {
+    comparison_literal(terms.location(definition.term), definition.variable, .Equal, definition.term)
+}
+
+pub fn Terms.collect_literal(terms: Terms, literal: Literal, is_bound: bool, mut out: Vec<Occurrence>) {
+    match literal.kind {
+        .Atom { negation, atom, .. } => terms.collect(atom, is_bound && negation is .Positive, mut out)
+        .Projection { atom } => terms.collect(atom, is_bound, mut out)
+        .Comparison { is_negated, left, right } => {
+            terms.collect(left, is_bound && !is_negated && right[0].relation is .Equal, mut out)
+            for guard in right { terms.collect(guard.term, false, mut out) }
+        }
+        .Interval(interval) => {
+            terms.collect(interval.variable, is_bound, mut out)
+            terms.collect(interval.lower, false, mut out)
+            terms.collect(interval.upper, false, mut out)
+        }
+        .Script(script) => {
+            terms.collect(script.variable, is_bound, mut out)
+            terms.collect_all(script.arguments, false, mut out)
+        }
+        .Void => {}
+    }
+}
+
+pub fn Terms.collect_clause(terms: Terms, clause: [Literal], is_bound: bool, mut out: Vec<Occurrence>) {
+    for literal in clause { terms.collect_literal(literal, is_bound, mut out) }
+}
+
+pub fn Terms.unpool_guards(mut terms: Terms, guards: [Guard]) -> Vec<Vec<Guard>> {
+    let lists: Vec<Vec<Guard>> = []
+    for guard in guards {
+        let list: Vec<Guard> = []
+        for term in terms.unpool(guard.term) { list.push(Guard { relation: guard.relation, term }) }
+        lists.push(list)
+    }
+    cross_product(lists)
+}
+
+pub fn Terms.unpool_literal(mut terms: Terms, literal: Literal) -> Vec<Literal> {
+    let unpooled: Vec<Literal> = []
+    let location = literal.location
+    match literal.kind {
+        .Atom { negation, atom, .. } => for alternative in terms.unpool(atom) {
+            unpooled.push(atom_literal(location, negation, alternative))
+        }
+        .Comparison { is_negated, left, right } => {
+            let chains = terms.unpool_guards(right)
+            for alternative in terms.unpool(left) {
+                for chain in chains {
+                    let kind: LiteralKind = .Comparison { is_negated, left: alternative, right: chain.clone() }
+                    unpooled.push(Literal { location, kind })
+                }
+            }
+        }
+        _ => unpooled.push(literal.clone())
+    }
+    unpooled
+}
+
+pub fn Terms.unpool_clause(mut terms: Terms, clause: [Literal]) -> Vec<Vec<Literal>> {
+    let lists: Vec<Vec<Literal>> = []
+    for literal in clause { lists.push(terms.unpool_literal(literal)) }
+    cross_product(lists)
+}
+
+/// Splits a chain of comparisons into clauses, one of which has to hold. Only a negated chain has more than one.
+pub fn split_comparison(literal: Literal) -> Vec<Vec<Literal>> {
+    let .Comparison { is_negated, left, right } = literal.kind else { return [[literal.clone()]] }
+    let clauses: Vec<Vec<Literal>> = []
+    let links: Vec<Literal> = []
+    let previous = left
+    for guard in right {
+        let relation = if is_negated { guard.relation.negated() } else { guard.relation }
+        let link = comparison_literal(literal.location, previous, relation, guard.term)
+        if is_negated { clauses.push([link]) } else { links.push(link) }
+        previous = guard.term
+    }
+    if !is_negated { clauses.push(links) }
+    clauses
+}
+
+fn is_chain(literal: Literal) -> bool { literal.kind is .Comparison { right, .. } && right.len() > 1 }
+
+pub fn has_chain(clause: [Literal]) -> bool {
+    for literal in clause { if is_chain(literal) { return true } }
+    false
+}
+
+/// Joins the clauses of each row of the cross product into one.
+pub fn join_rows<T: std.Clone>(lists: [Vec<Vec<T>>]) -> Vec<Vec<T>> {
+    let joined: Vec<Vec<T>> = []
+    for row in cross_product(lists) {
+        let clause: Vec<T> = []
+        for part in row {
+            for item in part { clause.push(item.clone()) }
+        }
+        joined.push(clause)
+    }
+    joined
+}
+
+pub fn split_clause(clause: [Literal]) -> Vec<Vec<Literal>> {
+    let lists: Vec<Vec<Vec<Literal>>> = []
+    for literal in clause { lists.push(split_comparison(literal)) }
+    join_rows(lists)
+}
+
+/// The literal that a head stands for when it is moved into the body, or nothing if it has to stay a head. A disjunction
+/// and a normal head hold unless the opposite is in the body. In an aggregate, the literal itself is the condition.
+pub fn shifted(literal: Literal, is_negated: bool) -> Option<Literal> {
+    let location = literal.location
+    match literal.kind {
+        .Atom { negation, atom, .. } => {
+            if negation is .Positive { return .None }
+            let shifted_negation: Negation = if (negation is .Not) == is_negated { .NotNot } else { .Not }
+            .Some(atom_literal(location, shifted_negation, atom))
+        }
+        .Comparison { is_negated: is_chain_negated, left, right } => {
+            if !is_negated { return .Some(literal.clone()) }
+            if is_chain_negated {
+                return .Some(Literal { location, kind: .Comparison { is_negated: false, left, right: right.clone() } })
+            }
+            .Some(chain_literal(location, .Not, left, right))
+        }
+        _ => .None
+    }
+}
+
+pub fn void_literal(location: Location) -> Literal { Literal { location, kind: .Void } }
+
+pub fn is_atom_literal(literal: Literal) -> bool {
+    match literal.kind {
+        .Atom { .. } | .Projection { .. } => true
+        _ => false
+    }
+}
+
+/// The atom that a head derives.
+pub fn head_atom(literal: Literal) -> Option<TermId> {
+    match literal.kind {
+        .Atom { negation, atom, .. } => {
+            assert negation is .Positive
+            .Some(atom)
+        }
+        _ => {
+            assert literal.kind is .Void
+            .None
+        }
+    }
+}
+
+pub fn Terms.literal_score(terms: Terms, literal: Literal) -> u32 {
+    match literal.kind {
+        .Atom { atom, .. } => 1 + terms.projection_score(atom)
+        .Comparison { left, right, .. } => {
+            let score = terms.projection_score(left)
+            for guard in right { score += terms.projection_score(guard.term) }
+            score
+        }
+        _ => 0
+    }
+}
+
+/// The tuple of an element of a set such as `{ a; not b }`. It tells apart what counts as different elements.
+pub fn Terms.literal_tuple(mut terms: Terms, literal: Literal, mut comparison_count: i32) -> Vec<TermId> {
+    let location = literal.location
+    if literal.kind is .Atom { negation, atom, .. } {
+        let sign: i32 = match negation {
+            .Positive => 0
+            .Not => 1
+            .NotNot => 2
+        }
+        return [terms.number(sign, location), atom]
+    }
+    let occurrences: Vec<Occurrence> = []
+    terms.collect_literal(literal, false, mut occurrences)
+    let tuple: Vec<TermId> = [terms.number(comparison_count + 3, location)]
+    for occurrence in occurrences { tuple.push(occurrence.term) }
+    comparison_count += 1
+    tuple
+}

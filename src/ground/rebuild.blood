@@ -1,0 +1,64 @@
+/// Builds a changed copy of a term.
+namespace clok.ground
+
+@derive(Copy)
+priv struct RebuildFrame {
+    term: TermId
+    child_next: u32
+}
+
+/// `next` hands out the parts of a term from left to right, a term before its children. `put` replaces the part that was
+/// handed out last. A part that is not replaced is kept, and its children are handed out.
+pub struct Rebuild {
+    priv frames: Vec<RebuildFrame>
+    priv results: Vec<TermId>
+    /// Handed out and not replaced so far.
+    priv current: Option<TermId>
+    priv is_started: bool
+}
+
+pub fn Rebuild.from_term(id: TermId) -> Rebuild {
+    Rebuild { frames: [], results: [], current: .Some(id), is_started: false }
+}
+
+pub fn Rebuild.put(mut rebuild: Rebuild, replacement: TermId) {
+    assert rebuild.current is .Some(_)
+    rebuild.results.push(replacement)
+    rebuild.current = .None
+}
+
+pub fn Rebuild.next(mut rebuild: Rebuild, mut terms: Terms) -> Option<TermId> {
+    if !rebuild.is_started {
+        rebuild.is_started = true
+        return rebuild.current
+    }
+    if rebuild.current is .Some(kept) {
+        if terms.child_count(kept) == 0 { rebuild.results.push(kept) } else {
+            rebuild.frames.push(RebuildFrame { term: kept, child_next: 0 })
+        }
+        rebuild.current = .None
+    }
+    while rebuild.frames.len() > 0 {
+        let top = rebuild.frames.len() - 1
+        let frame = rebuild.frames[top]
+        let count = terms.child_count(frame.term)
+        if frame.child_next < count {
+            rebuild.frames[top].child_next += 1
+            rebuild.current = .Some(terms.child(frame.term, frame.child_next))
+            return rebuild.current
+        }
+        let start = rebuild.results.len() - count.to_u64()
+        let rebuilt = terms.with_children(frame.term, rebuild.results.view_of()[start..])
+        rebuild.results.truncate(start)
+        rebuild.results.push(rebuilt)
+        rebuild.frames.truncate(top)
+    }
+    .None
+}
+
+/// After `next` had nothing more to hand out.
+pub fn Rebuild.result(rebuild: Rebuild) -> TermId {
+    assert rebuild.frames.len() == 0
+    assert rebuild.results.len() == 1
+    rebuild.results[0]
+}
