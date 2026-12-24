@@ -321,7 +321,7 @@ fn turn_into_implication(mut solver: Solver, reference: Reference) -> bool {
     }
     literals.truncate(size)
     if size > 1 {
-        if info & INFO_TAGGED != 0 { return false }
+        if !solver.has_implications_for(info) { return false }
         if is_clause_locked(solver, reference) && solver.level() > 0 { return false }
         for literal in literals {
             if solver.is_auxiliary(literal.variable()) { return false }

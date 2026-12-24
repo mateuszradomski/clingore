@@ -8,7 +8,7 @@ fn RunOptions.apply(mut options: RunOptions, option: u64, value: str) -> bool {
     if group == GROUP_PROGRAM { return apply_program_option(name, value, mut options.solve.program) }
     if group == GROUP_SOLVING { return apply_solving_option(name, value, mut options.solve) }
     if group == GROUP_HEURISTIC { return apply_heuristic_option(name, value, mut options.solve.settings) }
-    if group == GROUP_PREPARE { return apply_prepare_option(value, mut options.solve.settings.prepare) }
+    if group == GROUP_CONTEXT { return apply_context_option(name, value, mut options.solve.settings) }
     if group == GROUP_LOOKBACK { return apply_lookback_option(name, value, mut options.solve.settings) }
     if group == GROUP_RESTART { return apply_restart_option(name, value, mut options.solve.settings) }
     if group == GROUP_DELETION { return apply_deletion_option(name, value, mut options.solve.settings) }
@@ -22,6 +22,12 @@ fn RunOptions.apply(mut options: RunOptions, option: u64, value: str) -> bool {
 fn apply_flag(value: str, mut flag: bool) -> bool {
     flag = is_on(value)
     flag || is_off(value)
+}
+
+fn apply_context_option(name: str, value: str, mut settings: clok.solve.Settings) -> bool {
+    if name == "learn-explicit" { return apply_flag(value, mut settings.learns_explicitly) }
+    assert name == "sat-prepro"
+    apply_prepare_option(value, mut settings.prepare)
 }
 
 /// Numbers that do not fit into the fields of clasp count as 0.
@@ -66,6 +72,7 @@ fn apply_program_option(name: str, value: str, mut program: clok.solve.ProgramOp
         "backprop" => apply_flag(value, mut program.propagates_back)
         "supp-models" => apply_flag(value, mut program.is_supported_models)
         "no-ufs-check" => apply_flag(value, mut program.ignores_components)
+        "dlp-old-map" => apply_flag(value, mut program.tests_all_as_disjunctive)
         "eq-dfs" => apply_flag(value, mut program.is_depth_first)
         "no-gamma" => {
             let is_off = false

@@ -1,0 +1,58 @@
+/// `--tester`: options for the solvers that test components with head cycles.
+/// A port of the option parser of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
+namespace clok.run
+
+fn parse_tester_options(text: str) -> clok.solve.Settings fails { UsageError } {
+    let line = CommandLine { arguments: split_words(text), given: [], is_tester: true }
+    line.parse()?
+    let options = RunOptions.new()
+    options.is_tester = true
+    options.apply_given(line.given)?
+    options.solve.settings
+}
+
+fn OptionSpec.is_for_tester(spec: OptionSpec) -> bool {
+    match spec.group {
+        GROUP_CONTEXT => true
+        GROUP_HEURISTIC => true
+        GROUP_LOOKBACK => true
+        GROUP_RESTART => true
+        GROUP_DELETION => true
+        _ => spec.name == "configuration"
+    }
+}
+
+/// Like a shell does it, but `'` and `"` are the same.
+fn split_words(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let bytes = std.bytes.of_str(text)
+    let word: Vec<u8> = []
+    let is_in_word = false
+    let quote: u8 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        let byte = bytes[at]
+        at += 1
+        if quote == 0 && (byte == ' ' || (!is_in_word && is_space(byte))) {
+            if is_in_word { words.push(std.text.from_utf8(std.mem.take(mut word)) ?? "") }
+            is_in_word = false
+            continue
+        }
+        is_in_word = true
+        if quote != 0 && byte == quote {
+            quote = 0
+        } else if quote == 0 && is_quote(byte) {
+            quote = byte
+        } else {
+            if byte == '\\' && at < bytes.len() && (is_quote(bytes[at]) || bytes[at] == '\\') {
+                byte = bytes[at]
+                at += 1
+            }
+            word.push(byte)
+        }
+    }
+    if is_in_word { words.push(std.text.from_utf8(word) ?? "") }
+    words
+}
+
+fn is_quote(byte: u8) -> bool { byte == '\'' || byte == '"' }

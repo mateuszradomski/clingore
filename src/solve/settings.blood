@@ -264,6 +264,8 @@ pub struct Settings {
     pub lookahead: LookaheadSettings = LookaheadSettings {}
     /// Conflicts teach something. Otherwise they only take back the last decision.
     pub learns: bool = true
+    /// Short clauses that are learned are constraints as well, not implications.
+    pub learns_explicitly: bool = false
 
     pub sign: u32 = SIGN_ATOM
     pub is_sign_fixed: bool = false
@@ -329,7 +331,7 @@ pub struct Settings {
 }
 
 /// What clasp calls `tester`, for the solvers of components with head cycles.
-fn tester_settings() -> Settings {
+pub fn tester_settings() -> Settings {
     Settings {
         prepare: PrepareSettings { kind: PREPARE_BLOCKED, rounds_max: 10, uses_max: 25, seconds_max: 240 }
         order_parameter: 0, score_other: OTHER_AUTO, save_progress: 20, watches: WATCH_RANDOM, reverse_arcs: 2

@@ -49,6 +49,8 @@ struct Component {
 }
 
 pub struct Tester {
+    pub settings: Settings
+    treats_all_as_disjunctive: bool = false
     pub is_active: bool = false
     /// A body in a component has a bound. That can not be tested.
     pub has_unsupported: bool = false
@@ -67,7 +69,7 @@ struct TestSchedule {
     level_next: u32 = 0
 }
 
-pub fn Tester.new() -> Tester { Tester { components: [] } }
+pub fn Tester.new() -> Tester { Tester { settings: Settings {}, components: [] } }
 
 // Pass 1: setup.
 
@@ -92,10 +94,10 @@ fn init_component(mut generator: Solver, component: u32) {
     let atoms: Vec<u32> = []
     let bodies: Vec<u32> = []
     generator.unfounded.graph.nodes_of(component, mut atoms, mut bodies)
-    let tested = Component { atoms: [], bodies: [], solver: Solver.new(tester_settings()) }
+    let tested = Component { atoms: [], bodies: [], solver: Solver.new(generator.tester.settings) }
     tested.add_atoms(generator, atoms)
     tested.add_bodies(mut generator, bodies)
-    tested.solver.preprocessor.is_active = true
+    tested.solver.preprocessor.is_active = generator.tester.settings.prepare.kind != PREPARE_NOTHING
     tested.solver.start_constraints()
     tested.constrain_atoms()
     if !tested.constrain_bodies(generator, component) { generator.tester.has_unsupported = true }
@@ -115,7 +117,7 @@ fn Component.add_atoms(mut tested: Component, generator: Solver, atoms: Vec<u32>
         if generator.is_false(atom.literal) { continue }
         let variable = tested.add_variable(true)
         let kind = TESTED_PLAIN
-        if atom.flags & GRAPH_IN_DISJUNCTION != 0 {
+        if generator.tester.treats_all_as_disjunctive || atom.flags & GRAPH_IN_DISJUNCTION != 0 {
             kind = TESTED_FACT
             let _ = tested.add_variable(false)
             if !generator.is_true(atom.literal) {
@@ -250,6 +252,7 @@ fn Component.test(mut tested: Component, assumptions: Vec<Literal>, mut unfounde
     if !tested.solver.clear_assumptions() { return true }
     if !tested.solver.push_roots(assumptions) { return true }
     let search = Search.new(mut tested.solver)
+    if tested.solver.statistics.choices == 0 { search.begin_randomly(tested.solver.settings) }
     let limits = SolveLimits {}
     if search.run(mut tested.solver, mut limits, 0) != VALUE_TRUE { return true }
     for atom in tested.atoms {

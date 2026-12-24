@@ -170,7 +170,8 @@ fn Solver.create_prepared(mut solver: Solver, mut literals: Vec<Literal>, info: 
         solver.score_constraint(literals, type_of(info))
     }
     let created = Created { status }
-    if size > 3 || flags & CLAUSE_EXPLICIT != 0 || info & (INFO_AUXILIARY | INFO_TAGGED) != 0 {
+    let is_long = size > 3 || flags & CLAUSE_EXPLICIT != 0 || info & (INFO_AUXILIARY | INFO_TAGGED) != 0
+    if is_long || !solver.has_implications_for(info) {
         created.reference = solver.new_clause(mut literals, info, flags)
     } else {
         solver.add_short(literals, info)
@@ -187,6 +188,12 @@ fn Solver.create_prepared(mut solver: Solver, mut literals: Vec<Literal>, info: 
         created.status = if is_ok { STATUS_UNIT } else { STATUS_UNSATISFIED }
     }
     created
+}
+
+/// Whether short clauses of the kind are implications instead of constraints.
+@inline
+fn Solver.has_implications_for(solver: Solver, info: u32) -> bool {
+    !solver.settings.learns_explicitly || !is_learnt(info)
 }
 
 fn Solver.add_unit(mut solver: Solver, literals: [Literal]) -> bool {

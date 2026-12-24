@@ -19,82 +19,110 @@ pub struct GivenOption {
     pub value: str
 }
 
-/// Everything after `--` is ignored, as in clingo.
+/// The arguments and what was read from them.
+struct CommandLine {
+    arguments: Vec<str>
+    next: u64 = 0
+    given: Vec<GivenOption>
+    /// These are the options of `--tester`, so only those of a solver are known.
+    is_tester: bool
+}
+
 pub fn parse_command_line(arguments: Vec<str>) -> Vec<GivenOption> fails { UsageError } {
-    let given: Vec<GivenOption> = []
-    let next: u64 = 0
-    while next < arguments.len() {
-        let argument = arguments[next].clone()
-        next += 1
+    let line = CommandLine { arguments: arguments.clone(), given: [], is_tester: false }
+    line.parse()?
+    line.given
+}
+
+/// Everything after `--` is ignored, as in clingo.
+fn CommandLine.parse(mut line: CommandLine) fails { UsageError } {
+    while line.next < line.arguments.len() {
+        let argument = line.arguments[line.next].clone()
+        line.next += 1
         if argument == "--" { break }
         if argument.starts_with("--") {
-            parse_long(argument[2..argument.len()].clone(), arguments, mut next, mut given)?
+            line.parse_long(argument[2..argument.len()].clone())?
         } else if argument.len() > 1 && argument.byte(0) == '-' {
-            parse_short(argument, arguments, mut next, mut given)?
+            line.parse_short(argument)?
+        } else if line.is_tester {
+            fail UsageError { message: "${line.context()}unknown option: '$argument'" }
         } else {
             let name = if is_number(argument) { "models" } else { "file" }
-            push_given(option_index(name), move argument, mut given)?
+            line.push_given(option_index(name), move argument)?
         }
     }
-    given
+}
+
+fn CommandLine.context(line: CommandLine) -> str {
+    if line.is_tester { "In context '<tester>': " } else { "In context '<clingo>': " }
 }
 
 fn is_number(text: str) -> bool { (std.num.parse_i64(text) ?? -1) != -1 || text == "-1" }
 
-fn parse_long(text: str, arguments: Vec<str>, mut next: u64, mut given: Vec<GivenOption>) fails { UsageError } {
+fn CommandLine.parse_long(mut line: CommandLine, text: str) fails { UsageError } {
     let split = text.find("=") ?? text.len()
     let name = text[0..split].clone()
     let value = if split < text.len() { text[split + 1..text.len()].clone() } else { "" }
     let found = options_like(name)
     if found.is_empty() && value.is_empty() && name.starts_with("no-") {
         let negated = options_like(name[3..name.len()].clone())
-        if negated.len() == 1 && OPTIONS[negated[0]].is_negatable { return push_given(negated[0], "no", mut given)? }
+        if negated.len() == 1 && OPTIONS[negated[0]].is_negatable { return line.push_given(negated[0], "no")? }
     }
-    if found.is_empty() { fail UsageError { message: "In context '<clingo>': unknown option: '$name'" } }
-    if found.len() > 1 { fail UsageError { message: ambiguity(name, found) } }
+    if found.is_empty() { fail UsageError { message: "${line.context()}unknown option: '$name'" } }
+    if found.len() > 1 {
+        let candidates = if line.is_tester { "" } else { candidates_of(name, found) }
+        fail UsageError { message: "${line.context()}ambiguous option: '$name'$candidates" }
+    }
     let option = found[0]
     if OPTIONS[option].is_flag() {
-        if !value.is_empty() { fail UsageError { message: "SyntaxError: '$name' does not take a value!" } }
+        if !value.is_empty() && !line.is_tester {
+            fail UsageError { message: "SyntaxError: '$name' does not take a value!" }
+        }
     } else if OPTIONS[option].implicit.is_empty() && value.is_empty() {
-        value = take_value(name, arguments, mut next)?
+        value = line.take_value(name)?
     }
-    push_given(option, move value, mut given)?
+    line.push_given(option, move value)?
 }
 
-fn take_value(name: str, arguments: Vec<str>, mut next: u64) -> str fails { UsageError } {
-    if next == arguments.len() { fail UsageError { message: "SyntaxError: '$name' requires a value!" } }
-    next += 1
-    arguments[next - 1].clone()
+fn CommandLine.take_value(mut line: CommandLine, name: str) -> str fails { UsageError } {
+    if line.next == line.arguments.len() { fail UsageError { message: "SyntaxError: '$name' requires a value!" } }
+    line.next += 1
+    line.arguments[line.next - 1].clone()
 }
 
 /// `-n 5`, `-n5`, or several flags in one.
-fn parse_short(text: str, arguments: Vec<str>, mut next: u64, mut given: Vec<GivenOption>) fails { UsageError } {
+fn CommandLine.parse_short(mut line: CommandLine, text: str) fails { UsageError } {
     for at in 1..text.len() {
         let .Some(option) = option_with_alias(text.byte(at)) else {
-            fail UsageError { message: "In context '<clingo>': unknown option: '-${text[at..at + 1]}'" }
+            let dash = if line.is_tester { "" } else { "-" }
+            fail UsageError { message: "${line.context()}unknown option: '$dash${text[at..at + 1]}'" }
         }
         if OPTIONS[option].is_flag() {
-            push_given(option, "", mut given)?
+            line.push_given(option, "")?
             continue
         }
         let value = text[at + 1..text.len()].clone()
         if value.is_empty() && OPTIONS[option].implicit.is_empty() {
-            value = take_value(text[at..at + 1].clone(), arguments, mut next)?
+            value = line.take_value(text[at..at + 1].clone())?
         }
-        return push_given(option, move value, mut given)?
+        return line.push_given(option, move value)?
     }
 }
 
-fn push_given(option: u64, move value: str, mut given: Vec<GivenOption>) fails { UsageError } {
+fn CommandLine.push_given(mut line: CommandLine, option: u64, move value: str) fails { UsageError } {
+    let name = OPTIONS[option].name
+    if line.is_tester && !OPTIONS[option].is_for_tester() {
+        fail UsageError { message: "${line.context()}unknown option: '$name'" }
+    }
     if !OPTIONS[option].is_repeatable {
-        for earlier in given {
+        for earlier in line.given {
             if earlier.option == option {
-                fail UsageError { message: "In context '<clingo>': multiple occurrences: '${OPTIONS[option].name}'" }
+                fail UsageError { message: "${line.context()}multiple occurrences: '$name'" }
             }
         }
     }
     if value.is_empty() { value = if OPTIONS[option].is_flag() { "1" } else { OPTIONS[option].implicit.clone() } }
-    given.push(GivenOption { option, value })
+    line.given.push(GivenOption { option, value })
 }
 
 /// The option with this name, or else all that start with it.
@@ -120,10 +148,10 @@ fn option_with_alias(alias: u8) -> Option<u64> {
     .None
 }
 
-fn ambiguity(name: str, found: Vec<u64>) -> str {
+fn candidates_of(name: str, found: Vec<u64>) -> str {
     let names: Vec<str> = []
     for option in found { names.push("  ${OPTIONS[option].name}\n") }
     if "opt-sat".starts_with(name) { names.push("  opt-sat\n") }
     names.sort()
-    "In context '<clingo>': ambiguous option: '$name' could be:\n${std.text.join(names, "")}"
+    " could be:\n${std.text.join(names, "")}"
 }

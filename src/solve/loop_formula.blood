@@ -247,7 +247,7 @@ fn simplify_loop(mut solver: Solver, reference: Reference) -> bool {
     simplify_loop_atoms(mut solver, reference)
     solver.arena.words[block + LOOP_OTHER] = atom_position(solver, block) + 1
     let end = solver.arena.words[block + LOOP_END]
-    if end - 1 > 3 { return false }
+    if end - 1 > 3 || solver.settings.learns_explicitly { return false }
     for i in 1u32..end {
         if solver.is_auxiliary(loop_literal(solver, block, i).variable()) { return false }
     }

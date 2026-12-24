@@ -12,8 +12,10 @@ const PRESET_AUTO: u64 = clok.solve.U64_MAX
 const PRESET_TWEETY: u64 = 0
 /// The default with `--no-lookback`. It has no name on the command line.
 const PRESET_NO_LOOKBACK: u64 = 6
+/// The default of `--tester`. It has no name either.
+const PRESET_TESTER: u64 = 7
 
-const PRESETS: [Preset; 7] = [
+const PRESETS: [Preset; 8] = [
     Preset {
         name: "tweety"
         options: "--eq=3 --trans-ext=dynamic --heuristic=Vsids,92 --restarts=L,60 --deletion=basic,50 --del-max=2000000 --del-estimate=1 --del-cfl=+,2000,100,20 --del-grow=0 --del-glue=2,0 --strengthen=recursive,all --otfs=2 --init-moms=1 --score-other=all --update-lbd=less --save-progress=160 --init-watches=least --local-restarts=1 --loops=shared"
@@ -39,6 +41,10 @@ const PRESETS: [Preset; 7] = [
         options: "--sat-prepro=2,iter=10,occ=25,time=240 --trans-ext=dynamic --backprop=1 --heuristic=Vsids --restarts=D,100,0.7 --deletion=sort,50,mixed --del-max=200000 --del-init=20.0,1000,14000 --del-cfl=+,4000,600 --del-glue=2 --update-lbd=less --strengthen=recursive --otfs=2 --save-progress=20 --contraction=600 --loops=distinct --counter-restarts=7,1023 --reverse-arcs=2"
     },
     Preset { name: "nolearn", options: "--heuristic=Unit --lookahead=atom --deletion=no --restarts=no" }
+    Preset {
+        name: "tester"
+        options: "--sat-prepro=2,iter=10,occ=25,time=240 --heuristic=Vsids --restarts=D,100,0.7 --deletion=sort,50,mixed --del-max=200000 --del-init=20.0,1000,14000 --del-cfl=+,4000,600 --del-glue=2 --update-lbd=less --strengthen=recursive --otfs=2 --save-progress=20 --contraction=600 --counter-restarts=7,1023 --reverse-arcs=2"
+    }
 ]
 
 /// What clasp uses for options that neither the user nor the preset sets.
@@ -68,21 +74,23 @@ fn preset_named(name: str) -> u64 fails { UsageError } {
 fn RunOptions.apply_preset(mut options: RunOptions, preset: u64, given: Vec<GivenOption>) fails { UsageError } {
     let learns = options.solve.settings.learns
     let chosen = preset
-    if preset == PRESET_AUTO { chosen = if learns { PRESET_TWEETY } else { PRESET_NO_LOOKBACK } }
+    if preset == PRESET_AUTO {
+        chosen = if !learns { PRESET_NO_LOOKBACK } else if options.is_tester { PRESET_TESTER } else { PRESET_TWEETY }
+    }
     let seen: Vec<bool> = Vec.filled(OPTIONS.len(), false)
     for item in given { seen[item.option] = true }
     if seen[option_index("deletion")] && options.solve.settings.reduce_percent == 0 {
-        for name in ["del-cfl", "del-max", "del-grow"] {
-            if seen[option_index(name)] {
-                let message = "<config>.[${PRESETS[chosen].name}] : 'no-deletion': deletion strategies disabled!"
-                fail UsageError { message, exit: EXIT_NO_RUN }
-            }
-            seen[option_index(name)] = true
-        }
+        for name in ["del-cfl", "del-max", "del-grow"] { seen[option_index(name)] = true }
     }
     if !learns { options.apply_unseen(PRESET_NO_LOOKBACK, seen) }
     if chosen != PRESET_NO_LOOKBACK { options.apply_unseen(chosen, seen) }
-    options.complete_settings(PRESETS[chosen].name)?
+    options.complete_settings(chosen)?
+}
+
+fn RunOptions.preset_error(options: RunOptions, preset: u64, problem: str) -> UsageError {
+    let context = if options.is_tester { "<tester>" } else { "<config>" }
+    let exit = if options.is_tester { EXIT_USAGE } else { EXIT_NO_RUN }
+    UsageError { message: "$context.[${PRESETS[preset].name}] : $problem", exit }
 }
 
 fn RunOptions.apply_unseen(mut options: RunOptions, preset: u64, seen: Vec<bool>) {
@@ -95,11 +103,11 @@ fn RunOptions.apply_unseen(mut options: RunOptions, preset: u64, seen: Vec<bool>
     }
 }
 
-/// Without learning, whatever depends on it has to be off, and the rest is without effect.
-fn clok.solve.Settings.disable_lookback(mut settings: clok.solve.Settings, preset: str) fails { UsageError } {
+/// What needs learning although there is none. Empty if nothing does.
+fn clok.solve.Settings.lookback_problem(settings: clok.solve.Settings) -> str {
     let has_growth = settings.reduce_growth.base != 0
     let has_reductions = settings.reduce_conflicts.base != 0 || has_growth || settings.reduce_percent != 0
-    let problem = if settings.order != clok.solve.ORDER_NONE {
+    if settings.order != clok.solve.ORDER_NONE {
         "Heuristic requires lookback strategy!"
     } else if settings.restarts.base != 0 || settings.dynamic_restarts.is_enabled {
         "'no-lookback': restart options disabled!"
@@ -108,7 +116,9 @@ fn clok.solve.Settings.disable_lookback(mut settings: clok.solve.Settings, prese
     } else {
         ""
     }
-    if !problem.is_empty() { fail UsageError { message: "<config>.[$preset] : $problem", exit: EXIT_NO_RUN } }
+}
+
+fn clok.solve.Settings.disable_lookback(mut settings: clok.solve.Settings) {
     settings.contraction = 0
     settings.save_progress = 0
     settings.reverse_arcs = 0
@@ -119,18 +129,25 @@ fn clok.solve.Settings.disable_lookback(mut settings: clok.solve.Settings, prese
 }
 
 /// Options that depend on each other.
-fn RunOptions.complete_settings(mut options: RunOptions, preset: str) fails { UsageError } {
+fn RunOptions.complete_settings(mut options: RunOptions, preset: u64) fails { UsageError } {
     if options.solve.settings.order == clok.solve.ORDER_AUTO {
         let learns = options.solve.settings.learns
         options.solve.settings.order = if learns { clok.solve.ORDER_BERKMIN } else { clok.solve.ORDER_NONE }
     }
-    if !options.solve.settings.learns { options.solve.settings.disable_lookback(preset)? }
+    if !options.solve.settings.learns {
+        let problem = options.solve.settings.lookback_problem()
+        if !problem.is_empty() { fail options.preset_error(preset, problem) }
+        options.solve.settings.disable_lookback()
+    }
     let settings = options.solve.settings
     let has_growth = settings.reduce_growth.base != 0
     let is_growth_unset = settings.reduce_growth.kind == clok.solve.SCHEDULE_ARITHMETIC && !has_growth
     let has_schedule = settings.reduce_conflicts.base != 0 || has_growth || settings.learnt_max != clok.solve.U32_MAX
+    if has_schedule && settings.reduce_percent == 0 && !is_growth_unset {
+        fail options.preset_error(preset, "'no-deletion': deletion strategies disabled!")
+    }
     if !has_schedule && settings.reduce_percent != 0 && !is_growth_unset {
-        fail UsageError { message: "<config>.[$preset] : 'deletion': deletion strategy required!", exit: EXIT_NO_RUN }
+        fail options.preset_error(preset, "'deletion': deletion strategy required!")
     }
     if settings.reduce_percent == 0 { settings.disable_deletion() }
     if settings.restarts.base == 0 && !settings.dynamic_restarts.is_enabled { settings.disable_restarts() }

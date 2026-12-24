@@ -350,6 +350,8 @@ pub struct ProgramOptions {
     pub is_supported_models: bool = false
     pub ignores_components: bool = false
     pub has_gamma: bool = true
+    /// The tests of disjunctive programs treat all atoms like those of disjunctions.
+    pub tests_all_as_disjunctive: bool = false
     /// Leaves out atoms that start with `_`.
     pub hides_auxiliary: bool = false
 }

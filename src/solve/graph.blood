@@ -96,6 +96,7 @@ fn LogicProgram.build_dependencies(mut program: LogicProgram, mut solver: Solver
     program.statistics.unfounded_nodes = (builder.graph.atoms.len() - 1 + builder.graph.bodies.len()).to_u32()
     solver.unfounded.graph = std.mem.replace(mut builder.graph, DependencyGraph.new())
     solver.unfounded.is_active = true
+    solver.tester.treats_all_as_disjunctive = program.options.tests_all_as_disjunctive
     for component in program.non_hcf_components { init_component(mut solver, component) }
 }
 

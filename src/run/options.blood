@@ -23,6 +23,8 @@ pub struct RunOptions {
     pub shows_version: bool = false
     pub shows_presets: bool = false
     only_simplifies: bool = false
+    /// These are the options of `--tester`.
+    is_tester: bool = false
     pub warnings: Vec<str>
 }
 
@@ -33,21 +35,32 @@ fn RunOptions.new() -> RunOptions {
 pub fn RunOptions.parse(arguments: Vec<str>) -> RunOptions fails { UsageError } {
     let given = parse_command_line(arguments)?
     let options = RunOptions.new()
+    options.apply_given(given)?
+    if !options.is_informing() { options.finish(given)? }
+    options
+}
+
+/// Whether help is wanted instead of an answer.
+fn RunOptions.is_informing(options: RunOptions) -> bool {
+    options.help_level > 0 || options.shows_version || options.shows_presets
+}
+
+fn RunOptions.apply_given(mut options: RunOptions, given: Vec<GivenOption>) fails { UsageError } {
     options.solve.settings = unset_settings()
     options.solve.program = unset_program_options()
     let preset = PRESET_AUTO
     for item in given {
         let name = OPTIONS[item.option].name
-        if OPTIONS[item.option].group == GROUP_CONFIGURATION { preset = preset_named(item.value)? }
+        if name == "configuration" { preset = preset_named(item.value)? }
+        if name == "tester" { options.solve.tester = parse_tester_options(item.value)? }
         if !options.apply(item.option, item.value) {
-            fail UsageError { message: "In context '<clingo>': '${item.value}' invalid value for: '$name'" }
+            let context = if options.is_tester { "<tester>" } else { "<clingo>" }
+            fail UsageError { message: "In context '$context': '${item.value}' invalid value for: '$name'" }
         }
     }
-    if options.help_level > 0 || options.shows_version || options.shows_presets { return options }
+    if options.is_informing() { return }
     options.refuse_unsupported(given)?
     options.apply_preset(preset, given)?
-    options.finish(given)?
-    options
 }
 
 fn RunOptions.refuse_unsupported(options: RunOptions, given: Vec<GivenOption>) fails { UsageError } {

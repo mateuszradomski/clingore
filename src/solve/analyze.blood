@@ -197,7 +197,8 @@ priv fn Solver.strengthen_reasons(
 /// The clause itself if it has to stay.
 priv fn Solver.remove_subsumed(mut solver: Solver, reference: Reference, size: u64) -> Reference {
     let is_learned = is_learnt(info_of_constraint(solver, reference))
-    if !is_learned && size > 3 { return reference }
+    let is_implied = size == 0 || (size <= 3 && !solver.settings.learns_explicitly)
+    if !is_learned && !is_implied { return reference }
     let constraints = if is_learned {
         std.mem.take(mut solver.learnts)
     } else {

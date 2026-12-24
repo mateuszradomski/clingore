@@ -14,7 +14,7 @@ pub const GROUP_APPLICATION: u32 = 8
 pub const GROUP_IGNORED: u32 = 9
 /// Refused: without them, something the user asked for would be missing.
 pub const GROUP_UNSUPPORTED: u32 = 10
-pub const GROUP_PREPARE: u32 = 11
+pub const GROUP_CONTEXT: u32 = 11
 
 pub struct OptionSpec {
     pub name: str
@@ -35,13 +35,13 @@ fn OptionSpec.is_flag(spec: OptionSpec) -> bool { spec.argument.is_empty() }
 
 pub const OPTIONS: [OptionSpec; 108] = [
     OptionSpec { name: "configuration", argument: "<arg>", group: GROUP_CONFIGURATION, help: "Set default configuration {auto|frumpy|jumpy|tweety|handy|crafty|trendy|many}" },
-    OptionSpec { name: "tester", argument: "<options>", group: GROUP_IGNORED, help: "Pass (quoted) string of <options> to tester" },
+    OptionSpec { name: "tester", argument: "<options>", group: GROUP_CONFIGURATION, help: "Pass (quoted) string of <options> to tester" },
     OptionSpec { name: "stats", alias: 's', argument: "<n>[,<t>]", implicit: "1", group: GROUP_APPLICATION, help: "Enable {1=basic|2=full} statistics" },
     OptionSpec { name: "parse-ext", is_negatable: true, group: GROUP_IGNORED, help: "Enable extensions in non-aspif input" },
     OptionSpec { name: "parse-maxsat", is_negatable: true, group: GROUP_IGNORED, help: "Treat dimacs input as MaxSAT problem" },
     OptionSpec { name: "share", argument: "<arg>", is_negatable: true, group: GROUP_IGNORED, help: "Configure physical sharing of constraints" },
-    OptionSpec { name: "learn-explicit", group: GROUP_IGNORED, help: "Do not use Short Implication Graph for learning" },
-    OptionSpec { name: "sat-prepro", argument: "<arg>", implicit: "2", is_negatable: true, group: GROUP_PREPARE, help: "Run SatELite-like preprocessing" },
+    OptionSpec { name: "learn-explicit", group: GROUP_CONTEXT, help: "Do not use Short Implication Graph for learning" },
+    OptionSpec { name: "sat-prepro", argument: "<arg>", implicit: "2", is_negatable: true, group: GROUP_CONTEXT, help: "Run SatELite-like preprocessing" },
     OptionSpec { name: "trans-ext", argument: "<mode>", is_negatable: true, group: GROUP_PROGRAM, help: "Configure handling of extended rules {all|choice|card|weight|scc|integ|dynamic}" },
     OptionSpec { name: "eq", argument: "<n>", group: GROUP_PROGRAM, help: "Run equivalence preprocessing for at most <n> iterations (-1=run to fixpoint)" },
     OptionSpec { name: "backprop", is_negatable: true, group: GROUP_PROGRAM, help: "Use backpropagation in ASP-preprocessing" },
@@ -49,7 +49,7 @@ pub const OPTIONS: [OptionSpec; 108] = [
     OptionSpec { name: "no-ufs-check", group: GROUP_PROGRAM, help: "Disable unfounded set check" },
     OptionSpec { name: "no-gamma", group: GROUP_PROGRAM, help: "Do not add gamma rules for non-hcf disjunctions" },
     OptionSpec { name: "eq-dfs", group: GROUP_PROGRAM, help: "Enable df-order in eq-preprocessing" },
-    OptionSpec { name: "dlp-old-map", group: GROUP_IGNORED, help: "Enable old mapping for disjunctive LPs" },
+    OptionSpec { name: "dlp-old-map", group: GROUP_PROGRAM, help: "Enable old mapping for disjunctive LPs" },
     OptionSpec { name: "solve-limit", argument: "<n>[,<m>]", group: GROUP_SOLVING, help: "Stop search after <n> conflicts or <m> restarts" },
     OptionSpec { name: "parallel-mode", alias: 't', argument: "<arg>", group: GROUP_IGNORED, help: "Run parallel search with given number of threads" },
     OptionSpec { name: "global-restarts", argument: "<X>", group: GROUP_IGNORED, help: "Configure global restart policy" },

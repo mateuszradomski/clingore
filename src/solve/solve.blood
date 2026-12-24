@@ -3,6 +3,8 @@ namespace clok.solve
 
 pub struct Options {
     pub settings: Settings = Settings {}
+    /// For the solvers of components with head cycles.
+    pub tester: Settings
     pub program: ProgramOptions = ProgramOptions {}
     pub enumeration: EnumerationOptions = EnumerationOptions {}
     /// Costs of answers must not exceed this, by priority. May be shorter than there are priorities.
@@ -14,7 +16,7 @@ pub struct Options {
     pub pause_steps: u32 = 0
 }
 
-pub fn Options.new() -> Options { Options { bound: [], bound_to_stop: [] } }
+pub fn Options.new() -> Options { Options { tester: tester_settings(), bound: [], bound_to_stop: [] } }
 
 /// What `Solving.next` can report.
 pub const EVENT_MODEL: u32 = 0
@@ -64,6 +66,7 @@ pub struct Solving {
 pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving {
     let program = load_program(ground, options.program)
     let solver = Solver.new(options.settings)
+    solver.tester.settings = options.tester
     solver.preprocessor.is_active = options.settings.prepare.kind != PREPARE_NOTHING
     solver.removed.is_kept = solver.preprocessor.is_active
     let problem = Problem.new()
