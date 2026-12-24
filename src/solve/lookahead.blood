@@ -1,0 +1,390 @@
+/// Failed-literal detection: tries each free variable, and learns that a literal is false if it leads to a conflict.
+/// How much every try decided also tells the search which literal to take.
+namespace clok.solve
+
+const LOOKAHEAD: Reference = Reference { code: KIND_LOOKAHEAD }
+
+/// Which variables to try, as bits.
+pub const LOOKAHEAD_NONE: u32 = 0
+pub const LOOKAHEAD_ATOMS: u32 = 1
+pub const LOOKAHEAD_BODIES: u32 = 2
+pub const LOOKAHEAD_HYBRID: u32 = 3
+
+/// The first two nodes are the heads of the list of candidates, and of those that are decided on some level.
+const LOOKAHEAD_FIRST: u32 = 0
+const LOOKAHEAD_UNDONE: u32 = 1
+const LOOKAHEAD_END: u32 = U32_MAX
+
+const TRIED_BOTH: u32 = 3
+const TRIED_SCORE_MAX: u32 = (1 << 14) - 1
+/// How many consequences of a literal are compared with those of its complement.
+const IMPLICATIONS_MAX: u32 = 2047
+const LENGTH_UNKNOWN: u32 = 0xFFFF_FFFF
+
+@derive(Copy)
+struct LookaheadNode {
+    /// Flagged if the complement has to be tried too.
+    literal: Literal
+    next: u32 = LOOKAHEAD_END
+}
+
+/// How many literals follow from both literals of a variable. `seen` and `tried` have a bit for each.
+@derive(Copy)
+struct LookaheadScore {
+    positive: u32 = 0
+    negative: u32 = 0
+    /// The literal followed from another one that was tried, so it can not fail.
+    seen: u32 = 0
+    tried: u32 = 0
+}
+
+pub struct Lookahead {
+    pub is_active: bool = false
+    /// Decisions take the best literal, as long as this is active.
+    pub decides: bool = false
+    /// After how many rounds to stop. 0 is never.
+    rounds_max: u32 = 0
+    types: u32 = LOOKAHEAD_NONE
+    counts_negated: bool = false
+
+    nodes: Vec<LookaheadNode>
+    /// The last candidate. The one after it is always `LOOKAHEAD_FIRST`.
+    last: u32 = LOOKAHEAD_FIRST
+    /// Where to start: the literal that failed last.
+    position: u32 = LOOKAHEAD_FIRST
+    /// By level: the last node that left the candidates there, or `LOOKAHEAD_END` if nobody looked.
+    saved: Vec<u32>
+    /// How much of the trail there was at the last complete round on level 0.
+    top_len: u32 = LENGTH_UNKNOWN
+    /// What follows from the last literal that was tried first.
+    implications: Vec<Literal>
+    is_first_of_two: bool = false
+
+    /// By variable.
+    scores: Vec<LookaheadScore>
+    scored: Vec<u32>
+    best: u32 = 0
+    scores_others: bool = true
+}
+
+pub fn Lookahead.new() -> Lookahead { Lookahead { nodes: [], saved: [], implications: [], scores: [], scored: [] } }
+
+@inline
+fn sign_bit(literal: Literal) -> u32 { if literal.is_negative() { 2 } else { 1 } }
+
+fn LookaheadScore.of(score: LookaheadScore, literal: Literal) -> u32 {
+    if literal.is_negative() { score.negative } else { score.positive }
+}
+
+fn LookaheadScore.set(mut score: LookaheadScore, literal: Literal, value: u32) {
+    if literal.is_negative() { score.negative = value } else { score.positive = value }
+}
+
+fn LookaheadScore.greatest(score: LookaheadScore) -> u32 { std.num.max(score.positive, score.negative) }
+
+fn LookaheadScore.least(score: LookaheadScore) -> u32 { std.num.min(score.positive, score.negative) }
+
+/// The literal of the variable that decides more.
+fn LookaheadScore.literal(score: LookaheadScore, variable: u32) -> Literal {
+    literal_of(variable, score.negative > score.positive)
+}
+
+fn LookaheadScore.is_better(score: LookaheadScore, other: LookaheadScore, is_hybrid: bool) -> bool {
+    if is_hybrid { return score.greatest() > other.greatest() }
+    if score.least() != other.least() { return score.least() > other.least() }
+    score.greatest() > other.greatest()
+}
+
+fn Solver.type_of_variable(solver: Solver, variable: u32) -> u32 {
+    let flags = solver.flags_of(variable)
+    if flags & VARIABLE_EQUIVALENT != 0 { return LOOKAHEAD_HYBRID }
+    if flags & VARIABLE_BODY != 0 { LOOKAHEAD_BODIES } else { LOOKAHEAD_ATOMS }
+}
+
+// Pass 1: setup.
+
+fn init_lookahead(mut solver: Solver) {
+    let settings = solver.settings.lookahead
+    if settings.types == LOOKAHEAD_NONE { return }
+    let lookahead = Lookahead.new()
+    lookahead.is_active = true
+    lookahead.decides = settings.is_heuristic || settings.rounds_max > 0
+    lookahead.rounds_max = settings.rounds_max
+    lookahead.types = settings.types
+    lookahead.scores = Vec.filled(solver.variables_len().to_u64() + 1, LookaheadScore {})
+    lookahead.nodes.push(LookaheadNode { literal: LITERAL_TRUE, next: LOOKAHEAD_FIRST })
+    lookahead.nodes.push(LookaheadNode { literal: LITERAL_TRUE })
+    let candidates_len: u32 = 0
+    let negated_len: u32 = 0
+    for variable in 1..=solver.variables_len() {
+        let kind = solver.type_of_variable(variable)
+        if solver.value(variable) != VALUE_FREE || kind & settings.types == 0 { continue }
+        candidates_len += 1
+        let flags = solver.flags_of(variable)
+        if flags & VARIABLE_NEGATED != 0 { negated_len += 1 }
+        let tries_both = settings.types != LOOKAHEAD_HYBRID || kind == LOOKAHEAD_HYBRID
+        lookahead.append(literal_of(variable, flags & VARIABLE_BODY == 0), tries_both)
+    }
+    lookahead.counts_negated = settings.counts_negated && candidates_len != negated_len && negated_len != 0
+    solver.lookahead = move lookahead
+}
+
+fn Lookahead.append(mut lookahead: Lookahead, literal: Literal, tries_both: bool) {
+    let node = lookahead.nodes.len().to_u32()
+    lookahead.nodes[lookahead.last].next = node
+    lookahead.nodes.push(LookaheadNode { literal: if tries_both { literal.flagged() } else { literal }, next: LOOKAHEAD_FIRST })
+    lookahead.last = node
+}
+
+fn detach_lookahead(mut solver: Solver) {
+    while solver.lookahead.saved.len() > 1 {
+        let level = solver.lookahead.saved.len() - 1
+        let _ = solver.remove_undo(level.to_u32(), LOOKAHEAD)
+        solver.lookahead.saved.truncate(level)
+    }
+    solver.lookahead = Lookahead.new()
+}
+
+// Pass 2: propagation.
+
+/// Tries all candidates until none fails.
+fn propagate_lookahead(mut solver: Solver) -> bool {
+    let is_done = solver.lookahead.nodes[LOOKAHEAD_FIRST].next == LOOKAHEAD_FIRST || solver.lookahead.top_len == solver.trail_len()
+    if is_done && !solver.lookahead.scored.is_empty() { return true }
+    let is_ok = true
+    let level = solver.level()
+    while !solver.try_candidates() {
+        assert solver.level() >= level
+        if !solver.resolve_conflict() || !solver.propagate_until(LOOKAHEAD) {
+            is_ok = false
+            solver.lookahead.clear_scores()
+            break
+        }
+        level = solver.level()
+    }
+    if is_ok && level == 0 {
+        assert solver.queue_len() == 0
+        solver.lookahead.top_len = solver.trail_len()
+        solver.lookahead.implications.clear()
+    }
+    if solver.lookahead.rounds_max > 0 {
+        solver.lookahead.rounds_max -= 1
+        if solver.lookahead.rounds_max == 0 { detach_lookahead(mut solver) }
+    }
+    is_ok
+}
+
+fn Lookahead.clear_scores(mut lookahead: Lookahead) {
+    for variable in lookahead.scored { lookahead.scores[variable] = LookaheadScore {} }
+    lookahead.scored.clear()
+    lookahead.best = 0
+}
+
+/// Opens the list of nodes that leave the candidates on this level. Returns its last node.
+fn Solver.open_undo_list(mut solver: Solver) -> u32 {
+    let level = solver.level().to_u64()
+    solver.lookahead.saved.truncate(level + 1)
+    while solver.lookahead.saved.len() < level + 1 { solver.lookahead.saved.push(LOOKAHEAD_END) }
+    if solver.lookahead.saved[level] != LOOKAHEAD_END { return solver.lookahead.saved[level] }
+    if level != 0 { solver.add_undo(solver.level(), LOOKAHEAD) }
+    LOOKAHEAD_UNDONE
+}
+
+/// Goes once through the candidates. False if a literal failed; its conflict is not resolved yet.
+fn Solver.try_candidates(mut solver: Solver) -> bool {
+    assert !solver.has_conflict()
+    let undo_last = solver.open_undo_list()
+    solver.lookahead.clear_scores()
+    solver.lookahead.scores_others = true
+    let start = solver.lookahead.position
+    let at = start
+    let first = solver.lookahead.nodes[start].literal
+    let is_ok = !solver.is_free(first) || solver.try_candidate(first)
+    while is_ok && solver.lookahead.nodes[at].next != start {
+        let next = solver.lookahead.nodes[at].next
+        let literal = solver.lookahead.nodes[next].literal
+        if solver.is_free(literal) {
+            is_ok = solver.try_candidate(literal)
+            if is_ok { at = next } else { solver.lookahead.position = next }
+        } else if next != solver.lookahead.last && next != LOOKAHEAD_FIRST {
+            solver.lookahead.nodes[at].next = solver.lookahead.nodes[next].next
+            solver.lookahead.nodes[next].next = solver.lookahead.nodes[undo_last].next
+            solver.lookahead.nodes[undo_last].next = next
+            undo_last = next
+        } else {
+            at = next
+        }
+    }
+    solver.lookahead.saved[solver.lookahead.saved.len() - 1] = undo_last
+    is_ok
+}
+
+/// A flagged literal and its complement, or only the literal. False if there is a conflict.
+fn Solver.try_candidate(mut solver: Solver, candidate: Literal) -> bool {
+    let literal = candidate.unflagged()
+    let variable = literal.variable()
+    if solver.lookahead.scores[variable].seen & sign_bit(literal) == 0 {
+        if !solver.try_literal(literal, candidate.is_flagged()) { return false }
+    }
+    if candidate.is_flagged() && solver.lookahead.scores[variable].seen & sign_bit(literal.not()) == 0 {
+        if !solver.try_literal(literal.not(), false) { return false }
+    }
+    solver.lookahead.implications.is_empty() || solver.force_implications(variable)
+}
+
+/// What follows from both literals of the variable is true for good.
+fn Solver.force_implications(mut solver: Solver, variable: u32) -> bool {
+    let implications = std.mem.take(mut solver.lookahead.implications)
+    if solver.lookahead.scores[variable].tried == TRIED_BOTH {
+        for literal in implications {
+            if !solver.force(literal, because_one(LITERAL_TRUE)) { return false }
+        }
+    }
+    solver.queue_len() == 0 || solver.propagate_until(LOOKAHEAD)
+}
+
+fn Solver.try_literal(mut solver: Solver, literal: Literal, is_first_of_two: bool) -> bool {
+    assert solver.is_free(literal)
+    assert !solver.has_conflict()
+    solver.lookahead.is_first_of_two = is_first_of_two
+    let _ = solver.assume(literal)
+    solver.statistics.choices -= 1
+    let level = solver.level()
+    solver.levels[level - 1].is_frozen = true
+    if solver.propagate_until(LOOKAHEAD) {
+        assert solver.level() == level
+        solver.score_trail()
+        let _ = solver.undo_until(level - 1)
+        return true
+    }
+    assert solver.level() == level
+    solver.levels[level - 1].is_frozen = false
+    solver.cancel_propagation()
+    false
+}
+
+/// Scores the decision of the current level by what follows from it.
+fn Solver.score_trail(mut solver: Solver) {
+    let start = solver.level_start(solver.level())
+    let end = solver.trail_len()
+    assert start < end
+    let score: u32 = end - start
+    if solver.lookahead.counts_negated {
+        score = 1
+        for i in start..end {
+            if solver.flags_of(solver.assignment.trail[i].variable()) & VARIABLE_NEGATED != 0 { score += 1 }
+        }
+    }
+    score = std.num.min(score, TRIED_SCORE_MAX)
+    let decision = solver.assignment.trail[start]
+    let variable = decision.variable()
+    let scored = solver.lookahead.scores[variable]
+    scored.set(decision, score)
+    scored.tried = scored.tried | sign_bit(decision)
+    solver.lookahead.scores[variable] = scored
+    if solver.lookahead.scores_others {
+        let is_hybrid = solver.lookahead.types == LOOKAHEAD_HYBRID
+        let is_best = scored.is_better(solver.lookahead.scores[solver.lookahead.best], is_hybrid)
+        if is_best && (is_hybrid || scored.tried == TRIED_BOTH) { solver.lookahead.best = variable }
+        for i in start..end { solver.score_consequence(solver.assignment.trail[i], score) }
+    }
+    if solver.level() == 1 { solver.note_implications(start, end) }
+}
+
+fn Solver.score_consequence(mut solver: Solver, literal: Literal, score: u32) {
+    let variable = literal.variable()
+    if variable >= solver.lookahead.scores.len() { return }
+    if solver.type_of_variable(variable) & solver.lookahead.types == 0 { return }
+    let scored = solver.lookahead.scores[variable]
+    if scored.seen == 0 { solver.lookahead.scored.push(variable) }
+    let old = scored.of(literal)
+    if scored.seen & sign_bit(literal) == 0 || old > score {
+        scored.set(literal, if old == 0 { score } else { std.num.min(old, score) })
+    }
+    scored.seen = scored.seen | sign_bit(literal)
+    solver.lookahead.scores[variable] = scored
+}
+
+/// Keeps what follows from the first literal of a pair, and then what also follows from the second one.
+fn Solver.note_implications(mut solver: Solver, start: u32, end: u32) {
+    if solver.lookahead.is_first_of_two {
+        solver.lookahead.implications.clear()
+        for i in start + 1..start + std.num.min(end - start, IMPLICATIONS_MAX + 1) {
+            solver.lookahead.implications.push(solver.assignment.trail[i])
+        }
+        return
+    }
+    if solver.lookahead.scores[solver.assignment.trail[start].variable()].tried != TRIED_BOTH { return }
+    let kept: u64 = 0
+    for i in 0..solver.lookahead.implications.len() {
+        let literal = solver.lookahead.implications[i]
+        if !solver.is_true(literal) { continue }
+        solver.lookahead.implications[kept] = literal
+        kept += 1
+    }
+    solver.lookahead.implications.truncate(kept)
+}
+
+/// The nodes that left on this level are candidates again.
+fn undo_lookahead(mut solver: Solver) {
+    let level = solver.level().to_u64()
+    assert solver.lookahead.saved.len() >= level + 1
+    let last = solver.lookahead.saved[level]
+    solver.lookahead.saved.truncate(level)
+    if last != LOOKAHEAD_UNDONE {
+        assert last != LOOKAHEAD_END
+        let first = solver.lookahead.nodes[LOOKAHEAD_UNDONE].next
+        assert first != LOOKAHEAD_END
+        solver.lookahead.nodes[LOOKAHEAD_UNDONE].next = solver.lookahead.nodes[last].next
+        solver.lookahead.nodes[last].next = solver.lookahead.nodes[LOOKAHEAD_FIRST].next
+        solver.lookahead.nodes[LOOKAHEAD_FIRST].next = first
+    }
+    assert solver.lookahead.nodes[solver.lookahead.last].next == LOOKAHEAD_FIRST
+    solver.lookahead.clear_scores()
+}
+
+// Pass 3: decisions.
+
+/// The literal that decides most, or `LITERAL_TRUE` if there is none. `LITERAL_FALSE` if one failed only now.
+fn Solver.best_candidate(mut solver: Solver) -> Literal {
+    let best = solver.lookahead.best
+    if solver.value(best) != VALUE_FREE { return LITERAL_TRUE }
+    let best_score = solver.lookahead.scores[best]
+    let choice = best_score.literal(best)
+    if solver.lookahead.types == LOOKAHEAD_HYBRID { return choice }
+    // Those that followed from others have only an upper bound yet.
+    solver.lookahead.scores_others = false
+    for i in 0..solver.lookahead.scored.len() {
+        let variable = solver.lookahead.scored[i]
+        if solver.value(variable) != VALUE_FREE { continue }
+        if !solver.complete_score(variable, best_score) {
+            assert solver.has_conflict()
+            return LITERAL_FALSE
+        }
+        let score = solver.lookahead.scores[variable]
+        if score.tried == TRIED_BOTH && score.is_better(best_score, false) {
+            best_score = score
+            choice = score.literal(variable)
+        }
+    }
+    choice
+}
+
+/// Tries the literals of a variable that may be better than the best one. False if there is a conflict.
+fn Solver.complete_score(mut solver: Solver, variable: u32, best: LookaheadScore) -> bool {
+    let score = solver.lookahead.scores[variable]
+    if score.least() != 0 && !score.is_better(best, false) { return true }
+    let negative_score = if score.negative > 0 { score.negative } else { best.greatest() + 1 }
+    let positive_score = if score.positive > 0 { score.positive } else { best.greatest() + 1 }
+    if score.tried & 2 == 0 {
+        if !solver.try_literal(negative(variable), false) { return false }
+        negative_score = solver.lookahead.scores[variable].negative
+    }
+    let is_promising = if negative_score == best.least() {
+        positive_score > best.greatest()
+    } else {
+        negative_score > best.least()
+    }
+    if !is_promising || solver.lookahead.scores[variable].tried & 1 != 0 { return true }
+    solver.try_literal(positive(variable), false)
+}

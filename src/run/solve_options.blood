@@ -142,6 +142,8 @@ fn apply_heuristic_option(name: str, value: str, mut settings: clok.solve.Settin
         }
         "restart-on-model" => return apply_flag(value, mut settings.does_model_restart)
         "heuristic" => return apply_order(value, mut settings)
+        "lookahead" => return apply_lookahead(value, mut settings.lookahead)
+        "nant" => return apply_flag(value, mut settings.lookahead.counts_negated)
         "init-moms" => return apply_flag(value, mut settings.uses_moms)
         "sign-fix" => return apply_flag(value, mut settings.is_sign_fixed)
         "dom-mod" => return apply_domain_defaults(value, mut settings.domain)
@@ -194,8 +196,20 @@ fn apply_order(value: str, mut settings: clok.solve.Settings) -> bool {
     settings.decay = 0
     if kind == 2 || kind == 3 { settings.decay = parameter }
     if kind == 3 { settings.order = clok.solve.ORDER_DOMAIN }
-    if kind == 4 { settings.order = clok.solve.ORDER_NONE }
+    if kind == 4 || kind == 5 { settings.order = clok.solve.ORDER_NONE }
+    settings.lookahead.is_heuristic = kind == 5
     cursor.is_done() && (kind < 4 || parameter == 0)
+}
+
+fn apply_lookahead(value: str, mut lookahead: clok.solve.LookaheadSettings) -> bool {
+    let cursor = cursor_of(value)
+    lookahead.types = clok.solve.LOOKAHEAD_NONE
+    lookahead.rounds_max = 0
+    if cursor.is_off() { return true }
+    lookahead.types = cursor.next_name("atom,body,hybrid") + 1
+    let rounds_max = cursor.next_u32_or(0)
+    if rounds_max <= 0xFFFF { lookahead.rounds_max = rounds_max }
+    cursor.is_done()
 }
 
 fn apply_domain_defaults(value: str, mut domain: clok.solve.DomainDefaults) -> bool {

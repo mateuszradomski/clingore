@@ -51,6 +51,7 @@ fn undo_constraint(mut solver: Solver, reference: Reference) {
         KIND_CORES => undo_cores(mut solver)
         KIND_UNFOUNDED => undo_unfounded(mut solver)
         KIND_DOMAIN => undo_domain(mut solver)
+        KIND_LOOKAHEAD => undo_lookahead(mut solver)
         _ => assert false
     }
 }
@@ -117,8 +118,10 @@ fn Solver.propagate_others(mut solver: Solver, stop: Reference) -> bool {
     }
     if stop.kind() == KIND_UNFOUNDED { return true }
     if solver.unfounded.is_active && !propagate_unfounded(mut solver, stop) { return false }
-    if stop.kind() == KIND_ACYCLICITY || !solver.acyclicity.is_active { return true }
-    propagate_acyclicity(mut solver)
+    if stop.kind() == KIND_ACYCLICITY { return true }
+    if solver.acyclicity.is_active && !propagate_acyclicity(mut solver) { return false }
+    if stop.kind() == KIND_LOOKAHEAD || !solver.lookahead.is_active { return true }
+    propagate_lookahead(mut solver)
 }
 
 fn reset_propagators(mut solver: Solver) {

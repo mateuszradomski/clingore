@@ -97,6 +97,13 @@ fn RunOptions.complete_settings(mut options: RunOptions, preset: str) fails { Us
     settings.learnt_factor_max = if settings.learnt_factor_max == 0.0 { 0.0 } else {
         std.num.max(settings.learnt_factor_max, settings.learnt_first_fraction)
     }
+    if settings.lookahead.is_heuristic {
+        if settings.lookahead.types == clok.solve.LOOKAHEAD_NONE {
+            settings.lookahead.types = clok.solve.LOOKAHEAD_ATOMS
+            options.warnings.push("Heuristic 'Unit' implies lookahead. Using 'atom'.")
+        }
+        settings.lookahead.rounds_max = 0
+    }
     options.solve.settings = settings
     if settings.order != clok.solve.ORDER_DOMAIN { options.drop_domain_options() }
     if settings.update_lbd == clok.solve.LBD_FIXED && settings.protected_lbd != 0 {

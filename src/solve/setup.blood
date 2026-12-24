@@ -47,8 +47,8 @@ pub fn Solver.finish_constraints(mut solver: Solver) -> bool {
     solver.order.domain.simplify()
     solver.setup_variables = solver.problem_variables()
     let is_ok = !solver.has_conflict() && solver.finish_setup()
-    solver.setup_binary = solver.binary_count[0] + solver.binary_count[1]
-    solver.setup_ternary = solver.ternary_count[0] + solver.ternary_count[1]
+    solver.setup_binary = solver.binary_count[0]
+    solver.setup_ternary = solver.ternary_count[0]
     solver.setup_constraints = solver.setup_binary + solver.setup_ternary + solver.constraints.len().to_u32()
     solver.setup_complexity = solver.problem_complexity()
     solver.top_level_len = solver.assignment.front
@@ -60,6 +60,7 @@ pub fn Solver.finish_constraints(mut solver: Solver) -> bool {
 fn Solver.finish_setup(mut solver: Solver) -> bool {
     if solver.unfounded.is_active && !init_unfounded(mut solver) { return false }
     if solver.acyclicity.is_active && !init_acyclicity(mut solver) { return false }
+    init_lookahead(mut solver)
     if solver.preprocessor.is_active {
         solver.preprocessor.is_active = false
         if !solver.preprocess() { return false }

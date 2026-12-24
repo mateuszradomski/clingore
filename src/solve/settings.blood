@@ -172,6 +172,18 @@ pub struct DynamicRestarts {
     pub slow_window: u32 = 0
 }
 
+/// `--lookahead`
+@derive(Copy)
+pub struct LookaheadSettings {
+    pub types: u32 = LOOKAHEAD_NONE
+    /// 0 is no limit.
+    pub rounds_max: u32 = 0
+    /// Decisions depend on nothing else.
+    pub is_heuristic: bool = false
+    /// `--nant`: scores only count variables that occur negated.
+    pub counts_negated: bool = false
+}
+
 /// `--block-restarts`
 @derive(Copy)
 pub struct BlockedRestarts {
@@ -215,6 +227,8 @@ pub struct Settings {
     pub score_other: u32 = OTHER_ALL
     pub uses_moms: bool = true
     pub domain: DomainDefaults = DomainDefaults {}
+
+    pub lookahead: LookaheadSettings = LookaheadSettings {}
 
     pub sign: u32 = SIGN_ATOM
     pub is_sign_fixed: bool = false

@@ -224,6 +224,10 @@ pub fn Order.simplify(mut order: Order, assignment: Assignment, start: u32) {
 /// Makes a decision. False if all variables are decided.
 pub fn Solver.decide(mut solver: Solver) -> bool {
     if solver.free_len() == 0 { return false }
+    if solver.lookahead.decides {
+        let best = solver.best_candidate()
+        if best != LITERAL_TRUE { return solver.assume(best) }
+    }
     let variable: u32 = 1
     if solver.order.kind == ORDER_NONE {
         while solver.value(variable) != VALUE_FREE { variable += 1 }
