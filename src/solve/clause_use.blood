@@ -219,7 +219,7 @@ fn free_clause(mut solver: Solver, reference: Reference) {
 }
 
 /// On level 0. Whether the clause can go; it is detached then.
-fn simplify_clause(mut solver: Solver, reference: Reference) -> bool {
+fn simplify_clause(mut solver: Solver, reference: Reference, does_shuffle: bool) -> bool {
     assert solver.level() == 0
     let clause = reference.offset()
     if is_clause_satisfied(solver, clause) {
@@ -246,6 +246,7 @@ fn simplify_clause(mut solver: Solver, reference: Reference) -> bool {
     let head = clause + CLAUSE_HEAD
     if is_long_clause {
         shrink_long_clause(mut solver, clause, kept, tail.end)
+        if does_shuffle && kept - head > 3 { shuffle_clause(mut solver, reference, kept) }
         return kept <= tail.start && turn_into_implication(mut solver, reference)
     }
     if solver.is_false(solver.arena.literal(head + 2)) {
@@ -266,6 +267,22 @@ fn shrink_long_clause(mut solver: Solver, clause: u32, kept: u32, end: u32) {
         solver.arena.words[end - 1] = solver.arena.words[end - 1] | 1
         solver.arena.words[clause] = solver.arena.words[clause] | CLAUSE_STRENGTHENED
     }
+}
+
+/// The first two literals are watched, so this also decides on new ones.
+@cold
+fn shuffle_clause(mut solver: Solver, reference: Reference, end: u32) {
+    detach_clause(mut solver, reference)
+    let head = reference.offset() + CLAUSE_HEAD
+    let literals: Vec<u32> = solver.arena.words.slice(head.to_u64(), end.to_u64())
+    solver.shuffle(mut literals)
+    for i in 0..literals.len() { solver.arena.words[head.to_u64() + i] = literals[i] }
+    watch_clause(mut solver, reference)
+}
+
+fn watch_clause(mut solver: Solver, reference: Reference) {
+    let head = reference.offset() + CLAUSE_HEAD
+    for i in 0u32..2 { solver.clause_watches.push(solver.arena.literal(head + i).not().id(), reference.code) }
 }
 
 /// A clause without a tail. Whether it is an implication now, and detached.

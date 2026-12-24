@@ -254,6 +254,9 @@ pub struct Settings {
     pub restarts: Schedule = Schedule { kind: SCHEDULE_LUBY, base: 60 }
     pub dynamic_restarts: DynamicRestarts = DynamicRestarts {}
     pub blocked_restarts: BlockedRestarts = BlockedRestarts {}
+    /// The restart that reorders all constraints, 0 is never, and after how many restarts that happens again.
+    pub shuffle_first: u32 = 0
+    pub shuffle_next: u32 = 0
     pub are_restarts_local: bool = true
     pub counter_restarts: u32 = 0
     pub counter_bump: u32 = 9973

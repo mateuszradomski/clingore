@@ -76,9 +76,9 @@ pub fn destroy_constraint(mut solver: Solver, reference: Reference, should_detac
 }
 
 /// On level 0. Whether the constraint can go; it is detached then.
-fn simplify_constraint(mut solver: Solver, reference: Reference) -> bool {
+fn simplify_constraint(mut solver: Solver, reference: Reference, does_shuffle: bool) -> bool {
     match reference.kind() {
-        KIND_CLAUSE => simplify_clause(mut solver, reference)
+        KIND_CLAUSE => simplify_clause(mut solver, reference, does_shuffle)
         KIND_LOOP => simplify_loop(mut solver, reference)
         KIND_WEIGHT => simplify_weight(mut solver, reference)
         _ => false

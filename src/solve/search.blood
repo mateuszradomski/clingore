@@ -141,6 +141,7 @@ pub struct Search {
     reduce_extra: u32
     pinned: u32 = 0
     restarts: u32 = 0
+    shuffle_at: u32
     should_reset: bool = false
     /// Where to go on if `Solver.is_paused`.
     paused: SearchRun = SearchRun {}
@@ -194,7 +195,7 @@ pub fn Search.new(mut solver: Solver) -> Search {
     let search = Search {
         reduce_conflicts: settings.reduce_conflicts, reduce_growth: settings.reduce_growth
         grow_next: settings.reduce_growth.current(), learnt_max: low.to_f64(), learnt_high: high.to_f64()
-        reduce_extra: 0
+        reduce_extra: 0, shuffle_at: settings.shuffle_first
     }
     if low < solver.learnts.len() {
         let wanted = (solver.learnts.len() + settings.learnt_first_min.to_u64()).to_f64()
@@ -382,6 +383,10 @@ fn Search.restart(
     if settings.reduce_on_restart_percent > 0 {
         let fraction = settings.reduce_on_restart_percent.to_f32() / 100.0
         search.pinned = solver.reduce_learnts(fraction, strategy_of(settings))
+    }
+    if search.restarts == search.shuffle_at {
+        search.shuffle_at += settings.shuffle_next
+        solver.should_shuffle = true
     }
     if settings.dynamic_restarts.is_enabled { run_len } else { limits.restart_conflicts }
 }

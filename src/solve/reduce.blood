@@ -5,8 +5,8 @@ namespace clok.solve
 pub fn Solver.simplify(mut solver: Solver) -> bool {
     if solver.level() != 0 { return true }
     if solver.has_conflict() { return false }
-    if solver.simplified_len == solver.trail_len() { return true }
     let before = solver.simplified_len
+    if before == solver.trail_len() && !solver.should_shuffle { return true }
     if solver.queue_len() > 0 && !solver.propagate() { return false }
     solver.simplified_len = solver.trail_len()
     for i in before..solver.simplified_len {
@@ -17,25 +17,31 @@ pub fn Solver.simplify(mut solver: Solver) -> bool {
         }
     }
     for i in before..solver.simplified_len { solver.remove_implications(solver.assignment.trail[i]) }
+    let does_shuffle = solver.should_shuffle
+    solver.should_shuffle = false
     let constraints = std.mem.take(mut solver.constraints)
-    solver.simplify_constraints(mut constraints)
+    let learnts = std.mem.take(mut solver.learnts)
+    if does_shuffle {
+        solver.shuffle(mut constraints)
+        solver.shuffle(mut learnts)
+    }
+    solver.simplify_constraints(mut constraints, does_shuffle)
     assert solver.constraints.is_empty()
     solver.constraints = move constraints
-    let learnts = std.mem.take(mut solver.learnts)
-    solver.simplify_constraints(mut learnts)
+    solver.simplify_constraints(mut learnts, does_shuffle)
     assert solver.learnts.is_empty()
     solver.learnts = move learnts
     if solver.has_propagators && solver.tester.is_active { simplify_testers(mut solver) }
-    if solver.enumeration.is_active { simplify_enumeration(mut solver) }
+    if solver.enumeration.is_active { simplify_enumeration(mut solver, does_shuffle) }
     solver.order.simplify(solver.assignment, before)
     true
 }
 
-fn Solver.simplify_constraints(mut solver: Solver, mut references: Vec<Reference>) {
+fn Solver.simplify_constraints(mut solver: Solver, mut references: Vec<Reference>, does_shuffle: bool) {
     let kept: u64 = 0
     for i in 0..references.len() {
         let reference = references[i]
-        if simplify_constraint(mut solver, reference) {
+        if simplify_constraint(mut solver, reference, does_shuffle) {
             destroy_constraint(mut solver, reference, false)
         } else {
             references[kept] = reference

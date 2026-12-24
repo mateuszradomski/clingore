@@ -585,10 +585,10 @@ fn push_enumeration_reason(solver: Solver, literal: Literal, mut out: Vec<Litera
     }
 }
 
-fn simplify_enumeration(mut solver: Solver) {
+fn simplify_enumeration(mut solver: Solver, does_shuffle: bool) {
     for i in 0..solver.enumeration.projected_nogoods.len() {
         let nogood = solver.enumeration.projected_nogoods[i]
-        if nogood.reference.is_none() || !simplify_constraint(mut solver, nogood.reference) { continue }
+        if nogood.reference.is_none() || !simplify_constraint(mut solver, nogood.reference, false) { continue }
         solver.unwatch(nogood.literal, REFERENCE_ENUMERATION)
         destroy_constraint(mut solver, nogood.reference, false)
         solver.enumeration.projected_nogoods[i].reference = NO_REFERENCE
@@ -596,6 +596,6 @@ fn simplify_enumeration(mut solver: Solver) {
     solver.enumeration.drop_empty_nogoods()
     if solver.enumeration.finder == FINDER_CONSEQUENCES { return }
     let nogoods = std.mem.take(mut solver.enumeration.nogoods)
-    solver.simplify_constraints(mut nogoods)
+    solver.simplify_constraints(mut nogoods, does_shuffle)
     solver.enumeration.nogoods = move nogoods
 }

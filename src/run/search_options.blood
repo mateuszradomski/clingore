@@ -57,6 +57,14 @@ fn apply_restart_option(name: str, value: str, mut settings: clok.solve.Settings
             if cursor.is_off() { return true }
             settings.blocked_restarts = cursor.next_blocked_restarts()
         }
+        "shuffle" => {
+            settings.shuffle_first = 0
+            settings.shuffle_next = 0
+            if cursor.is_off() { return true }
+            settings.shuffle_first = std.num.min(cursor.next_u32(), SHUFFLE_MAX)
+            settings.shuffle_next = std.num.min(cursor.next_u32_or(0), SHUFFLE_MAX)
+            if settings.shuffle_first == 0 { return false }
+        }
         "counter-restarts" => {
             if cursor.is_off() {
                 settings.counter_restarts = 0
@@ -75,11 +83,16 @@ fn apply_restart_option(name: str, value: str, mut settings: clok.solve.Settings
 fn clok.solve.Settings.disable_restarts(mut settings: clok.solve.Settings) {
     settings.restarts = clok.solve.SCHEDULE_NONE
     settings.dynamic_restarts = clok.solve.DynamicRestarts {}
+    settings.blocked_restarts = clok.solve.BlockedRestarts {}
+    settings.shuffle_first = 0
+    settings.shuffle_next = 0
     settings.counter_restarts = 0
     settings.counter_bump = 0
     settings.restarts_on_model = clok.solve.RESTARTS_CONTINUE
     settings.are_restarts_local = false
 }
+
+const SHUFFLE_MAX: u32 = (1 << 14) - 1
 
 const AVERAGES: str = "d,e,l,es,ls"
 

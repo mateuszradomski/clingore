@@ -127,6 +127,8 @@ pub struct Solver {
     /// True during one step of an incremental program.
     pub step: Literal = LITERAL_TRUE
     simplified_len: u32 = 0
+    /// `simplify` also changes the order of constraints and their literals.
+    should_shuffle: bool = false
     /// How much of the trail was there at the end of the setup.
     pub top_level_len: u32 = 0
     /// The search ended because someone asked for that.
@@ -186,6 +188,13 @@ pub fn Solver.random_fraction(mut solver: Solver) -> f64 { solver.next_random().
 
 pub fn Solver.random_below(mut solver: Solver, limit: u32) -> u32 {
     (solver.random_fraction() * limit.to_f64()).to_u32()
+}
+
+pub fn Solver.shuffle<T>(mut solver: Solver, mut items: [T]) {
+    for i in 1..items.len() {
+        let other = solver.random_below((i + 1).to_u32()).to_u64()
+        if other != i { items.swap(i, other) }
+    }
 }
 
 // Pass 1: variables.
