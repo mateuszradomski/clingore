@@ -126,14 +126,6 @@ fn score_of(info: u32, kind: u32) -> u32 {
     score_by_both(info)
 }
 
-fn compare_scores(left: u32, right: u32, kind: u32) -> Ordering {
-    if kind != REDUCE_BY_BOTH {
-        let result = score_of(left, kind).cmp(score_of(right, kind))
-        if result != .Equal { return result }
-    }
-    score_by_both(left).cmp(score_by_both(right))
-}
-
 /// Removes up to `fraction` of the learned constraints, the least useful first. How many are too good to go.
 pub fn Solver.reduce_learnts(mut solver: Solver, fraction: f32, strategy: ReduceStrategy) -> u32 {
     let count = solver.learnts.len().to_u32()
@@ -195,8 +187,8 @@ fn is_protected(info: u32, strategy: ReduceStrategy) -> bool {
 }
 
 fn Solver.sort_learnts(mut solver: Solver, kind: u32) {
-    let scored = solver.scored_learnts()
-    scored.sort_by { left, right => compare_scores(left.info, right.info, kind) }
+    let scored = solver.scored_learnts(kind)
+    scored.sort_by { left, right => left.key.cmp(right.key) }
     let sorted: Vec<Reference> = []
     for learnt in scored { sorted.push(solver.learnts[learnt.index]) }
     solver.learnts = move sorted
@@ -204,7 +196,7 @@ fn Solver.sort_learnts(mut solver: Solver, kind: u32) {
 
 /// Removes the worst that may go.
 fn Solver.remove_worst(mut solver: Solver, remove_max: u32, strategy: ReduceStrategy) -> u32 {
-    let scored = solver.scored_learnts()
+    let scored = solver.scored_learnts(strategy.score)
     let pinned: u32 = 0
     for learnt in scored { if lbd_of(learnt.info) <= strategy.glue { pinned += 1 } }
     let worst_len = solver.move_worst_to_front(mut scored, remove_max, strategy)

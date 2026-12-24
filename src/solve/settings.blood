@@ -116,11 +116,18 @@ pub const SIGN_RANDOM: u32 = 3
 pub const ORDER_NONE: u32 = 0
 pub const ORDER_VSIDS: u32 = 1
 pub const ORDER_DOMAIN: u32 = 2
+pub const ORDER_BERKMIN: u32 = 3
+pub const ORDER_VMTF: u32 = 4
+/// Not for a solver: Berkmin if conflicts teach something, else `ORDER_NONE`.
+pub const ORDER_AUTO: u32 = 5
 
+/// `*_AUTO` depends on the heuristic.
+pub const SCORE_AUTO: u32 = 0
 pub const SCORE_MIN: u32 = 1
 pub const SCORE_SET: u32 = 2
 pub const SCORE_MULTISET: u32 = 3
 
+pub const OTHER_AUTO: u32 = 0
 pub const OTHER_NONE: u32 = 1
 pub const OTHER_LOOP: u32 = 2
 pub const OTHER_ALL: u32 = 3
@@ -130,6 +137,8 @@ pub const LOOPS_COMMON: u32 = 0
 pub const LOOPS_DISTINCT: u32 = 1
 pub const LOOPS_SHARED: u32 = 2
 pub const LOOPS_ONLY_REASON: u32 = 3
+/// Not an option, but what remains without learning.
+const LOOPS_NO_REASON: u32 = 4
 
 pub const REDUCE_LINEAR: u32 = 0
 pub const REDUCE_STABLE: u32 = 1
@@ -180,8 +189,15 @@ pub struct LookaheadSettings {
     pub rounds_max: u32 = 0
     /// Decisions depend on nothing else.
     pub is_heuristic: bool = false
-    /// `--nant`: scores only count variables that occur negated.
-    pub counts_negated: bool = false
+}
+
+/// `--vsids-progress`
+@derive(Copy)
+pub struct DecayProgressSettings {
+    /// 0 turns it off.
+    pub first: u32 = 0
+    pub percent: u32 = 0
+    pub conflicts: u32 = 0
 }
 
 /// `--block-restarts`
@@ -233,13 +249,21 @@ pub struct Settings {
     pub prepare: PrepareSettings = PrepareSettings {}
 
     pub order: u32 = ORDER_VSIDS
-    pub decay: u32 = 92
-    pub score: u32 = SCORE_MIN
+    /// VSIDS: how much old conflicts count. Berkmin: how many learned constraints to look at for one that is not
+    /// satisfied. VMTF: how many variables of a constraint move to the front. 0 is the default of each.
+    pub order_parameter: u32 = 92
+    pub score: u32 = SCORE_AUTO
     pub score_other: u32 = OTHER_ALL
     pub uses_moms: bool = true
     pub domain: DomainDefaults = DomainDefaults {}
+    pub counts_negated: bool = false
+    pub uses_acids: bool = false
+    pub uses_huang: bool = false
+    pub decay_progress: DecayProgressSettings = DecayProgressSettings {}
 
     pub lookahead: LookaheadSettings = LookaheadSettings {}
+    /// Conflicts teach something. Otherwise they only take back the last decision.
+    pub learns: bool = true
 
     pub sign: u32 = SIGN_ATOM
     pub is_sign_fixed: bool = false
@@ -295,6 +319,9 @@ pub struct Settings {
     pub disjunctions: DisjunctionSettings = DisjunctionSettings {}
 
     pub random_probability: f64 = 0.0
+    /// Searches with random decisions before the first one, and after how many conflicts each ends.
+    pub random_searches: u32 = 0
+    pub random_conflicts: u32 = 0
     pub optimize: u32 = OPTIMIZE_LINEAR
     pub optimizes_by_cores: bool = false
     pub sign_from_objective: bool = false
@@ -305,7 +332,7 @@ pub struct Settings {
 fn tester_settings() -> Settings {
     Settings {
         prepare: PrepareSettings { kind: PREPARE_BLOCKED, rounds_max: 10, uses_max: 25, seconds_max: 240 }
-        decay: 0, score_other: OTHER_NONE, save_progress: 20, watches: WATCH_RANDOM, reverse_arcs: 2
+        order_parameter: 0, score_other: OTHER_AUTO, save_progress: 20, watches: WATCH_RANDOM, reverse_arcs: 2
         contraction: 600, loops: LOOPS_COMMON
         dynamic_restarts: DynamicRestarts { is_enabled: true, window: 100, factor: 0.7 }, are_restarts_local: false
         counter_restarts: 7, counter_bump: 1023

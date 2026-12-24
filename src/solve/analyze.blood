@@ -10,7 +10,7 @@ const EPOCH_POISON: u32 = 2
 pub fn Solver.resolve_conflict(mut solver: Solver) -> bool {
     assert solver.has_conflict()
     if solver.level() <= solver.root_level { return false }
-    if solver.level() == solver.backtrack_level { return solver.backtrack() }
+    if solver.level() == solver.backtrack_level || !solver.settings.learns { return solver.backtrack() }
     let level = solver.level()
     let target = solver.analyze_conflict()
     solver.count_conflict(level, target)
@@ -234,11 +234,14 @@ priv fn Solver.simplify_conflict_clause(mut solver: Solver, resolvent: Reference
 fn Solver.bump_by_lbd(mut solver: Solver) {
     if solver.bumped.is_empty() { return }
     let lbd = lbd_of(solver.learned_info).to_i32()
+    let factor_max: f64 = 1.0
     for bumped in solver.bumped {
         if bumped.weight >= lbd { continue }
         let factor: f64 = if bumped.weight <= 2 { 2.0 } else { 1.0 }
         solver.order.bump(bumped.literal.variable(), factor)
+        factor_max = std.num.max(factor_max, factor)
     }
+    solver.order.finish_bumps(factor_max)
     solver.bumped.clear()
 }
 

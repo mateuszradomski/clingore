@@ -7,10 +7,13 @@ struct Preset {
     options: str
 }
 
+/// Whatever fits the other options.
+const PRESET_AUTO: u64 = clok.solve.U64_MAX
 const PRESET_TWEETY: u64 = 0
+/// The default with `--no-lookback`. It has no name on the command line.
+const PRESET_NO_LOOKBACK: u64 = 6
 
-// Only the options that `clok run` implements.
-const PRESETS: [Preset; 6] = [
+const PRESETS: [Preset; 7] = [
     Preset {
         name: "tweety"
         options: "--eq=3 --trans-ext=dynamic --heuristic=Vsids,92 --restarts=L,60 --deletion=basic,50 --del-max=2000000 --del-estimate=1 --del-cfl=+,2000,100,20 --del-grow=0 --del-glue=2,0 --strengthen=recursive,all --otfs=2 --init-moms=1 --score-other=all --update-lbd=less --save-progress=160 --init-watches=least --local-restarts=1 --loops=shared"
@@ -34,13 +37,14 @@ const PRESETS: [Preset; 6] = [
     Preset {
         name: "handy"
         options: "--sat-prepro=2,iter=10,occ=25,time=240 --trans-ext=dynamic --backprop=1 --heuristic=Vsids --restarts=D,100,0.7 --deletion=sort,50,mixed --del-max=200000 --del-init=20.0,1000,14000 --del-cfl=+,4000,600 --del-glue=2 --update-lbd=less --strengthen=recursive --otfs=2 --save-progress=20 --contraction=600 --loops=distinct --counter-restarts=7,1023 --reverse-arcs=2"
-    }
+    },
+    Preset { name: "nolearn", options: "--heuristic=Unit --lookahead=atom --deletion=no --restarts=no" }
 ]
 
 /// What clasp uses for options that neither the user nor the preset sets.
 fn unset_settings() -> clok.solve.Settings {
     clok.solve.Settings {
-        decay: 0, score_other: clok.solve.OTHER_NONE, save_progress: 0, watches: clok.solve.WATCH_RANDOM
+        order: clok.solve.ORDER_AUTO, order_parameter: 0, score_other: clok.solve.OTHER_AUTO, save_progress: 0, watches: clok.solve.WATCH_RANDOM
         is_minimization_recursive: false, otfs: 0, update_lbd: clok.solve.LBD_FIXED, loops: clok.solve.LOOPS_COMMON
         restarts: clok.solve.geometric(100, 1.5, 0), are_restarts_local: false
         reduce_percent: 75, reduce_estimate: clok.solve.ESTIMATE_DYNAMIC, glue: 0
@@ -55,24 +59,33 @@ fn unset_program_options() -> clok.solve.ProgramOptions {
 
 fn preset_named(name: str) -> u64 fails { UsageError } {
     // The portfolio of `many` starts with the default.
-    if is_same_name(name, "auto") || is_same_name(name, "many") { return PRESET_TWEETY }
-    for i in 0..PRESETS.len() { if is_same_name(name, PRESETS[i].name) { return i } }
+    if is_same_name(name, "auto") || is_same_name(name, "many") { return PRESET_AUTO }
+    for i in 0..PRESET_NO_LOOKBACK { if is_same_name(name, PRESETS[i].name) { return i } }
     fail UsageError { message: "Could not open config file '$name'" }
 }
 
 /// Sets what the command line left open.
 fn RunOptions.apply_preset(mut options: RunOptions, preset: u64, given: Vec<GivenOption>) fails { UsageError } {
+    let learns = options.solve.settings.learns
+    let chosen = preset
+    if preset == PRESET_AUTO { chosen = if learns { PRESET_TWEETY } else { PRESET_NO_LOOKBACK } }
     let seen: Vec<bool> = Vec.filled(OPTIONS.len(), false)
     for item in given { seen[item.option] = true }
     if seen[option_index("deletion")] && options.solve.settings.reduce_percent == 0 {
         for name in ["del-cfl", "del-max", "del-grow"] {
             if seen[option_index(name)] {
-                let message = "<config>.[${PRESETS[preset].name}] : 'no-deletion': deletion strategies disabled!"
+                let message = "<config>.[${PRESETS[chosen].name}] : 'no-deletion': deletion strategies disabled!"
                 fail UsageError { message, exit: EXIT_NO_RUN }
             }
             seen[option_index(name)] = true
         }
     }
+    if !learns { options.apply_unseen(PRESET_NO_LOOKBACK, seen) }
+    if chosen != PRESET_NO_LOOKBACK { options.apply_unseen(chosen, seen) }
+    options.complete_settings(PRESETS[chosen].name)?
+}
+
+fn RunOptions.apply_unseen(mut options: RunOptions, preset: u64, seen: Vec<bool>) {
     for text in PRESETS[preset].options.split(" ") {
         let split = text.find("=") ?? text.len()
         let option = option_index(text[2..split].clone())
@@ -80,11 +93,38 @@ fn RunOptions.apply_preset(mut options: RunOptions, preset: u64, given: Vec<Give
         let is_valid = options.apply(option, text[split + 1..text.len()].clone())
         assert is_valid
     }
-    options.complete_settings(PRESETS[preset].name)?
+}
+
+/// Without learning, whatever depends on it has to be off, and the rest is without effect.
+fn clok.solve.Settings.disable_lookback(mut settings: clok.solve.Settings, preset: str) fails { UsageError } {
+    let has_growth = settings.reduce_growth.base != 0
+    let has_reductions = settings.reduce_conflicts.base != 0 || has_growth || settings.reduce_percent != 0
+    let problem = if settings.order != clok.solve.ORDER_NONE {
+        "Heuristic requires lookback strategy!"
+    } else if settings.restarts.base != 0 || settings.dynamic_restarts.is_enabled {
+        "'no-lookback': restart options disabled!"
+    } else if has_reductions {
+        "'no-lookback': deletion options disabled!"
+    } else {
+        ""
+    }
+    if !problem.is_empty() { fail UsageError { message: "<config>.[$preset] : $problem", exit: EXIT_NO_RUN } }
+    settings.contraction = 0
+    settings.save_progress = 0
+    settings.reverse_arcs = 0
+    settings.otfs = 0
+    settings.update_lbd = clok.solve.LBD_FIXED
+    settings.antecedents = clok.solve.ANTECEDENTS_NONE
+    settings.bumps_by_lbd = false
 }
 
 /// Options that depend on each other.
 fn RunOptions.complete_settings(mut options: RunOptions, preset: str) fails { UsageError } {
+    if options.solve.settings.order == clok.solve.ORDER_AUTO {
+        let learns = options.solve.settings.learns
+        options.solve.settings.order = if learns { clok.solve.ORDER_BERKMIN } else { clok.solve.ORDER_NONE }
+    }
+    if !options.solve.settings.learns { options.solve.settings.disable_lookback(preset)? }
     let settings = options.solve.settings
     let has_growth = settings.reduce_growth.base != 0
     let is_growth_unset = settings.reduce_growth.kind == clok.solve.SCHEDULE_ARITHMETIC && !has_growth

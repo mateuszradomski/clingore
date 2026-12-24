@@ -45,7 +45,7 @@ fn Solver.new_loop(mut solver: Solver, clause: [Literal], atoms: [Literal], info
         solver.arena.words[base + end + 1 + i] = atoms[i].unflagged().code
         solver.watch(atoms[i].not(), reference, 1 << 1 | 1)
         scored[0] = atoms[i].unflagged()
-        solver.order.add_constraint(scored, TYPE_LOOP)
+        solver.order.add_constraint(solver.assignment, scored, TYPE_LOOP)
     }
     solver.arena.words[base + 1] = clause[0].code | 1
     solver.arena.words[block + LOOP_INFO] = score
@@ -153,6 +153,27 @@ fn push_loop_reason(mut solver: Solver, block: u32, literal: Literal, mut out: V
         let info = solver.arena.words[block + LOOP_INFO]
         solver.arena.words[block + LOOP_INFO] = solver.updated_info(info, literal, out)
     }
+}
+
+/// Whether the constraint is open. Appends its free literals.
+fn push_open_loop(mut solver: Solver, block: u32, mut open: Vec<Literal>) -> bool {
+    if is_loop_satisfied(mut solver, block) { return false }
+    let at = 1 + atom_position(solver, block)
+    while true {
+        let literal = loop_literal(solver, block, at)
+        if literal.is_sentinel() { break }
+        if solver.is_free(literal) { open.push(literal.unflagged()) }
+        if solver.is_true(literal) {
+            solver.arena.words[block + LOOP_OTHER] = at
+            return false
+        }
+        at += 1
+    }
+    for i in solver.arena.words[block + LOOP_END] + 1..solver.arena.words[block + LOOP_SIZE] {
+        let literal = loop_literal(solver, block, i)
+        if solver.is_free(literal) { open.push(literal.unflagged()) }
+    }
+    true
 }
 
 fn is_loop_redundant(mut solver: Solver, block: u32, literal: Literal) -> bool {

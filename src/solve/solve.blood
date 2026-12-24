@@ -236,6 +236,7 @@ fn Solving.begin(mut solving: Solving) -> bool {
     }
     if solving.solver.start_enumeration(solving.problem.assumptions) {
         solving.search = Search.new(mut solving.solver)
+        solving.search.begin_randomly(solving.solver.settings)
         return true
     }
     let _ = solving.finish(true)

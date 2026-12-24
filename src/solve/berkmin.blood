@@ -1,0 +1,355 @@
+/// The Berkmin heuristic: decides a variable of the last learned constraint that is not satisfied yet, and if there is
+/// none, the most active variable.
+/// A port of `ClaspBerkmin` of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
+namespace clok.solve
+
+@derive(Copy)
+struct BerkminScore {
+    /// How much more often the variable was positive.
+    occurrences: i32 = 0
+    /// 16 bits, as of `decayed_at`.
+    activity: u32 = 0
+    decayed_at: u32 = 0
+}
+
+const CACHE_LEN_MIN: u32 = 5
+const CANDIDATES_MAX: u32 = 5
+const DECAY_MAX: u32 = 65534
+/// Beyond this number of variables, or decisions, looking for the best literal by clause lengths takes too long.
+const MOMS_VARIABLES_MAX: u32 = 9999
+const MOMS_DECISIONS_MAX: u32 = 50
+
+pub struct Berkmin {
+    /// `--berk-huang`: occurrences decay as well, and problem clauses count.
+    uses_huang: bool
+    /// How many learned constraints to look at for an open one.
+    learnts_max: u32
+    scores: Vec<BerkminScore>
+    decay: u32 = 0
+    random: u32 = 1
+    has_activities: bool = false
+
+    /// The most active variables, the best first, as of the last time the solver went back.
+    cache: Vec<u32>
+    cache_front: u64 = 0
+    cache_len_max: u32 = CACHE_LEN_MIN
+    /// There is no free variable before this one.
+    front: u32 = 1
+    /// Decisions in a row that did not come from a learned constraint.
+    other_decisions: u32 = 0
+
+    /// Free literals of the last open conflict clause, and of the last other open constraint.
+    open: Vec<Literal>
+    open_other: Vec<Literal>
+    /// Learned constraints from here on are satisfied.
+    conflict_top: u32 = U32_MAX
+    other_top: u32 = U32_MAX
+}
+
+fn Berkmin.new(settings: Settings) -> Berkmin {
+    Berkmin {
+        uses_huang: settings.uses_huang
+        learnts_max: if settings.order_parameter == 0 { U32_MAX } else { settings.order_parameter }
+        scores: [], cache: [], open: [], open_other: []
+    }
+}
+
+fn Berkmin.resize(mut berkmin: Berkmin, count: u32) {
+    while berkmin.scores.len() < count { berkmin.scores.push(BerkminScore {}) }
+    berkmin.reset_front()
+}
+
+fn Berkmin.reset_front(mut berkmin: Berkmin) {
+    berkmin.front = 1
+    berkmin.cache.clear()
+    berkmin.cache_front = 0
+}
+
+/// The activity now. clasp shifts by the last 5 bits only, like the processor.
+@inline
+fn Berkmin.decayed(mut berkmin: Berkmin, variable: u32) -> u32 {
+    let score = berkmin.scores[variable]
+    if score.decayed_at == berkmin.decay { return score.activity }
+    let shift = (berkmin.decay - score.decayed_at) & 31
+    score.activity = score.activity >> shift
+    score.decayed_at = berkmin.decay
+    if berkmin.uses_huang {
+        let divisor: i32 = if shift == 31 { std.i32.MAX } else { (1u32 << shift).cast_signed() }
+        score.occurrences = score.occurrences / divisor
+    }
+    berkmin.scores[variable] = score
+    score.activity
+}
+
+fn Berkmin.reset_decay(mut berkmin: Berkmin) {
+    for variable in 1..berkmin.scores.len().to_u32() {
+        let _ = berkmin.decayed(variable)
+        berkmin.scores[variable].decayed_at = 0
+    }
+    berkmin.decay = 0
+}
+
+fn Berkmin.count_occurrence(mut berkmin: Berkmin, literal: Literal) {
+    let variable = literal.variable()
+    berkmin.scores[variable].occurrences += if literal.is_negative() { -1 } else { 1 }
+}
+
+fn Berkmin.score_literal(mut berkmin: Berkmin, literal: Literal) {
+    if berkmin.uses_huang { berkmin.count_occurrence(literal) }
+    let activity = berkmin.decayed(literal.variable())
+    berkmin.scores[literal.variable()].activity = (activity + 1) & 0xFFFF
+}
+
+/// Smaller is better.
+@inline
+fn Berkmin.key_of(mut berkmin: Berkmin, variable: u32) -> u64 {
+    (0xFFFF - berkmin.decayed(variable)).to_u64() << 32 | variable.to_u64()
+}
+
+// Pass 1: what the solver tells the heuristic.
+
+/// A constraint of the problem is new.
+fn Solver.score_problem_constraint(mut solver: Solver, literals: [Literal]) {
+    if solver.order.kind != ORDER_BERKMIN || !solver.settings.uses_huang { return }
+    for literal in literals {
+        let is_negated = solver.flags_of(literal.variable()) & VARIABLE_NEGATED != 0
+        if is_negated || !solver.settings.counts_negated { solver.order.berkmin.score_literal(literal) }
+    }
+}
+
+fn Order.add_to_berkmin(mut order: Order, literals: [Literal], kind: u32) {
+    assert kind != TYPE_STATIC
+    if kind == TYPE_CONFLICT { order.berkmin.has_activities = true }
+    if kind == TYPE_CONFLICT && order.score == SCORE_MIN {
+        for literal in literals { if order.counts(literal.variable()) { order.berkmin.score_literal(literal) } }
+    }
+    if order.berkmin.uses_huang { return }
+    for literal in literals { order.berkmin.count_occurrence(literal) }
+}
+
+fn Order.bump_in_berkmin(mut order: Order, variable: u32, step: f64) {
+    if !order.counts(variable) { return }
+    let activity = order.berkmin.decayed(variable) + step.to_u32()
+    order.berkmin.scores[variable].activity = std.num.min(activity, 0xFFFF)
+}
+
+fn Berkmin.undo(mut berkmin: Berkmin) {
+    berkmin.conflict_top = U32_MAX
+    berkmin.other_top = U32_MAX
+    berkmin.reset_front()
+    let was_hardly_used = berkmin.other_decisions > 0 && berkmin.other_decisions * 3 < berkmin.cache_len_max
+    if berkmin.cache_len_max > CACHE_LEN_MIN && was_hardly_used { berkmin.cache_len_max /= 2 }
+    berkmin.other_decisions = 0
+}
+
+/// Before the search.
+fn Solver.finish_berkmin(mut solver: Solver) {
+    let berkmin = std.mem.replace(mut solver.order.berkmin, Berkmin.new(solver.settings))
+    berkmin.reset_front()
+    berkmin.random = solver.settings.seed
+    let keeps_scores = !solver.settings.uses_moms
+    if berkmin.uses_huang {
+        let keys: Vec<u64> = []
+        for variable in 1..=solver.variables_len() {
+            keys.push(berkmin.key_of(variable))
+            let occurrences = berkmin.scores[variable].occurrences
+            if occurrences != 0 && solver.assignment.phase(variable) >> PHASE_SAVED & 3 == VALUE_FREE {
+                let value = if occurrences > 0 { VALUE_TRUE } else { VALUE_FALSE }
+                solver.assignment.set_phase(variable, PHASE_SAVED, value)
+            }
+            if !keeps_scores { berkmin.scores[variable] = BerkminScore { decayed_at: berkmin.decay } }
+        }
+        if keeps_scores { berkmin.fill_cache(mut keys) }
+    }
+    if keeps_scores || solver.free_len() > MOMS_VARIABLES_MAX { berkmin.has_activities = true }
+    solver.order.berkmin = move berkmin
+}
+
+fn Berkmin.fill_cache(mut berkmin: Berkmin, mut keys: Vec<u64>) {
+    keys.sort()
+    berkmin.cache.clear()
+    berkmin.cache_front = 0
+    for key in keys { berkmin.cache.push((key & 0xFFFF_FFFF).to_u32()) }
+}
+
+// Pass 2: decisions.
+
+fn Solver.select_by_berkmin(mut solver: Solver) -> Literal {
+    let step: u32 = if solver.order.berkmin.uses_huang { 1 } else { 2 }
+    let period: u64 = if solver.order.berkmin.uses_huang { 128 } else { 512 }
+    if (solver.statistics.choices + 1) % period == 0 {
+        solver.order.berkmin.decay += step
+        if solver.order.berkmin.decay == DECAY_MAX { solver.order.berkmin.reset_decay() }
+    }
+    if solver.find_open_learnt() {
+        let open = std.mem.take(mut solver.order.berkmin.open)
+        let best = solver.select_from_berkmin(open)
+        solver.order.berkmin.open = move open
+        return solver.berkmin_literal(best.variable(), false)
+    }
+    let variable = if solver.order.berkmin.has_activities { solver.most_active_variable() } else { solver.moms_variable() }
+    solver.berkmin_literal(variable, true)
+}
+
+/// Whether there is a learned constraint without a true literal. Then `open` has its free ones.
+fn Solver.find_open_learnt(mut solver: Solver) -> bool {
+    let learnts_len = solver.learnts.len().to_u32()
+    let conflict_top = std.num.min(learnts_len, solver.order.berkmin.conflict_top)
+    let other_top = std.num.min(learnts_len, solver.order.berkmin.other_top)
+    assert conflict_top <= other_top
+    let open = std.mem.take(mut solver.order.berkmin.open)
+    let open_other = std.mem.take(mut solver.order.berkmin.open_other)
+    open.clear()
+    open_other.clear()
+    let types = solver.order.types
+    if types > 1 << TYPE_STATIC {
+        while other_top > conflict_top {
+            if solver.open_type(solver.learnts[other_top - 1], types, mut open) != TYPE_STATIC {
+                std.mem.swap(mut open, mut open_other)
+                types = 0
+                break
+            }
+            other_top -= 1
+            open.clear()
+        }
+    }
+    types = types | 1 << TYPE_CONFLICT
+    let stop = conflict_top - std.num.min(conflict_top, solver.order.berkmin.learnts_max)
+    while conflict_top != stop {
+        let kind = solver.open_type(solver.learnts[conflict_top - 1], types, mut open)
+        if kind == TYPE_CONFLICT { break }
+        if kind != TYPE_STATIC {
+            other_top = conflict_top
+            std.mem.swap(mut open, mut open_other)
+            types = 1 << TYPE_CONFLICT
+        }
+        conflict_top -= 1
+        open.clear()
+    }
+    if open_other.is_empty() { other_top = conflict_top }
+    if open.is_empty() { std.mem.swap(mut open, mut open_other) }
+    solver.order.berkmin.conflict_top = conflict_top
+    solver.order.berkmin.other_top = other_top
+    let is_found = !open.is_empty()
+    solver.order.berkmin.open = move open
+    solver.order.berkmin.open_other = move open_other
+    is_found
+}
+
+/// The type of the learned constraint if it is one of `types` and no literal is true, else `TYPE_STATIC`.
+fn Solver.open_type(mut solver: Solver, reference: Reference, types: u32, mut open: Vec<Literal>) -> u32 {
+    let kind = type_of(info_of_constraint(solver, reference))
+    if kind == TYPE_STATIC || types >> kind & 1 == 0 { return TYPE_STATIC }
+    let is_open = if reference.kind() == KIND_CLAUSE {
+        push_open_clause(mut solver, reference.offset(), mut open)
+    } else {
+        push_open_loop(mut solver, reference.offset(), mut open)
+    }
+    if is_open { kind } else { TYPE_STATIC }
+}
+
+/// The most active literal. Ties go to the one that decides more, and then to chance.
+fn Solver.select_from_berkmin(mut solver: Solver, literals: [Literal]) -> Literal {
+    let candidates: [Literal; 5] = [literals[0], LITERAL_TRUE, LITERAL_TRUE, LITERAL_TRUE, LITERAL_TRUE]
+    let count: u32 = 1
+    let moms_best = U32_MAX
+    for i in 1..literals.len() {
+        let variable = literals[i].variable()
+        let activity = solver.order.berkmin.decayed(variable)
+        let best = solver.order.berkmin.decayed(candidates[0].variable())
+        if activity < best { continue }
+        let moms: u32 = U32_MAX
+        if activity == best {
+            if moms_best == U32_MAX { moms_best = solver.moms_score(candidates[0].variable()) }
+            moms = solver.moms_score(variable)
+            if moms == moms_best && count != CANDIDATES_MAX {
+                candidates[count] = literals[i]
+                count += 1
+            }
+            if moms <= moms_best { continue }
+        }
+        candidates[0] = literals[i]
+        count = 1
+        moms_best = moms
+    }
+    if count == 1 { return candidates[0] }
+    candidates[solver.order.berkmin.random_below(count)]
+}
+
+@overflow(wrap)
+fn Berkmin.random_below(mut berkmin: Berkmin, limit: u32) -> u32 {
+    berkmin.random = berkmin.random * 214013 + 2531011
+    ((berkmin.random >> 16 & 0x7FFF).to_f64() / 32768.0 * limit.to_f64()).to_u32()
+}
+
+fn Solver.advance_berkmin_front(mut solver: Solver) {
+    let front = solver.order.berkmin.front
+    while solver.value(front) != VALUE_FREE { front += 1 }
+    solver.order.berkmin.front = front
+}
+
+fn Solver.most_active_variable(mut solver: Solver) -> u32 {
+    solver.order.berkmin.other_decisions += 1
+    while solver.order.berkmin.cache_front < solver.order.berkmin.cache.len() {
+        let cached = solver.order.berkmin.cache[solver.order.berkmin.cache_front]
+        if solver.value(cached) == VALUE_FREE { return cached }
+        solver.order.berkmin.cache_front += 1
+    }
+    let free_len = solver.free_len()
+    let had_cache = !solver.order.berkmin.cache.is_empty()
+    if had_cache && solver.order.berkmin.cache_len_max < free_len / 10 { solver.order.berkmin.cache_len_max *= 2 }
+    solver.advance_berkmin_front()
+    let count = std.num.min(solver.order.berkmin.cache_len_max, free_len)
+    if count == 1 {
+        // Nothing to compare, and then clasp leaves the score as it is.
+        solver.order.berkmin.cache = [solver.order.berkmin.front]
+        solver.order.berkmin.cache_front = 0
+    } else {
+        solver.order.berkmin.refill_cache(solver.assignment, count)
+    }
+    solver.order.berkmin.cache[0]
+}
+
+fn Berkmin.refill_cache(mut berkmin: Berkmin, assignment: Assignment, count: u32) {
+    let heap: Vec<Keyed> = Vec.with_capacity(count.to_u64())
+    for variable in berkmin.front..assignment.variables_len() {
+        if assignment.value(variable) != VALUE_FREE { continue }
+        let _ = keep_lowest(mut heap, count.to_u64(), Keyed { key: berkmin.key_of(variable), index: variable })
+    }
+    let keys: Vec<u64> = Vec.with_capacity(heap.len())
+    for item in heap { keys.push(item.key) }
+    berkmin.fill_cache(mut keys)
+}
+
+/// The variable that decides most, while there is no activity.
+fn Solver.moms_variable(mut solver: Solver) -> u32 {
+    solver.advance_berkmin_front()
+    let best = solver.order.berkmin.front
+    let score = solver.moms_score(best)
+    for variable in best + 1..=solver.problem_variables() {
+        if solver.value(variable) != VALUE_FREE { continue }
+        let other = solver.moms_score(variable)
+        if other > score {
+            best = variable
+            score = other
+        }
+    }
+    solver.order.berkmin.other_decisions += 1
+    if solver.order.berkmin.other_decisions >= MOMS_DECISIONS_MAX || score < 2 { solver.order.berkmin.has_activities = true }
+    best
+}
+
+fn Solver.berkmin_literal(mut solver: Solver, variable: u32, is_unrelated: bool) -> Literal {
+    let phase = solver.assignment.phase(variable)
+    let occurrences = solver.order.berkmin.scores[variable].occurrences
+    let is_clear = occurrences > 32 || occurrences < -32
+    if solver.order.berkmin.uses_huang && is_clear && phase >> PHASE_USER & 3 == 0 {
+        return literal_of(variable, occurrences < 0)
+    }
+    if is_unrelated && phase & 0x3F == 0 {
+        let positive_len = solver.count_implied(positive(variable), 5) + 1
+        let negative_len = solver.count_implied(negative(variable), 5) + 1
+        if negative_len != 1 || positive_len != 1 { occurrences = positive_len.cast_signed() - negative_len.cast_signed() }
+    }
+    solver.decision_literal(variable, occurrences)
+}

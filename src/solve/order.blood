@@ -1,4 +1,5 @@
-/// The order in which variables are decided: those that took part in recent conflicts first (VSIDS).
+/// The order in which variables are decided: those that took part in recent conflicts first (VSIDS). The other
+/// heuristics start from here as well.
 namespace clok.solve
 
 const NOT_QUEUED: u32 = U32_MAX
@@ -16,6 +17,14 @@ pub struct Order {
     positions: Vec<u32>
     increment: f64 = 1.0
     growth: f64
+    progress: DecayProgress
+    /// `bump` has more to do than to add the increment.
+    is_special: bool
+    /// `--vsids-acids`: scores are averages with the number of the conflict.
+    uses_acids: bool
+    /// `--nant`: only variables that occur negated count.
+    counts_negated: bool
+    is_negated: Vec<bool>
     /// What makes variables more active, by bits `1 << TYPE_*`.
     types: u32
     score: u32
@@ -23,6 +32,32 @@ pub struct Order {
     levels: Vec<i16>
     factors: Vec<i16>
     pub domain: DomainOrder
+    berkmin: Berkmin
+    vmtf: Vmtf
+}
+
+/// `--vsids-progress`: old conflicts count less at first than later.
+@derive(Copy)
+struct DecayProgress {
+    fraction: f64
+    fraction_max: f64
+    step: f64
+    period: u32
+    /// Conflicts until the next step, 0 if there is none.
+    next: u32
+}
+
+fn DecayProgress.new(settings: Settings) -> DecayProgress {
+    let progress = settings.decay_progress
+    DecayProgress {
+        fraction: if progress.first == 0 { 0.0 } else { decay_fraction(progress.first) }
+        fraction_max: decay_fraction(settings.order_parameter), step: progress.percent.to_f64() / 100.0
+        period: progress.conflicts, next: progress.conflicts
+    }
+}
+
+fn DecayProgress.growth(progress: DecayProgress) -> f64 {
+    1.0 / (if progress.period > 0 && progress.fraction > 0.0 { progress.fraction } else { progress.fraction_max })
 }
 
 /// 92, 0.92 and 9200 mean the same.
@@ -32,22 +67,45 @@ fn decay_fraction(decay: u32) -> f64 {
     fraction
 }
 
-pub fn Order.new(settings: Settings) -> Order {
+/// The constraints that make variables more active.
+fn active_types(settings: Settings, score: u32) -> u32 {
+    let is_berkmin = settings.order == ORDER_BERKMIN
     let types: u32 = 0
-    if settings.score_other >= OTHER_LOOP { types = types | 1 << TYPE_LOOP }
+    let has_loops = settings.score_other >= OTHER_LOOP || (settings.score_other == OTHER_AUTO && is_berkmin)
+    if has_loops { types = types | 1 << TYPE_LOOP }
     if settings.score_other == OTHER_ALL { types = types | 1 << TYPE_OTHER }
     if settings.uses_moms { types = types | 1 << TYPE_STATIC }
-    if settings.score == SCORE_MIN { types = types | 1 << TYPE_CONFLICT }
+    if score == SCORE_MIN && !is_berkmin { types = types | 1 << TYPE_CONFLICT }
+    types
+}
+
+pub fn Order.new(settings: Settings) -> Order {
+    let score = settings.score
+    if score == SCORE_AUTO { score = if settings.order == ORDER_BERKMIN { SCORE_MULTISET } else { SCORE_MIN } }
+    let progress = DecayProgress.new(settings)
     Order {
         kind: settings.order, scores: [], occurrences: [], heap: [], positions: []
-        growth: 1.0 / decay_fraction(settings.decay), types, score: settings.score, levels: [], factors: []
-        domain: DomainOrder.new(settings.domain)
+        growth: progress.growth(), progress, types: active_types(settings, score), score, levels: [], factors: []
+        is_special: settings.order != ORDER_VSIDS || settings.uses_acids || settings.counts_negated
+        uses_acids: settings.uses_acids, counts_negated: settings.counts_negated, is_negated: []
+        domain: DomainOrder.new(settings.domain), berkmin: Berkmin.new(settings), vmtf: Vmtf.new(settings)
     }
+}
+
+/// Whether the variable may become more active.
+@inline
+fn Order.counts(order: Order, variable: u32) -> bool {
+    !order.counts_negated || (variable < order.is_negated.len() && order.is_negated[variable])
 }
 
 /// Makes room for variables; those that are gone leave the queue.
 pub fn Order.resize(mut order: Order, count: u32) {
-    if order.kind == ORDER_NONE { return }
+    match order.kind {
+        ORDER_NONE => return
+        ORDER_BERKMIN => return order.berkmin.resize(count)
+        ORDER_VMTF => return order.vmtf.resize(count)
+        _ => {}
+    }
     for variable in count..order.positions.len().to_u32() { order.remove(variable) }
     while order.scores.len() < count {
         order.scores.push(0.0)
@@ -155,13 +213,16 @@ fn Order.clear_queue(mut order: Order) {
 
 @inline(always)
 pub fn Order.bump(mut order: Order, variable: u32, factor: f64) {
-    if order.kind == ORDER_NONE { return }
-    let scaled = factor
-    if order.kind == ORDER_DOMAIN && order.factors[variable] != 1 {
-        scaled = order.factors[variable].to_f64() * factor
+    if order.is_special {
+        order.bump_specially(variable, factor)
+        return
     }
     let before = order.scores[variable]
-    let after = before + scaled * order.increment
+    order.set_score(variable, before, before + factor * order.increment)
+}
+
+@inline(always)
+fn Order.set_score(mut order: Order, variable: u32, before: f64, after: f64) {
     order.scores[variable] = after
     if after > SCORE_LIMIT { order.normalize() }
     if !order.is_queued(variable) { return }
@@ -170,6 +231,34 @@ pub fn Order.bump(mut order: Order, variable: u32, factor: f64) {
     } else {
         order.sift_down(order.positions[variable])
     }
+}
+
+@inline(never)
+fn Order.bump_specially(mut order: Order, variable: u32, factor: f64) {
+    match order.kind {
+        ORDER_NONE => return
+        ORDER_BERKMIN => return order.bump_in_berkmin(variable, factor)
+        ORDER_VMTF => return order.vmtf.bump(variable, factor.to_u32())
+        _ => {}
+    }
+    if !order.counts(variable) { return }
+    let scaled = factor
+    if order.kind == ORDER_DOMAIN && order.factors[variable] != 1 {
+        scaled = order.factors[variable].to_f64() * factor
+    }
+    let before = order.scores[variable]
+    let after = before + scaled * order.increment
+    if order.uses_acids {
+        if scaled == 0.0 { return }
+        after = (before + order.increment) / 2.0
+        if scaled != 1.0 { after = std.num.max((before + order.increment + scaled) / 2.0, scaled + before) }
+    }
+    order.set_score(variable, before, after)
+}
+
+/// After `bump` for several variables, with the greatest of the factors.
+pub fn Order.finish_bumps(mut order: Order, factor_max: f64) {
+    if order.uses_acids && factor_max > 1.0 { order.increment = (factor_max + order.increment).ceil() }
 }
 
 @inline(never)
@@ -183,32 +272,67 @@ fn Order.normalize(mut order: Order) {
 }
 
 /// A constraint was learned.
-pub fn Order.add_constraint(mut order: Order, literals: [Literal], kind: u32) {
-    if kind == TYPE_STATIC || order.kind == ORDER_NONE { return }
+pub fn Order.add_constraint(mut order: Order, assignment: Assignment, literals: [Literal], kind: u32) {
+    assert kind != TYPE_STATIC
+    if order.kind == ORDER_NONE { return }
+    if order.kind == ORDER_BERKMIN { return order.add_to_berkmin(literals, kind) }
+    if order.kind == ORDER_VMTF { return order.add_to_vmtf(assignment, literals, kind) }
     let is_active = order.types >> kind & 1 != 0
     for literal in literals {
         let variable = literal.variable()
         order.occurrences[variable] = order.occurrences[variable] + (if literal.is_negative() { -1 } else { 1 })
         if is_active { order.bump(variable, 1.0) }
     }
-    if kind == TYPE_CONFLICT { order.increment = order.increment * order.growth }
+    if kind != TYPE_CONFLICT { return }
+    if order.progress.next > 0 { order.advance_progress() }
+    order.increment = if order.uses_acids { order.increment + 1.0 } else { order.increment * order.growth }
 }
 
-/// Conflict analysis resolves with a reason over `resolved`.
+@cold
+fn Order.advance_progress(mut order: Order) {
+    order.progress.next -= 1
+    if order.progress.next > 0 || order.progress.fraction >= order.progress.fraction_max { return }
+    order.progress.fraction += order.progress.step
+    order.progress.next = order.progress.period
+    order.growth = 1.0 / order.progress.fraction
+}
+
+/// Conflict analysis resolves with a reason over `resolved`. The literals of the reason are true.
 pub fn Order.update_reason(mut order: Order, assignment: Assignment, literals: [Literal], resolved: Literal) {
     if order.score > SCORE_MIN {
         let counts_twice = order.score == SCORE_MULTISET
         for literal in literals {
             let is_seen = assignment.assigned[literal.variable()] & literal.true_value() << 2 != 0
-            if counts_twice || !is_seen { order.bump(literal.variable(), 1.0) }
+            if counts_twice || !is_seen { order.bump_literal(literal.not()) }
         }
     }
-    if order.score & 1 != 0 && resolved.variable() != 0 { order.bump(resolved.variable(), 1.0) }
+    if order.score & 1 != 0 && resolved.variable() != 0 { order.bump_literal(resolved) }
+}
+
+@inline(always)
+fn Order.bump_literal(mut order: Order, literal: Literal) {
+    if order.kind != ORDER_BERKMIN {
+        order.bump(literal.variable(), 1.0)
+    } else if order.counts(literal.variable()) {
+        order.berkmin.score_literal(literal)
+    }
+}
+
+/// A constraint is new.
+@inline
+fn Solver.score_constraint(mut solver: Solver, literals: [Literal], kind: u32) {
+    if kind == TYPE_STATIC { solver.score_problem_constraint(literals) }
+    else { solver.order.add_constraint(solver.assignment, literals, kind) }
 }
 
 /// The trail from `start` on is about to become free.
 pub fn Order.undo_until(mut order: Order, assignment: Assignment, start: u32) {
-    if order.kind == ORDER_NONE { return }
+    match order.kind {
+        ORDER_NONE => return
+        ORDER_BERKMIN => return order.berkmin.undo()
+        ORDER_VMTF => return order.vmtf.reset_front()
+        _ => {}
+    }
     for i in start..assignment.trail.len().to_u32() {
         let variable = assignment.trail[i].variable()
         if !order.is_queued(variable) { order.push(variable) }
@@ -217,8 +341,16 @@ pub fn Order.undo_until(mut order: Order, assignment: Assignment, start: u32) {
 
 /// The trail from `start` on is true for good.
 pub fn Order.simplify(mut order: Order, assignment: Assignment, start: u32) {
-    if order.kind == ORDER_NONE { return }
-    for i in start..assignment.trail.len().to_u32() { order.remove(assignment.trail[i].variable()) }
+    if order.kind == ORDER_NONE || order.kind == ORDER_BERKMIN { return }
+    if order.kind != ORDER_VMTF {
+        for i in start..assignment.trail.len().to_u32() { order.remove(assignment.trail[i].variable()) }
+        return
+    }
+    for i in start..assignment.trail.len().to_u32() {
+        let variable = assignment.trail[i].variable()
+        if order.vmtf.variables[variable].is_listed() { order.vmtf.remove(variable) }
+    }
+    order.vmtf.reset_front()
 }
 
 /// Makes a decision. False if all variables are decided.
@@ -233,6 +365,8 @@ pub fn Solver.decide(mut solver: Solver) -> bool {
         while solver.value(variable) != VALUE_FREE { variable += 1 }
         return solver.assume(solver.decision_literal(variable, 0))
     }
+    if solver.order.kind == ORDER_BERKMIN { return solver.assume(solver.select_by_berkmin()) }
+    if solver.order.kind == ORDER_VMTF { return solver.assume(solver.select_by_vmtf()) }
     while solver.value(solver.order.heap[0]) != VALUE_FREE { solver.order.pop() }
     variable = solver.order.heap[0]
     let literal = solver.decision_literal(variable, solver.order.occurrences[variable])
@@ -243,9 +377,11 @@ pub fn Solver.decide(mut solver: Solver) -> bool {
 }
 
 /// The best of some literals.
-pub fn Solver.select_from(solver: Solver, literals: [Literal]) -> Literal {
+pub fn Solver.select_from(mut solver: Solver, literals: [Literal]) -> Literal {
     let best = literals[0]
     if solver.order.kind == ORDER_NONE { return best }
+    if solver.order.kind == ORDER_BERKMIN { return solver.select_from_berkmin(literals) }
+    if solver.order.kind == ORDER_VMTF { return solver.order.vmtf.select_from(literals) }
     for literal in literals {
         if solver.order.is_better(literal.variable(), best.variable()) { best = literal }
     }
@@ -270,14 +406,26 @@ fn is_false_phase(phase: u32) -> bool { phase.trailing_zeros() & 1 != 0 }
 
 /// The scores at the start: how much a decision would decide.
 pub fn Solver.finish_order(mut solver: Solver) {
-    if solver.order.kind == ORDER_NONE { return }
+    solver.order.is_negated.clear()
+    if solver.settings.counts_negated {
+        for flags in solver.variables { solver.order.is_negated.push(flags.to_u32() & VARIABLE_NEGATED != 0) }
+    }
+    match solver.order.kind {
+        ORDER_NONE => return
+        ORDER_BERKMIN => return solver.finish_berkmin()
+        ORDER_VMTF => return solver.finish_vmtf()
+        _ => {}
+    }
     solver.order.clear_queue()
     if solver.settings.uses_moms { solver.init_scores() }
     if solver.order.kind == ORDER_DOMAIN { solver.init_domain() }
+    let score_max: f64 = 0.0
     for variable in 1..=solver.variables_len() {
         if solver.value(variable) != VALUE_FREE { continue }
+        score_max = std.num.max(score_max, solver.order.scores[variable])
         if !solver.order.is_queued(variable) { solver.order.push(variable) }
     }
+    if solver.order.uses_acids && score_max > solver.order.increment { solver.order.increment = score_max.ceil() }
 }
 
 fn Solver.init_scores(mut solver: Solver) {
@@ -298,24 +446,34 @@ fn Solver.init_scores(mut solver: Solver) {
 fn Solver.moms_score(mut solver: Solver, variable: u32) -> u32 {
     let first = solver.watches_len(positive(variable))
     let second = solver.watches_len(negative(variable))
-    if solver.binary_count[0] + solver.binary_count[1] > 0 {
-        first = solver.count_implied(positive(variable))
-        second = solver.count_implied(negative(variable))
+    if solver.binary_count[0] > 0 {
+        first = solver.count_implied(positive(variable), 0)
+        second = solver.count_implied(negative(variable), 0)
     }
     (first * second << 10) + first + second
 }
 
-/// How many free literals the binary clauses of a literal imply, up to the first conflict.
-fn Solver.count_implied(mut solver: Solver, literal: Literal) -> u32 {
-    let id = literal.id()
-    if id >= solver.binary.spans.len() { return 0 }
+/// How many free literals the binary clauses of a literal imply up to the first conflict, and those of these literals
+/// `depth` times.
+fn Solver.count_implied(mut solver: Solver, literal: Literal, depth: u32) -> u32 {
     let start = solver.assignment.trail.len()
     solver.assignment.put(literal, 0, NO_ANTECEDENT)
-    let span = solver.binary.spans[id]
-    let _ = assign_all(
-        solver.binary.words.view_of()[span.start.to_u64()..(span.start + span.len).to_u64()]
-        mut solver.assignment, 0, NO_ANTECEDENT
-    )
+    let at = start
+    let passes_left = depth
+    while true {
+        let id = solver.assignment.trail[at].id()
+        at += 1
+        if id < solver.binary.spans.len() {
+            let span = solver.binary.spans[id]
+            let failed = assign_all(
+                solver.binary.words.view_of()[span.start.to_u64()..(span.start + span.len).to_u64()]
+                mut solver.assignment, 0, NO_ANTECEDENT
+            )
+            if failed != LITERAL_TRUE { break }
+        }
+        if at == solver.assignment.trail.len() || passes_left == 0 { break }
+        passes_left -= 1
+    }
     let count = (solver.assignment.trail.len() - start - 1).to_u32()
     while solver.assignment.trail.len() > start { solver.assignment.undo_last() }
     count

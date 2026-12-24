@@ -143,15 +143,18 @@ fn apply_heuristic_option(name: str, value: str, mut settings: clok.solve.Settin
         "restart-on-model" => return apply_flag(value, mut settings.does_model_restart)
         "heuristic" => return apply_order(value, mut settings)
         "lookahead" => return apply_lookahead(value, mut settings.lookahead)
-        "nant" => return apply_flag(value, mut settings.lookahead.counts_negated)
+        "nant" => return apply_flag(value, mut settings.counts_negated)
+        "berk-huang" => return apply_flag(value, mut settings.uses_huang)
+        "vsids-acids" => return apply_flag(value, mut settings.uses_acids)
+        "vsids-progress" => return apply_decay_progress(value, mut settings.decay_progress)
         "init-moms" => return apply_flag(value, mut settings.uses_moms)
         "sign-fix" => return apply_flag(value, mut settings.is_sign_fixed)
         "dom-mod" => return apply_domain_defaults(value, mut settings.domain)
         "score-res" => {
-            settings.score = std.num.max(cursor.next_name("auto,min,set,multiset"), clok.solve.SCORE_MIN)
+            settings.score = cursor.next_name("auto,min,set,multiset")
         }
         "score-other" => {
-            settings.score_other = std.num.max(cursor.next_name("auto,no,loop,all"), clok.solve.OTHER_NONE)
+            settings.score_other = cursor.next_name("auto,no,loop,all")
         }
         "sign-def" => { settings.sign = cursor.next_name("asp,pos,neg,rnd") }
         "sign-def-disj" => { settings.disjunctions.sign = cursor.next_name("asp,pos,neg,rnd") }
@@ -168,6 +171,14 @@ fn apply_heuristic_option(name: str, value: str, mut settings: clok.solve.Settin
         "init-watches" => { settings.watches = cursor.next_name("rnd,first,least") }
         "acyc-prop" => { settings.acyclicity_propagates_backward = cursor.next_u32_up_to(1) == 1 }
         "seed" => { settings.seed = cursor.next_u32() }
+        "rand-prob" => {
+            settings.random_searches = 0
+            settings.random_conflicts = 0
+            if cursor.is_off() { return true }
+            settings.random_searches = std.num.min(cursor.next_u32(), 0xFFFF)
+            settings.random_conflicts = std.num.min(cursor.next_u32_or(100), 0xFFFF)
+            if settings.random_searches == 0 { return false }
+        }
         "rand-freq" => {
             if cursor.is_off() {
                 settings.random_probability = 0.0
@@ -197,18 +208,32 @@ fn apply_strategy(value: str, mut settings: clok.solve.Settings) -> bool {
     cursor.is_done()
 }
 
-/// Heuristics other than VSIDS are replaced by it: they only change the order of the search.
 fn apply_order(value: str, mut settings: clok.solve.Settings) -> bool {
     let cursor = cursor_of(value)
     let kind = cursor.next_name("berkmin,vmtf,vsids,domain,none,unit,auto")
-    let parameter = std.num.min(cursor.next_u32_or(0), 0xFFFF)
-    settings.order = clok.solve.ORDER_VSIDS
-    settings.decay = 0
-    if kind == 2 || kind == 3 { settings.decay = parameter }
-    if kind == 3 { settings.order = clok.solve.ORDER_DOMAIN }
-    if kind == 4 || kind == 5 { settings.order = clok.solve.ORDER_NONE }
+    settings.order_parameter = std.num.min(cursor.next_u32_or(0), 0xFFFF)
     settings.lookahead.is_heuristic = kind == 5
-    cursor.is_done() && (kind < 4 || parameter == 0)
+    settings.order = match kind {
+        1 => clok.solve.ORDER_VMTF
+        2 => clok.solve.ORDER_VSIDS
+        3 => clok.solve.ORDER_DOMAIN
+        4 => clok.solve.ORDER_NONE
+        5 => clok.solve.ORDER_NONE
+        6 => clok.solve.ORDER_AUTO
+        _ => clok.solve.ORDER_BERKMIN
+    }
+    cursor.is_done() && (kind < 4 || settings.order_parameter == 0)
+}
+
+/// `80,1,5000`
+fn apply_decay_progress(value: str, mut progress: clok.solve.DecayProgressSettings) -> bool {
+    let cursor = cursor_of(value)
+    progress.first = 0
+    if cursor.is_off() { return true }
+    progress.first = cursor.next_u32_up_to((1 << 10) - 1)
+    progress.percent = if cursor.has_more() { cursor.next_u32_up_to(100) } else { 1 }
+    progress.conflicts = if cursor.has_more() { cursor.next_u32_up_to((1 << 15) - 1) } else { 5000 }
+    cursor.is_done()
 }
 
 fn apply_lookahead(value: str, mut lookahead: clok.solve.LookaheadSettings) -> bool {

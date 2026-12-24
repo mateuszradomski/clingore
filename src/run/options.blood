@@ -35,7 +35,7 @@ pub fn RunOptions.parse(arguments: Vec<str>) -> RunOptions fails { UsageError } 
     let options = RunOptions.new()
     options.solve.settings = unset_settings()
     options.solve.program = unset_program_options()
-    let preset = PRESET_TWEETY
+    let preset = PRESET_AUTO
     for item in given {
         let name = OPTIONS[item.option].name
         if OPTIONS[item.option].group == GROUP_CONFIGURATION { preset = preset_named(item.value)? }

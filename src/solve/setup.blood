@@ -27,7 +27,12 @@ pub fn Solver.push_auxiliary(mut solver: Solver) -> u32 {
     let variable = solver.assignment.variables_len()
     solver.resize_variables(variable + 1)
     solver.assignment.set_phase(variable, PHASE_DEFAULT, VALUE_FALSE)
-    if solver.order.kind != ORDER_NONE { solver.order.update(variable) }
+    match solver.order.kind {
+        ORDER_NONE => {}
+        ORDER_BERKMIN => {}
+        ORDER_VMTF => solver.order.vmtf.add(variable)
+        _ => solver.order.update(variable)
+    }
     variable
 }
 

@@ -125,7 +125,7 @@ fn init_lookahead(mut solver: Solver) {
         let tries_both = settings.types != LOOKAHEAD_HYBRID || kind == LOOKAHEAD_HYBRID
         lookahead.append(literal_of(variable, flags & VARIABLE_BODY == 0), tries_both)
     }
-    lookahead.counts_negated = settings.counts_negated && candidates_len != negated_len && negated_len != 0
+    lookahead.counts_negated = solver.settings.counts_negated && candidates_len != negated_len && negated_len != 0
     solver.lookahead = move lookahead
 }
 

@@ -1,0 +1,163 @@
+/// The VMTF heuristic: a list of variables, where those of new constraints move to the front.
+/// A port of `ClaspVmtf` of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
+namespace clok.solve
+
+/// A variable in the list. The one with number 0 is before the first and after the last.
+@derive(Copy)
+struct ListedVariable {
+    previous: u32 = 0
+    next: u32 = 0
+    activity: u32 = 0
+    decayed_at: u32 = 0
+    /// How much more often the variable was positive.
+    occurrences: i32 = 0
+}
+
+/// clasp takes a variable that is alone in the list for one that is not in it.
+@inline
+fn ListedVariable.is_listed(listed: ListedVariable) -> bool { listed.previous != listed.next }
+
+pub struct Vmtf {
+    /// How many variables of a conflict clause move to the front.
+    moves_max: u32
+    variables: Vec<ListedVariable>
+    /// All variables before this one are decided.
+    front: u32 = 0
+    decay: u32 = 0
+    moving: Vec<Keyed>
+}
+
+fn Vmtf.new(settings: Settings) -> Vmtf {
+    let moves_max = if settings.order_parameter == 0 { 8 } else { std.num.max(settings.order_parameter, 2) }
+    Vmtf { moves_max, variables: [], moving: [] }
+}
+
+/// Variables that are gone leave the list.
+fn Vmtf.resize(mut vmtf: Vmtf, count: u32) {
+    while vmtf.variables.len() < count { vmtf.variables.push(ListedVariable {}) }
+    for variable in count..vmtf.variables.len().to_u32() {
+        if vmtf.variables[variable].is_listed() { vmtf.remove(variable) }
+        if vmtf.front == variable { vmtf.reset_front() }
+    }
+}
+
+/// The variable is new after the search began.
+fn Vmtf.add(mut vmtf: Vmtf, variable: u32) {
+    if vmtf.variables[variable].is_listed() { vmtf.reset_front() } else { vmtf.append(variable) }
+}
+
+fn Vmtf.reset_front(mut vmtf: Vmtf) { vmtf.front = vmtf.variables[0].next }
+
+fn Vmtf.append(mut vmtf: Vmtf, variable: u32) {
+    let last = vmtf.variables[0].previous
+    vmtf.variables[variable].next = 0
+    vmtf.variables[variable].previous = last
+    vmtf.variables[last].next = variable
+    vmtf.variables[0].previous = variable
+}
+
+fn Vmtf.remove(mut vmtf: Vmtf, variable: u32) {
+    let listed = vmtf.variables[variable]
+    vmtf.variables[listed.next].previous = listed.previous
+    vmtf.variables[listed.previous].next = listed.next
+    vmtf.variables[variable].previous = 0
+    vmtf.variables[variable].next = 0
+}
+
+fn Vmtf.move_to_front(mut vmtf: Vmtf, variable: u32) {
+    let first = vmtf.variables[0].next
+    if first == variable { return }
+    vmtf.remove(variable)
+    first = vmtf.variables[0].next
+    vmtf.variables[variable].next = first
+    vmtf.variables[first].previous = variable
+    vmtf.variables[0].next = variable
+    vmtf.variables[variable].previous = 0
+}
+
+/// The activity now. clasp shifts by the last 5 bits only, like the processor.
+@inline
+fn Vmtf.decayed(mut vmtf: Vmtf, variable: u32) -> u32 {
+    let listed = vmtf.variables[variable]
+    if listed.decayed_at == vmtf.decay { return listed.activity }
+    let activity = listed.activity >> ((vmtf.decay - listed.decayed_at) * 2 & 31)
+    vmtf.variables[variable].activity = activity
+    vmtf.variables[variable].decayed_at = vmtf.decay
+    activity
+}
+
+@inline
+@overflow(wrap)
+fn Vmtf.bump(mut vmtf: Vmtf, variable: u32, step: u32) {
+    vmtf.variables[variable].activity = vmtf.decayed(variable) + step
+}
+
+/// Before the search: the variables that decide most come first.
+fn Solver.finish_vmtf(mut solver: Solver) {
+    let keys: Vec<u64> = []
+    for variable in 1..=solver.variables_len() {
+        if solver.value(variable) != VALUE_FREE { continue }
+        let _ = solver.order.vmtf.decayed(variable)
+        if solver.order.vmtf.variables[variable].is_listed() { continue }
+        let score = if solver.settings.uses_moms { solver.moms_score(variable) } else { 0 }
+        keys.push((U32_MAX - score).to_u64() << 32 | variable.to_u64())
+    }
+    keys.sort()
+    for key in keys {
+        let variable = (key & 0xFFFF_FFFF).to_u32()
+        solver.order.vmtf.append(variable)
+        if !solver.settings.uses_moms { continue }
+        solver.order.vmtf.variables[variable].activity = 0
+        solver.order.vmtf.variables[variable].decayed_at = solver.order.vmtf.decay
+    }
+    solver.order.vmtf.reset_front()
+}
+
+fn Order.add_to_vmtf(mut order: Order, assignment: Assignment, literals: [Literal], kind: u32) {
+    assert kind != TYPE_STATIC
+    let is_active = order.types >> kind & 1 != 0
+    let moves_max = order.vmtf.moves_max
+    if kind != TYPE_CONFLICT { moves_max = if is_active { moves_max / 2 } else { 0 } }
+    order.vmtf.moving.clear()
+    for literal in literals {
+        let variable = literal.variable()
+        order.vmtf.variables[variable].occurrences += if literal.is_negative() { -1 } else { 1 }
+        if is_active { order.vmtf.bump(variable, 1) }
+        if moves_max == 0 || !order.counts(variable) { continue }
+        let activity = order.vmtf.variables[variable].activity
+        let key = assignment.level(variable).to_u64() << 32 | (U32_MAX - activity).to_u64()
+        let _ = keep_lowest(mut order.vmtf.moving, moves_max.to_u64(), Keyed { key, index: variable })
+    }
+    for i in 0..order.vmtf.moving.len() {
+        let variable = order.vmtf.moving[i].index
+        if order.vmtf.variables[variable].is_listed() { order.vmtf.move_to_front(variable) }
+    }
+    order.vmtf.reset_front()
+}
+
+/// The first free variable, unless the second one is much more active.
+fn Solver.select_by_vmtf(mut solver: Solver) -> Literal {
+    if (solver.statistics.choices + 1) % 512 == 0 { solver.order.vmtf.decay += 1 }
+    let first = solver.order.vmtf.front
+    while solver.value(first) != VALUE_FREE { first = solver.order.vmtf.variables[first].next }
+    solver.order.vmtf.front = first
+    let best = first
+    if solver.free_len() > 1 {
+        let second = first
+        let distance: u32 = 0
+        while true {
+            second = solver.order.vmtf.variables[second].next
+            distance += 1
+            if solver.value(second) == VALUE_FREE { break }
+        }
+        let activity = solver.order.vmtf.decayed(first)
+        if solver.order.vmtf.decayed(second) >= activity + distance * 2 + 3 { best = second }
+    }
+    solver.decision_literal(best, solver.order.vmtf.variables[best].occurrences)
+}
+
+fn Vmtf.select_from(mut vmtf: Vmtf, literals: [Literal]) -> Literal {
+    let best = literals[0]
+    for literal in literals { if vmtf.decayed(literal.variable()) > vmtf.decayed(best.variable()) { best = literal } }
+    best
+}

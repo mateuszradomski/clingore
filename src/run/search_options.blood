@@ -14,6 +14,12 @@ fn apply_lookback_option(name: str, value: str, mut settings: clok.solve.Setting
             settings.antecedents = cursor.next_name_or("all,short,binary", clok.solve.ANTECEDENTS_ALL)
             if cursor.has_more() { settings.keeps_activity = cursor.next_name("0,no,off,false,1,yes,on,true") < 4 }
         }
+        "no-lookback" => {
+            let is_off = false
+            let is_valid = apply_flag(value, mut is_off)
+            settings.learns = !is_off
+            return is_valid
+        }
         "otfs" => { settings.otfs = cursor.next_u32_up_to(2) }
         "update-lbd" => {
             settings.update_lbd = clok.solve.LBD_FIXED

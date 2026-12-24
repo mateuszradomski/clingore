@@ -143,6 +143,9 @@ pub struct Search {
     restarts: u32 = 0
     shuffle_at: u32
     should_reset: bool = false
+    /// How many random searches are left, and what is left of the one that is under way.
+    random_searches: u32 = 0
+    random_limits: SearchLimits = SearchLimits {}
     /// Where to go on if `Solver.is_paused`.
     paused: SearchRun = SearchRun {}
 }
@@ -257,6 +260,11 @@ pub struct SolveLimits {
 
 /// Searches for the next model with restarts. `VALUE_FREE` if a limit was reached or `solver.is_paused`.
 pub fn Search.run(mut search: Search, mut solver: Solver, mut allowed: SolveLimits, reset_mode: u32) -> u32 {
+    if search.random_searches > 0 {
+        let result = search.run_randomly(mut solver)
+        if result != VALUE_TRUE { return result }
+        search = Search.new(mut solver)
+    }
     if !solver.is_paused {
         if solver.has_conflict() && solver.level() == solver.root_level {
             search.should_reset = search.should_reset || reset_mode & VALUE_FALSE != 0
@@ -295,6 +303,27 @@ pub fn Search.run(mut search: Search, mut solver: Solver, mut allowed: SolveLimi
     search.finish(solver, result, reset_mode, run.growth, run.open)
     if allowed.conflicts != U64_MAX { allowed.conflicts = run.open.global }
     result
+}
+
+/// The first `run` starts with random searches.
+fn Search.begin_randomly(mut search: Search, settings: Settings) {
+    if settings.random_conflicts > 0 { search.random_searches = settings.random_searches }
+}
+
+/// `VALUE_FREE` if `solver.is_paused`, `VALUE_FALSE` if there is no model.
+@cold
+fn Search.run_randomly(mut search: Search, mut solver: Solver) -> u32 {
+    while search.random_searches > 0 {
+        if !solver.is_paused {
+            search.random_limits = SearchLimits { conflicts: solver.settings.random_conflicts.to_u64() }
+        }
+        let result = solver.search(mut search.random_limits, 1.0)
+        if solver.is_paused { return VALUE_FREE }
+        if result != VALUE_FREE { return if solver.has_conflict() { VALUE_FALSE } else { VALUE_TRUE } }
+        let _ = solver.undo_until(0)
+        search.random_searches -= 1
+    }
+    VALUE_TRUE
 }
 
 fn Search.begin_run(search: Search, mut solver: Solver, allowed: SolveLimits) -> SearchRun {
@@ -451,5 +480,11 @@ fn Solver.bump_implied(mut solver: Solver, factor: u32) {
         degree_max = std.num.max(degree_max, degree)
     }
     let scale = factor.to_f64() / degree_max.to_f64()
-    for weighted in implied { solver.order.bump(weighted.literal.variable(), weighted.weight.to_f64() * scale) }
+    let factor_max: f64 = 1.0
+    for weighted in implied {
+        let bump = weighted.weight.to_f64() * scale
+        solver.order.bump(weighted.literal.variable(), bump)
+        factor_max = std.num.max(factor_max, bump)
+    }
+    solver.order.finish_bumps(factor_max)
 }

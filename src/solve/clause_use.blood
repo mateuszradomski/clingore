@@ -218,6 +218,26 @@ fn free_clause(mut solver: Solver, reference: Reference) {
     solver.arena.release(clause, clause_block_words(size))
 }
 
+/// Whether no literal is true. Appends the free ones; those that propagation does not see do not count.
+fn push_open_clause(mut solver: Solver, clause: u32, mut open: Vec<Literal>) -> bool {
+    let head = clause + CLAUSE_HEAD
+    for i in 0u32..3 { if solver.is_true(solver.arena.literal(head + i)) { return false } }
+    for i in 0u32..3 {
+        let literal = solver.arena.literal(head + i)
+        if i < 2 || !solver.is_false(literal) { open.push(literal.unflagged()) }
+    }
+    let tail = tail_of(solver.arena.words, clause)
+    for at in tail.start..tail.end {
+        let literal = solver.arena.literal(at)
+        if solver.is_free(literal) { open.push(literal.unflagged()) }
+        if !solver.is_true(literal) { continue }
+        // The next look at the clause, and propagation, begin with the third literal.
+        solver.arena.words.swap((head + 2).to_u64(), at.to_u64())
+        return false
+    }
+    true
+}
+
 /// On level 0. Whether the clause can go; it is detached then.
 fn simplify_clause(mut solver: Solver, reference: Reference, does_shuffle: bool) -> bool {
     assert solver.level() == 0
@@ -301,7 +321,7 @@ fn turn_into_implication(mut solver: Solver, reference: Reference) -> bool {
     }
     literals.truncate(size)
     if size > 1 {
-        if info & (INFO_AUXILIARY | INFO_TAGGED) != 0 { return false }
+        if info & INFO_TAGGED != 0 { return false }
         if is_clause_locked(solver, reference) && solver.level() > 0 { return false }
         for literal in literals {
             if solver.is_auxiliary(literal.variable()) { return false }

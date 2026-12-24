@@ -547,7 +547,7 @@ fn falsify_unfounded(mut solver: Solver, kind: u32) -> bool {
 }
 
 fn assert_unfounded(mut solver: Solver, atom: Literal, kind: u32) -> bool {
-    let strategy = solver.settings.loops
+    let strategy = if solver.settings.learns { solver.settings.loops } else { LOOPS_NO_REASON }
     if solver.is_true(atom) || strategy == LOOPS_DISTINCT || solver.unfounded.clause.is_empty() {
         if !solver.unfounded.loop_atoms.is_empty() { create_loop(mut solver) }
         solver.unfounded.clause.clear()
@@ -557,12 +557,12 @@ fn assert_unfounded(mut solver: Solver, atom: Literal, kind: u32) -> bool {
     solver.unfounded.clause[0] = atom.not()
     let is_tainted = solver.unfounded.info & (INFO_TAGGED | INFO_AUXILIARY) != 0
     let is_shared = strategy == LOOPS_SHARED && solver.unfounded.clause.len() > 3 && !is_tainted
-    if solver.is_true(atom) || strategy == LOOPS_ONLY_REASON || is_shared {
+    if solver.is_true(atom) || strategy >= LOOPS_ONLY_REASON || is_shared {
         if !solver.force(atom.not(), because_of(UNFOUNDED)) { return false }
         if strategy == LOOPS_ONLY_REASON {
             let reason: Vec<Literal> = solver.unfounded.clause.slice(1, solver.unfounded.clause.len())
             solver.unfounded.reasons[atom.variable()] = reason
-        } else {
+        } else if strategy != LOOPS_NO_REASON {
             solver.unfounded.loop_atoms.push(atom.not())
         }
         return true
@@ -607,6 +607,7 @@ fn push_unfounded_reason(solver: Solver, literal: Literal, mut out: Vec<Literal>
 
 /// Leaves in `clause` the literals of all bodies that could support the set from outside, which are all false.
 fn compute_reason(mut solver: Solver, kind: u32) {
+    if !solver.settings.learns { return }
     let front = solver.unfounded.set.items[solver.unfounded.set.front]
     let component = solver.unfounded.graph.atoms[front].component
     for i in solver.unfounded.set.front.to_u64()..solver.unfounded.set.items.len() {

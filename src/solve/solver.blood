@@ -436,7 +436,7 @@ pub fn Solver.assume(mut solver: Solver, literal: Literal) -> bool {
 pub fn Solver.set_conflict(mut solver: Solver, literal: Literal, antecedent: Antecedent) {
     solver.statistics.conflicts += 1
     solver.conflict.push(literal.not())
-    if antecedent.is_null() { return }
+    if antecedent.is_null() || !solver.settings.learns { return }
     let conflict = std.mem.take(mut solver.conflict)
     solver.push_reason(antecedent, literal, mut conflict, true)
     solver.conflict = move conflict

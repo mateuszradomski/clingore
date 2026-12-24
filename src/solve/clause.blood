@@ -167,7 +167,7 @@ fn Solver.create_prepared(mut solver: Solver, mut literals: Vec<Literal>, info: 
         return Created { status }
     }
     if flags & CLAUSE_NO_HEURISTIC == 0 {
-        solver.order.add_constraint(literals, type_of(info))
+        solver.score_constraint(literals, type_of(info))
     }
     let created = Created { status }
     if size > 3 || flags & CLAUSE_EXPLICIT != 0 || info & (INFO_AUXILIARY | INFO_TAGGED) != 0 {

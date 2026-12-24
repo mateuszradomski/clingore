@@ -5,7 +5,7 @@ fn information(options: RunOptions) -> str {
     if options.help_level > 0 { return help(options.help_level) }
     if options.shows_version { return version() }
     let text = ""
-    for i in 0..PRESETS.len() { text.push("[${PRESETS[i].name}]: ${PRESETS[i].options}\n") }
+    for i in 0..PRESET_NO_LOOKBACK { text.push("[${PRESETS[i].name}]: ${PRESETS[i].options}\n") }
     text
 }
 
@@ -13,22 +13,22 @@ fn version() -> str {
     "$SOLVER_NAME version $VERSION\nAddress model: 64-bit\n\nlibclingo version $VERSION\nConfiguration: without Python, without Lua\n\nThis is clok, a rewrite of $SOLVER_NAME, gringo and clasp.\nLicense: The MIT License <https://opensource.org/licenses/MIT>\n"
 }
 
-const HELP_TITLES: [str; 11] = [
+const HELP_TITLES: [str; 12] = [
     "Configuration Options", "ASP Options", "Solving Options", "Heuristic Options", "Lookback Options"
     "Restart Options", "Deletion Options", "Gringo Options", "Basic Options"
-    "Options without effect, because they never change an answer", "Options that are not supported"
+    "Options without effect, because they never change an answer", "Options that are not supported", "Context Options"
 ]
 
 /// Groups for each level of `--help`, the most important ones first.
-const HELP_GROUPS: [u32; 11] = [
+const HELP_GROUPS: [u32; 12] = [
     GROUP_CONFIGURATION, GROUP_SOLVING, GROUP_GROUND, GROUP_APPLICATION
-    GROUP_PROGRAM, GROUP_HEURISTIC
+    GROUP_PREPARE, GROUP_PROGRAM, GROUP_HEURISTIC
     GROUP_LOOKBACK, GROUP_RESTART, GROUP_DELETION, GROUP_IGNORED, GROUP_UNSUPPORTED
 ]
 
 fn help(level: u32) -> str {
     let text = "$SOLVER_NAME version $VERSION\nusage: clok run [number] [options] [files]\n"
-    let groups_len: u64 = if level == 1 { 4 } else if level == 2 { 6 } else { 11 }
+    let groups_len: u64 = if level == 1 { 4 } else if level == 2 { 7 } else { HELP_GROUPS.len() }
     for i in 0..groups_len {
         let group = HELP_GROUPS[i]
         text.push("\n${HELP_TITLES[group.to_u64()]}:\n\n")
