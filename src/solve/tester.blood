@@ -1,0 +1,346 @@
+/// Disjunctive programs: whether an atom of a component with head cycles is unfounded is a search problem of its own.
+///
+/// Each such component has a solver whose models are its unfounded sets. The assignment of the main solver, the
+/// generator, becomes assumptions of the tester. If there is a model, the main solver learns why it is not founded.
+namespace clok.solve
+
+const TESTED_PLAIN: u32 = 0
+/// The atom is in the head of a disjunction, and true for good.
+const TESTED_FACT: u32 = 1
+const TESTED_DISJUNCTIVE: u32 = 2
+
+@derive(Copy)
+struct TestedAtom {
+    node: u32
+    /// The atom is in the unfounded set. For an atom in a disjunction the next one says that it is true and not in the
+    /// set, and if it is no fact the one after that says that it is true.
+    variable: u32
+    kind: u32
+}
+
+@inline
+fn TestedAtom.is_unfounded(atom: TestedAtom) -> Literal { positive(atom.variable) }
+
+@inline
+fn TestedAtom.is_founded(atom: TestedAtom) -> Literal {
+    assert atom.kind != TESTED_PLAIN
+    positive(atom.variable + 1)
+}
+
+@inline
+fn TestedAtom.is_true(atom: TestedAtom) -> Literal {
+    assert atom.kind != TESTED_PLAIN
+    if atom.kind == TESTED_DISJUNCTIVE { positive(atom.variable + 2) } else { LITERAL_TRUE }
+}
+
+@derive(Copy)
+struct TestedBody {
+    node: u32
+    is_false: Literal
+    /// Another body or nothing decides the literal.
+    is_shared: bool
+}
+
+struct Component {
+    /// Sorted by node.
+    atoms: Vec<TestedAtom>
+    bodies: Vec<TestedBody>
+    solver: Solver
+}
+
+pub struct Tester {
+    pub is_active: bool = false
+    /// A body in a component has a bound. That can not be tested.
+    pub has_unsupported: bool = false
+    components: Vec<Component>
+    /// The component to look at first.
+    front: u32 = 0
+    /// The last test found something, so the next one does not wait for a total assignment.
+    is_due: bool = true
+}
+
+pub fn Tester.new() -> Tester { Tester { components: [] } }
+
+// Pass 1: setup.
+
+fn DependencyGraph.nodes_of(mut graph: DependencyGraph, component: u32, mut atoms: Vec<u32>, mut bodies: Vec<u32>) {
+    let is_seen: Vec<bool> = Vec.filled(graph.bodies.len(), false)
+    for atom in 0..graph.atoms.len().to_u32() {
+        if graph.atoms[atom].component != component { continue }
+        atoms.push(atom)
+        graph.atoms[atom].flags = graph.atoms[atom].flags | GRAPH_IN_NON_HCF
+    }
+    for atom in atoms {
+        for at in graph.atoms[atom].bodies..graph.atoms[atom].uses {
+            let body = graph.words[at]
+            if is_seen[body] { continue }
+            is_seen[body] = true
+            bodies.push(body)
+        }
+    }
+}
+
+fn init_component(mut generator: Solver, component: u32) {
+    let atoms: Vec<u32> = []
+    let bodies: Vec<u32> = []
+    generator.unfounded.graph.nodes_of(component, mut atoms, mut bodies)
+    let tested = Component { atoms: [], bodies: [], solver: Solver.new(tester_settings()) }
+    tested.add_atoms(generator, atoms)
+    tested.add_bodies(mut generator, bodies)
+    tested.solver.preprocessor.is_active = true
+    tested.solver.start_constraints()
+    tested.constrain_atoms()
+    if !tested.constrain_bodies(generator, component) { generator.tester.has_unsupported = true }
+    let _ = tested.solver.finish_constraints()
+    generator.tester.components.push(move tested)
+}
+
+fn Component.add_variable(mut tested: Component, is_frozen: bool) -> u32 {
+    let variable = tested.solver.add_variable(0)
+    tested.solver.set_frozen(variable, is_frozen)
+    variable
+}
+
+fn Component.add_atoms(mut tested: Component, generator: Solver, atoms: Vec<u32>) {
+    for node in atoms {
+        let atom = generator.unfounded.graph.atoms[node]
+        if generator.is_false(atom.literal) { continue }
+        let variable = tested.add_variable(true)
+        let kind = TESTED_PLAIN
+        if atom.flags & GRAPH_IN_DISJUNCTION != 0 {
+            kind = TESTED_FACT
+            let _ = tested.add_variable(false)
+            if !generator.is_true(atom.literal) {
+                kind = TESTED_DISJUNCTIVE
+                let _ = tested.add_variable(true)
+            }
+        }
+        assert tested.atoms.is_empty() || tested.atoms[tested.atoms.len() - 1].node < node
+        tested.atoms.push(TestedAtom { node, variable, kind })
+    }
+}
+
+fn Component.add_bodies(mut tested: Component, mut generator: Solver, bodies: Vec<u32>) {
+    for node in bodies {
+        let literal = generator.unfounded.graph.bodies[node].literal
+        if generator.is_false(literal) { continue }
+        if generator.is_true(literal) {
+            tested.bodies.push(TestedBody { node, is_false: LITERAL_FALSE, is_shared: true })
+        } else if !generator.is_literal_seen(literal) {
+            generator.mark_literal_seen(literal)
+            let variable = tested.add_variable(true)
+            tested.bodies.push(TestedBody { node, is_false: positive(variable), is_shared: false })
+        } else {
+            let i = tested.bodies.len() - 1
+            while generator.unfounded.graph.bodies[tested.bodies[i].node].literal != literal { i -= 1 }
+            tested.bodies.push(TestedBody { node, is_false: tested.bodies[i].is_false, is_shared: true })
+        }
+    }
+    for body in tested.bodies {
+        if !body.is_shared { generator.clear_seen(generator.unfounded.graph.bodies[body.node].literal.variable()) }
+    }
+}
+
+fn Component.add_clause(mut tested: Component, literals: [Literal], flags: u32) {
+    let clause: Vec<Literal> = []
+    for literal in literals { clause.push(literal) }
+    let _ = tested.solver.create_clause(mut clause, info_of(TYPE_STATIC), flags)
+}
+
+/// Some atom is in the set. An atom in a disjunction is true if and only if it is in the set or founded.
+fn Component.constrain_atoms(mut tested: Component) {
+    let some: Vec<Literal> = []
+    for i in 0..tested.atoms.len() {
+        let atom = tested.atoms[i]
+        some.push(atom.is_unfounded())
+        if atom.kind == TESTED_PLAIN { continue }
+        tested.add_clause([atom.is_true().not(), atom.is_unfounded(), atom.is_founded()], 0)
+        tested.add_clause([atom.is_founded().not(), atom.is_true()], 0)
+        tested.add_clause([atom.is_founded().not(), atom.is_unfounded().not()], 0)
+    }
+    tested.add_clause(some, CLAUSE_SIMPLIFY)
+}
+
+fn Component.atom_of(tested: Component, node: u32) -> TestedAtom {
+    let low: u64 = 0
+    let high = tested.atoms.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if tested.atoms[middle].node < node { low = middle + 1 } else { high = middle }
+    }
+    assert tested.atoms[low].node == node
+    tested.atoms[low]
+}
+
+/// A body supports no atom of the set: it is false, or it needs an atom of the set, or it supports another atom of a
+/// disjunction. False if a body has a bound.
+fn Component.constrain_bodies(mut tested: Component, generator: Solver, component: u32) -> bool {
+    let clause: Vec<Literal> = []
+    let kept: u64 = 0
+    for i in 0..tested.bodies.len() {
+        let body = tested.bodies[i]
+        let node = generator.unfounded.graph.bodies[body.node]
+        if node.is_extended() { return false }
+        let at = node.heads
+        while at < node.goals {
+            let head = generator.unfounded.graph.words[at]
+            let start = if head == 0 { at + 1 } else { at }
+            let end = start + 1
+            while head == 0 && generator.unfounded.graph.words[end] != 0 { end += 1 }
+            at = if head == 0 { end + 1 } else { end }
+            if generator.unfounded.graph.atoms[generator.unfounded.graph.words[start]].component != component { continue }
+            clause.clear()
+            clause.push(body.is_false)
+            if node.component == component { tested.push_goals(generator, node, mut clause) }
+            for head_at in start..end { tested.constrain_head(generator, clause, start, end, head_at) }
+        }
+        if !body.is_shared {
+            tested.bodies[kept] = body
+            kept += 1
+        }
+    }
+    tested.bodies.truncate(kept)
+    true
+}
+
+fn Component.push_goals(tested: Component, generator: Solver, node: GraphBody, mut clause: Vec<Literal>) {
+    let at = node.goals
+    while generator.unfounded.graph.words[at] != GRAPH_END {
+        clause.push(tested.atom_of(generator.unfounded.graph.words[at]).is_unfounded())
+        at += 1
+    }
+}
+
+/// For the atom at `at` of the head from `start` to `end`.
+fn Component.constrain_head(
+    mut tested: Component, generator: Solver, clause: Vec<Literal>, start: u32, end: u32, at: u32
+) {
+    let whole = clause.clone()
+    whole.push(tested.atom_of(generator.unfounded.graph.words[at]).is_unfounded().not())
+    for other in start..end {
+        if other != at { whole.push(tested.atom_of(generator.unfounded.graph.words[other]).is_founded()) }
+    }
+    let _ = tested.solver.create_clause(mut whole, info_of(TYPE_STATIC), CLAUSE_SIMPLIFY)
+}
+
+// Pass 2: tests.
+
+fn Component.push_assumptions(tested: Component, generator: Solver, mut out: Vec<Literal>) {
+    for atom in tested.atoms {
+        let literal = generator.unfounded.graph.atoms[atom.node].literal
+        if atom.kind == TESTED_DISJUNCTIVE { out.push(atom.is_true().flip_if(!generator.is_true(literal))) }
+        if generator.is_false(literal) { out.push(atom.is_unfounded().not()) }
+    }
+    for body in tested.bodies {
+        let literal = generator.unfounded.graph.bodies[body.node].literal
+        out.push(body.is_false.flip_if(!generator.is_false(literal)))
+    }
+}
+
+/// Whether there is no unfounded set. Otherwise its atoms are in `unfounded`.
+fn Component.test(mut tested: Component, assumptions: Vec<Literal>, mut unfounded: Vec<u32>) -> bool {
+    if !tested.solver.clear_assumptions() { return true }
+    if !tested.solver.push_roots(assumptions) { return true }
+    let search = Search.new(mut tested.solver)
+    let limits = SolveLimits {}
+    if search.run(mut tested.solver, mut limits, 0) != VALUE_TRUE { return true }
+    for atom in tested.atoms {
+        if tested.solver.is_true(atom.is_unfounded()) { unfounded.push(atom.node) }
+    }
+    false
+}
+
+/// Leaves a set in `solver.unfounded.set` if a tester finds one.
+fn find_non_hcf_set(mut solver: Solver) -> u32 {
+    if !solver.tester.is_active { return SET_NONE }
+    assert solver.unfounded.invalid.is_empty()
+    let components = std.mem.take(mut solver.tester.components)
+    let result = SET_NONE
+    let atoms: Vec<u32> = []
+    let assumptions: Vec<Literal> = []
+    let index = solver.tester.front.to_u64()
+    for _ in 0..components.len() {
+        solver.statistics.stability_tests += 1
+        if solver.free_len() != 0 { solver.statistics.partial_tests += 1 }
+        assumptions.clear()
+        components[index].push_assumptions(solver, mut assumptions)
+        if !components[index].test(assumptions, mut atoms) {
+            push_tested_set(mut solver, atoms)
+            solver.tester.front = index.to_u32()
+            result = SET_NON_HCF
+            break
+        }
+        index += 1
+        if index == components.len() { index = 0 }
+    }
+    solver.tester.components = move components
+    if result == SET_NONE { schedule_test(mut solver, true) }
+    result
+}
+
+/// The atom that became true on the lowest level comes first.
+fn push_tested_set(mut solver: Solver, atoms: Vec<u32>) {
+    let position: u64 = 0
+    let level_min = U32_MAX
+    for atom in atoms {
+        let literal = solver.unfounded.graph.atoms[atom].literal
+        if solver.is_true(literal) && solver.level_of(literal) < level_min {
+            level_min = solver.level_of(literal)
+            position = solver.unfounded.set.items.len()
+        }
+        push_unfounded(mut solver, atom)
+    }
+    if position > 0 { solver.unfounded.set.items.swap(0, position) }
+}
+
+fn should_test_partially(solver: Solver) -> bool { solver.tester.is_active && solver.tester.is_due }
+
+fn schedule_test(mut solver: Solver, was_founded: bool) { solver.tester.is_due = !was_founded }
+
+// Pass 3: what is decided for good.
+
+fn simplify_testers(mut solver: Solver) {
+    let components = std.mem.take(mut solver.tester.components)
+    let kept: u64 = 0
+    for i in 0..components.len() {
+        if !components[i].simplify(solver) { continue }
+        if kept != i { components.swap(kept, i) }
+        kept += 1
+    }
+    components.truncate(kept)
+    solver.tester.components = move components
+    solver.tester.front = 0
+}
+
+/// False if the component has no unfounded set any more.
+fn Component.simplify(mut tested: Component, generator: Solver) -> bool {
+    if !tested.solver.pop_root_level(tested.solver.root_level) { return false }
+    let kept: u64 = 0
+    for i in 0..tested.atoms.len() {
+        let atom = tested.atoms[i]
+        let value = generator.top_value(generator.unfounded.graph.atoms[atom.node].literal.variable())
+        let is_false = value != VALUE_FREE && generator.is_false(generator.unfounded.graph.atoms[atom.node].literal)
+        if !is_false {
+            tested.atoms[kept] = atom
+            kept += 1
+        } else if !tested.solver.force(atom.is_unfounded().not(), NO_ANTECEDENT) {
+            return false
+        }
+        if value == VALUE_FREE || atom.kind != TESTED_DISJUNCTIVE { continue }
+        if !tested.solver.force(atom.is_true().flip_if(is_false), NO_ANTECEDENT) { return false }
+    }
+    tested.atoms.truncate(kept)
+    kept = 0
+    for i in 0..tested.bodies.len() {
+        let body = tested.bodies[i]
+        let literal = generator.unfounded.graph.bodies[body.node].literal
+        if generator.top_value(literal.variable()) == VALUE_FREE {
+            tested.bodies[kept] = body
+            kept += 1
+        } else if !tested.solver.force(body.is_false.flip_if(!generator.is_false(literal)), NO_ANTECEDENT) {
+            return false
+        }
+    }
+    tested.bodies.truncate(kept)
+    tested.solver.simplify()
+}

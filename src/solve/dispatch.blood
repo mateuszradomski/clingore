@@ -14,7 +14,6 @@ pub fn propagate_constraint(mut solver: Solver, reference: Reference, literal: L
             propagate_domain(mut solver, data)
             Reaction { is_ok: true }
         }
-        KIND_TESTER => propagate_tester_watch(mut solver, reference.index(), literal, data)
         _ => assert false
     }
 }
@@ -39,7 +38,6 @@ pub fn Solver.push_reason(
         KIND_ENUMERATION => push_enumeration_reason(solver, literal, mut out)
         KIND_UNFOUNDED => push_unfounded_reason(solver, literal, mut out)
         KIND_ACYCLICITY => push_acyclicity_reason(solver, literal, mut out)
-        KIND_TESTER => push_tester_reason(mut solver, reference.index(), literal, mut out)
         _ => assert false
     }
 }
@@ -53,7 +51,6 @@ fn undo_constraint(mut solver: Solver, reference: Reference) {
         KIND_CORES => undo_cores(mut solver)
         KIND_UNFOUNDED => undo_unfounded(mut solver)
         KIND_DOMAIN => undo_domain(mut solver)
-        KIND_TESTER => undo_tester(mut solver, reference.index())
         _ => assert false
     }
 }
@@ -120,10 +117,8 @@ fn Solver.propagate_others(mut solver: Solver, stop: Reference) -> bool {
     }
     if stop.kind() == KIND_UNFOUNDED { return true }
     if solver.unfounded.is_active && !propagate_unfounded(mut solver, stop) { return false }
-    if stop.kind() == KIND_ACYCLICITY { return true }
-    if solver.acyclicity.is_active && !propagate_acyclicity(mut solver) { return false }
-    if stop.kind() == KIND_TESTER || !solver.tester.is_active { return true }
-    propagate_tester(mut solver)
+    if stop.kind() == KIND_ACYCLICITY || !solver.acyclicity.is_active { return true }
+    propagate_acyclicity(mut solver)
 }
 
 fn reset_propagators(mut solver: Solver) {

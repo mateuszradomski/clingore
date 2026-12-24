@@ -119,7 +119,7 @@ fn init_unfounded(mut solver: Solver) -> bool {
             solver.watch(node.literal.not(), UNFOUNDED, atom << 2 | WATCH_HEAD_FALSE)
         }
     }
-    init_testers(mut solver)
+    solver.tester.is_active = !solver.tester.components.is_empty()
     true
 }
 
@@ -343,7 +343,7 @@ fn propagate_unfounded_watch(mut solver: Solver, literal: Literal, data: u32) ->
 }
 
 fn propagate_unfounded(mut solver: Solver, stop: Reference) -> bool {
-    let checks_testers = stop.is_none() && should_test_partially(mut solver)
+    let checks_testers = stop.is_none() && should_test_partially(solver)
     while true {
         let kind = find_unfounded(mut solver, checks_testers)
         if kind == SET_NONE { return true }

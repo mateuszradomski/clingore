@@ -155,7 +155,7 @@ pub fn Solver.new(settings: Settings) -> Solver {
         conflict: [], learned: [], learned_info: info_of(TYPE_CONFLICT), scratch: [], bumped: [], epoch: [], todo: []
         conflict_stamps: [], order: Order.new(settings), limiter: Limiter {}, model: []
         minimize: Minimize.new(), cores: Cores {}, unfounded: Unfounded.new(), acyclicity: Acyclicity.new()
-        enumeration: Enumeration.new(), tester: Tester {}, preprocessor: Preprocessor {}
+        enumeration: Enumeration.new(), tester: Tester.new(), preprocessor: Preprocessor.new()
     }
     let sentinel = solver.add_variable(VARIABLE_FROZEN)
     assert sentinel == 0

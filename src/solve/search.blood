@@ -93,7 +93,6 @@ fn Solver.is_model(mut solver: Solver) -> bool {
 fn Solver.store_model(mut solver: Solver) {
     solver.model.clear()
     for assigned in solver.assignment.assigned { solver.model.push((assigned & 3).to_u8()) }
-    if solver.preprocessor.has_eliminated() { solver.preprocessor.extend_model(mut solver.model) }
 }
 
 /// What remains of a search between models.

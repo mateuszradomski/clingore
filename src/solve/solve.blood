@@ -86,7 +86,7 @@ pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving 
 
 fn Solver.failure(solver: Solver) -> str {
     if solver.has_overflow { return "Sum of weights is too large!" }
-    if solver.tester.has_unsupported { return "Disjunctive programs with head cycles are not supported yet!" }
+    if solver.tester.has_unsupported { return "Extended bodies not supported - use '--trans-ext=weight'" }
     ""
 }
 

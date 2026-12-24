@@ -1,0 +1,656 @@
+/// Removes variables and clauses before the search, after SatELite: a clause that another one subsumes goes away, and
+/// so does a variable whose clauses are not more than their resolvents.
+///
+/// Only testers use it, and they only look at frozen variables, so nobody asks for the value of a variable that is gone.
+namespace clok.solve
+
+const ELIMINATION_ROUNDS_MAX: u32 = 10
+/// A variable with this many occurrences of both signs stays.
+const ELIMINATION_USES_MAX: u32 = 25
+const ELIMINATION_CLAUSES_MAX: u64 = 4_000_000
+
+/// In front of the literals of a clause: `size << 2 | flags`, and two words with a bit for each variable (modulo 64).
+const PREPARED_HEAD: u32 = 3
+const PREPARED_QUEUED: u32 = 1
+const PREPARED_NONE: u32 = U32_MAX
+
+pub struct Preprocessor {
+    /// Clauses are collected instead of added to the solver.
+    pub is_active: bool = false
+    words: Vec<u32>
+    /// Where each clause starts, or `PREPARED_NONE`.
+    clauses: Vec<u32>
+}
+
+pub fn Preprocessor.new() -> Preprocessor { Preprocessor { words: [], clauses: [] } }
+
+fn Preprocessor.add_clause(mut preprocessor: Preprocessor, literals: [Literal]) {
+    let start = preprocessor.push_clause(literals)
+    preprocessor.clauses.push(start)
+}
+
+fn Preprocessor.push_clause(mut preprocessor: Preprocessor, literals: [Literal]) -> u32 {
+    let start = preprocessor.words.len().to_u32()
+    preprocessor.words.push(literals.len().to_u32() << 2)
+    preprocessor.words.push(0)
+    preprocessor.words.push(0)
+    for literal in literals { preprocessor.words.push(literal.unflagged().code) }
+    start
+}
+
+@inline
+fn Preprocessor.size(preprocessor: Preprocessor, clause: u32) -> u32 { preprocessor.words[clause] >> 2 }
+
+@inline
+fn Preprocessor.literal(preprocessor: Preprocessor, clause: u32, index: u32) -> Literal {
+    Literal { code: preprocessor.words[clause + PREPARED_HEAD + index] }
+}
+
+fn Preprocessor.swap(mut preprocessor: Preprocessor, clause: u32, left: u32, right: u32) {
+    let first = (clause + PREPARED_HEAD).to_u64()
+    preprocessor.words.swap(first + left.to_u64(), first + right.to_u64())
+}
+
+fn Preprocessor.has_flag(preprocessor: Preprocessor, clause: u32, flag: u32) -> bool {
+    preprocessor.words[clause] & flag != 0
+}
+
+fn Preprocessor.set_flag(mut preprocessor: Preprocessor, clause: u32, flag: u32, is_set: bool) {
+    let head = preprocessor.words[clause]
+    preprocessor.words[clause] = if is_set { head | flag } else { head & (U32_MAX ^ flag) }
+}
+
+fn Preprocessor.push_literals(preprocessor: Preprocessor, clause: u32, mut out: Vec<Literal>) {
+    for i in 0..preprocessor.size(clause) { out.push(preprocessor.literal(clause, i)) }
+}
+
+fn Preprocessor.sign_variables(mut preprocessor: Preprocessor, clause: u32) {
+    let signature: [u32; 2] = [0, 0]
+    for i in 0..preprocessor.size(clause) {
+        let bit = (preprocessor.literal(clause, i).variable() - 1) & 63
+        signature[bit >> 5] = signature[bit >> 5] | 1 << (bit & 31)
+    }
+    preprocessor.words[clause + 1] = signature[0]
+    preprocessor.words[clause + 2] = signature[1]
+}
+
+/// Whether all variables of the first clause might be in the second one.
+@inline
+fn Preprocessor.may_subsume(preprocessor: Preprocessor, clause: u32, other: u32) -> bool {
+    if preprocessor.size(other) < preprocessor.size(clause) { return false }
+    if preprocessor.words[clause + 1] & (U32_MAX ^ preprocessor.words[other + 1]) != 0 { return false }
+    preprocessor.words[clause + 2] & (U32_MAX ^ preprocessor.words[other + 2]) == 0
+}
+
+/// Without false literals. A true one comes first.
+fn Preprocessor.simplify_clause(mut preprocessor: Preprocessor, solver: Solver, clause: u32) {
+    let size = preprocessor.size(clause)
+    let kept: u32 = 0
+    for i in 0..size {
+        let literal = preprocessor.literal(clause, i)
+        if solver.is_true(literal) {
+            preprocessor.swap(clause, 0, i)
+            return
+        }
+        if solver.is_false(literal) { continue }
+        preprocessor.words[clause + PREPARED_HEAD + kept] = literal.code
+        kept += 1
+    }
+    preprocessor.words[clause] = kept << 2 | preprocessor.words[clause] & 3
+}
+
+struct Elimination {
+    clauses: Preprocessor
+    /// By variable: `clause << 1 | sign` for each occurrence. May contain clauses that are gone.
+    uses: Lists
+    /// By variable: the clauses in which it comes first.
+    watches: Lists
+    positive: Vec<u32>
+    negative: Vec<u32>
+    /// By variable: which of its literals are marked, a bit for each sign. That which is false for good always is.
+    marks: Vec<u8>
+    /// The variable with the least products of occurrences comes first.
+    order: Order
+    queue: Queue
+    positive_uses: Vec<u32>
+    negative_uses: Vec<u32>
+    /// Pairs of clauses to resolve.
+    candidates: Vec<u32>
+    resolvent: Vec<Literal>
+    /// How much of the trail is applied to the clauses.
+    facts_len: u32 = 0
+}
+
+fn Elimination.new(move clauses: Preprocessor, variables_len: u32) -> Elimination {
+    let count = variables_len.to_u64()
+    let elimination = Elimination {
+        clauses, uses: Lists.new(), watches: Lists.new(), positive: Vec.filled(count, 0), negative: Vec.filled(count, 0)
+        marks: Vec.filled(count, 0), order: Order.new(Settings {}), queue: Queue { items: [] }
+        positive_uses: [], negative_uses: [], candidates: [], resolvent: []
+    }
+    elimination.uses.resize(variables_len)
+    elimination.watches.resize(variables_len)
+    elimination.order.resize(variables_len)
+    elimination
+}
+
+/// The collected clauses become part of the solver. False if there is a conflict.
+fn Solver.preprocess(mut solver: Solver) -> bool {
+    let clauses = std.mem.replace(mut solver.preprocessor, Preprocessor.new())
+    if !solver.propagate() { return false }
+    if clauses.clauses.len() <= ELIMINATION_CLAUSES_MAX {
+        if !solver.simplify_prepared(mut clauses) { return false }
+        if !solver.propagate() { return false }
+        let elimination = Elimination.new(move clauses, solver.variables_len() + 1)
+        if !elimination.run(mut solver) { return false }
+        clauses = std.mem.replace(mut elimination.clauses, Preprocessor.new())
+    }
+    if !solver.simplify() { return false }
+    let literals: Vec<Literal> = []
+    for start in clauses.clauses {
+        if start == PREPARED_NONE { continue }
+        literals.clear()
+        clauses.push_literals(start, mut literals)
+        if !solver.create_clause(mut literals, info_of(TYPE_STATIC), 0).is_ok() { return false }
+    }
+    true
+}
+
+fn Solver.simplify_prepared(mut solver: Solver, mut clauses: Preprocessor) -> bool {
+    let kept: u64 = 0
+    for i in 0..clauses.clauses.len() {
+        let clause = clauses.clauses[i]
+        clauses.simplify_clause(solver, clause)
+        let first = clauses.literal(clause, 0)
+        if solver.is_free(first) {
+            clauses.clauses[kept] = clause
+            kept += 1
+        } else if !solver.add_fact(first) {
+            return false
+        }
+    }
+    clauses.clauses.truncate(kept)
+    true
+}
+
+fn Elimination.run(mut elimination: Elimination, mut solver: Solver) -> bool {
+    for id in 0..elimination.clauses.clauses.len().to_u32() { elimination.attach(solver, id, true) }
+    let round: u32 = 0
+    while !elimination.queue.items.is_empty() || !elimination.order.heap.is_empty() {
+        if !elimination.subsume_queued(mut solver) { return false }
+        if round == ELIMINATION_ROUNDS_MAX { return true }
+        if !elimination.eliminate_variables(mut solver) { return false }
+        round += 1
+    }
+    true
+}
+
+// Pass 1: clauses and their occurrences.
+
+@inline
+fn Elimination.start_of(elimination: Elimination, id: u32) -> u32 { elimination.clauses.clauses[id] }
+
+@inline
+fn Elimination.uses_len(elimination: Elimination, variable: u32) -> u32 {
+    elimination.positive[variable] + elimination.negative[variable]
+}
+
+fn Elimination.update_cost(mut elimination: Elimination, variable: u32) {
+    let cost = elimination.positive[variable].to_u64() * elimination.negative[variable].to_u64()
+    elimination.order.scores[variable] = -cost.to_f64()
+}
+
+fn Elimination.add_use(mut elimination: Elimination, literal: Literal, id: u32) {
+    let variable = literal.variable()
+    let sign: u32 = if literal.is_negative() { 1 } else { 0 }
+    elimination.positive[variable] = elimination.positive[variable] + 1 - sign
+    elimination.negative[variable] = elimination.negative[variable] + sign
+    elimination.uses.push(variable, id << 1 | sign)
+    elimination.update_cost(variable)
+}
+
+/// The entry in `uses` stays unless the caller needs its number for another clause.
+fn Elimination.remove_use(mut elimination: Elimination, literal: Literal, id: u32, updates_list: bool) {
+    let variable = literal.variable()
+    let sign: u32 = if literal.is_negative() { 1 } else { 0 }
+    elimination.positive[variable] = elimination.positive[variable] - (1 - sign)
+    elimination.negative[variable] = elimination.negative[variable] - sign
+    if updates_list { let _ = elimination.uses.remove(variable, id << 1 | sign) }
+    elimination.update_cost(variable)
+}
+
+fn Elimination.requeue_variable(mut elimination: Elimination, solver: Solver, variable: u32) {
+    if solver.flags_of(variable) & VARIABLE_FROZEN != 0 || solver.assignment.is_eliminated(variable) { return }
+    elimination.order.update(variable)
+}
+
+fn Elimination.queue_clause(mut elimination: Elimination, id: u32) {
+    let clause = elimination.start_of(id)
+    if elimination.clauses.has_flag(clause, PREPARED_QUEUED) { return }
+    elimination.queue.items.push(id)
+    elimination.clauses.set_flag(clause, PREPARED_QUEUED, true)
+}
+
+fn Elimination.attach(mut elimination: Elimination, solver: Solver, id: u32, is_initial: bool) {
+    let clause = elimination.start_of(id)
+    elimination.clauses.sign_variables(clause)
+    for i in 0..elimination.clauses.size(clause) {
+        let literal = elimination.clauses.literal(clause, i)
+        let variable = literal.variable()
+        elimination.add_use(literal, id)
+        elimination.marks[variable] = 0
+        if elimination.order.is_queued(variable) {
+            elimination.order.sift_down(elimination.order.positions[variable])
+        } else if is_initial {
+            elimination.requeue_variable(solver, variable)
+        }
+    }
+    elimination.watches.push(elimination.clauses.literal(clause, 0).variable(), id)
+    elimination.queue_clause(id)
+}
+
+fn Elimination.detach(mut elimination: Elimination, solver: Solver, id: u32) {
+    let clause = elimination.start_of(id)
+    let _ = elimination.watches.remove(elimination.clauses.literal(clause, 0).variable(), id)
+    for i in 0..elimination.clauses.size(clause) {
+        let literal = elimination.clauses.literal(clause, i)
+        elimination.remove_use(literal, id, false)
+        elimination.requeue_variable(solver, literal.variable())
+    }
+    elimination.clauses.clauses[id] = PREPARED_NONE
+}
+
+/// The clause is not needed because of `variable`, which comes first in it afterwards.
+fn Elimination.detach_from(
+    mut elimination: Elimination, solver: Solver, id: u32, frees_id: bool, variable: u32
+) {
+    let clause = elimination.start_of(id)
+    let _ = elimination.watches.remove(elimination.clauses.literal(clause, 0).variable(), id)
+    let position: u32 = 0
+    for i in 0..elimination.clauses.size(clause) {
+        let literal = elimination.clauses.literal(clause, i)
+        if literal.variable() == variable {
+            elimination.remove_use(literal, id, false)
+            position = i
+        } else {
+            elimination.remove_use(literal, id, frees_id)
+            elimination.requeue_variable(solver, literal.variable())
+        }
+    }
+    elimination.clauses.swap(clause, 0, position)
+    elimination.clauses.clauses[id] = PREPARED_NONE
+}
+
+/// The clause holds without the literal, whose occurrence is removed already.
+fn Elimination.strengthen(mut elimination: Elimination, mut solver: Solver, id: u32, literal: Literal) -> bool {
+    let clause = elimination.start_of(id)
+    let size = elimination.clauses.size(clause)
+    if size == 1 { return solver.force(LITERAL_FALSE, NO_ANTECEDENT) }
+    if elimination.clauses.literal(clause, 0) == literal {
+        let _ = elimination.watches.remove(literal.variable(), id)
+        elimination.watches.push(elimination.clauses.literal(clause, 1).variable(), id)
+    }
+    let first = clause + PREPARED_HEAD
+    let at = first
+    while elimination.clauses.words[at] != literal.code { at += 1 }
+    while at + 1 < first + size {
+        elimination.clauses.words[at] = elimination.clauses.words[at + 1]
+        at += 1
+    }
+    elimination.clauses.words[clause] = elimination.clauses.words[clause] - 4
+    elimination.clauses.sign_variables(clause)
+    if size == 2 {
+        let unit = elimination.clauses.literal(clause, 0)
+        elimination.detach(solver, id)
+        return solver.add_fact(unit) && solver.propagate()
+    }
+    elimination.queue_clause(id)
+    true
+}
+
+fn Elimination.apply_facts(mut elimination: Elimination, mut solver: Solver) -> bool {
+    assert solver.queue_len() == 0
+    while elimination.facts_len != solver.trail_len() {
+        let fact = solver.assignment.trail[elimination.facts_len]
+        elimination.facts_len += 1
+        let variable = fact.variable()
+        for i in 0..elimination.uses.len(variable) {
+            let use = elimination.uses.at(variable, i)
+            let id = use >> 1
+            if elimination.start_of(id) == PREPARED_NONE { continue }
+            if (use & 1 != 0) == fact.is_negative() {
+                elimination.detach(solver, id)
+            } else if !elimination.strengthen(mut solver, id, fact.not()) {
+                return false
+            }
+        }
+        elimination.uses.release(variable)
+        elimination.watches.release(variable)
+        elimination.positive[variable] = 0
+        elimination.negative[variable] = 0
+        elimination.update_cost(variable)
+        elimination.marks[variable] = fact.false_value().to_u8()
+    }
+    assert solver.queue_len() == 0
+    true
+}
+
+// Pass 2: subsumption.
+
+/// Removes the clauses that a queued one subsumes, and literals of those that it almost subsumes.
+fn Elimination.subsume_queued(mut elimination: Elimination, mut solver: Solver) -> bool {
+    if !elimination.apply_facts(mut solver) { return false }
+    while !elimination.queue.is_empty() {
+        let id = elimination.queue.pop()
+        let clause = elimination.start_of(id)
+        if clause == PREPARED_NONE { continue }
+        elimination.clauses.set_flag(clause, PREPARED_QUEUED, false)
+        let best = elimination.clauses.literal(clause, 0)
+        for i in 1..elimination.clauses.size(clause) {
+            let literal = elimination.clauses.literal(clause, i)
+            if elimination.uses_len(literal.variable()) < elimination.uses_len(best.variable()) { best = literal }
+        }
+        if !elimination.subsume_with(mut solver, clause, best) { return false }
+        if !elimination.apply_facts(mut solver) { return false }
+    }
+    elimination.queue.clear()
+    true
+}
+
+fn Elimination.subsume_with(mut elimination: Elimination, mut solver: Solver, clause: u32, best: Literal) -> bool {
+    let variable = best.variable()
+    let kept: u32 = 0
+    for i in 0..elimination.uses.len(variable) {
+        let use = elimination.uses.at(variable, i)
+        let id = use >> 1
+        let other = elimination.start_of(id)
+        if other == PREPARED_NONE { continue }
+        if other != clause && elimination.clauses.may_subsume(clause, other) {
+            let start = if (use & 1 != 0) == best.is_negative() { LITERAL_TRUE } else { best }
+            let resolved = elimination.subsumes(clause, other, start)
+            if resolved == LITERAL_TRUE {
+                elimination.detach(solver, id)
+                continue
+            }
+            if resolved != LITERAL_FALSE {
+                let redundant = resolved.not()
+                elimination.remove_use(redundant, id, redundant.variable() != variable)
+                elimination.requeue_variable(solver, redundant.variable())
+                if !elimination.strengthen(mut solver, id, redundant) { return false }
+                if redundant.variable() == variable || elimination.start_of(id) == PREPARED_NONE { continue }
+            }
+        }
+        let at = elimination.uses.spans[variable].start + kept
+        elimination.uses.words[at] = use
+        kept += 1
+    }
+    elimination.uses.truncate(variable, kept)
+    true
+}
+
+/// `LITERAL_TRUE` if all literals of the clause are in the other one. The literal if all but this one are, and its
+/// complement is. `resolved` is what is known already.
+fn Elimination.subsumes(mut elimination: Elimination, clause: u32, other: u32, resolved: Literal) -> Literal {
+    let result = resolved
+    elimination.mark_all(other)
+    for i in 0..elimination.clauses.size(clause) {
+        let literal = elimination.clauses.literal(clause, i)
+        let mark = elimination.marks[literal.variable()].to_u32()
+        if mark == 0 {
+            result = LITERAL_FALSE
+            break
+        }
+        if mark & literal.false_value() == 0 { continue }
+        if result != LITERAL_TRUE && result != literal {
+            result = LITERAL_FALSE
+            break
+        }
+        result = literal
+    }
+    elimination.unmark_all(other)
+    result
+}
+
+@inline
+fn Elimination.mark(mut elimination: Elimination, literal: Literal) {
+    elimination.marks[literal.variable()] = literal.true_value().to_u8()
+}
+
+@inline
+fn Elimination.is_marked(elimination: Elimination, literal: Literal) -> bool {
+    elimination.marks[literal.variable()].to_u32() & literal.true_value() != 0
+}
+
+fn Elimination.mark_all(mut elimination: Elimination, clause: u32) {
+    for i in 0..elimination.clauses.size(clause) { elimination.mark(elimination.clauses.literal(clause, i)) }
+}
+
+fn Elimination.unmark_all(mut elimination: Elimination, clause: u32) {
+    for i in 0..elimination.clauses.size(clause) {
+        elimination.marks[elimination.clauses.literal(clause, i).variable()] = 0
+    }
+}
+
+/// The index of the first literal from `start` on that is not marked, or the size.
+fn Elimination.find_unmarked(elimination: Elimination, clause: u32, start: u32) -> u32 {
+    let at = start
+    let size = elimination.clauses.size(clause)
+    while at < size && elimination.is_marked(elimination.clauses.literal(clause, at)) { at += 1 }
+    at
+}
+
+// Pass 3: resolution.
+
+fn Elimination.eliminate_variables(mut elimination: Elimination, mut solver: Solver) -> bool {
+    while !elimination.order.heap.is_empty() {
+        let variable = elimination.order.heap[0]
+        elimination.order.pop()
+        let is_common = elimination.positive[variable] >= ELIMINATION_USES_MAX
+        if is_common && elimination.negative[variable] >= ELIMINATION_USES_MAX { continue }
+        if !elimination.eliminate(mut solver, variable) { return false }
+    }
+    true
+}
+
+/// Replaces the clauses with the variable by their resolvents if these are not more, or removes blocked ones.
+fn Elimination.eliminate(mut elimination: Elimination, mut solver: Solver, variable: u32) -> bool {
+    if solver.value(variable) != VALUE_FREE { return true }
+    assert solver.flags_of(variable) & VARIABLE_FROZEN == 0
+    let resolvents_max = elimination.uses_len(variable)
+    elimination.split_uses(variable)
+    let resolvents_len: u32 = 0
+    let blocked_len: u64 = 0
+    elimination.candidates.clear()
+    for i in 0..elimination.positive_uses.len() {
+        let id = elimination.positive_uses[i]
+        let is_blocked = elimination.resolve_all(id, variable, resolvents_max, mut resolvents_len)
+        if is_blocked {
+            elimination.positive_uses[blocked_len] = id
+            blocked_len += 1
+        }
+    }
+    if resolvents_len > resolvents_max {
+        for i in 0..blocked_len {
+            elimination.detach_from(solver, elimination.positive_uses[i], false, variable)
+        }
+        return true
+    }
+    solver.assignment.eliminate(variable)
+    let reused = resolvents_len
+    for i in 0..elimination.uses.len(variable) {
+        let id = elimination.uses.at(variable, i) >> 1
+        elimination.detach_from(solver, id, reused > 0, variable)
+        if reused > 0 { reused -= 1 }
+    }
+    for i in 0u32..(elimination.candidates.len() / 2).to_u32() {
+        let id = elimination.uses.at(variable, i) >> 1
+        let left = elimination.candidates[i * 2]
+        if !elimination.add_resolvent(mut solver, id, left, elimination.candidates[i * 2 + 1]) { return false }
+    }
+    assert elimination.uses_len(variable) == 0
+    elimination.uses.release(variable)
+    elimination.watches.release(variable)
+    true
+}
+
+/// The clauses with the variable by its sign, and without those that are gone.
+fn Elimination.split_uses(mut elimination: Elimination, variable: u32) {
+    elimination.positive_uses.clear()
+    elimination.negative_uses.clear()
+    let kept: u32 = 0
+    for i in 0..elimination.uses.len(variable) {
+        let use = elimination.uses.at(variable, i)
+        if elimination.start_of(use >> 1) == PREPARED_NONE { continue }
+        if use & 1 == 0 { elimination.positive_uses.push(use >> 1) } else { elimination.negative_uses.push(use >> 1) }
+        let at = elimination.uses.spans[variable].start + kept
+        elimination.uses.words[at] = use
+        kept += 1
+    }
+    elimination.uses.truncate(variable, kept)
+}
+
+/// Whether the clause has no resolvent that says anything.
+fn Elimination.resolve_all(
+    mut elimination: Elimination, id: u32, variable: u32, resolvents_max: u32, mut resolvents_len: u32
+) -> bool {
+    let left = elimination.start_of(id)
+    let is_blocked = true
+    elimination.mark_all(left)
+    for other in elimination.negative_uses {
+        let right = elimination.start_of(other)
+        if elimination.is_trivial(right, variable) { continue }
+        is_blocked = false
+        resolvents_len += 1
+        if resolvents_len > resolvents_max { break }
+        elimination.candidates.push(left)
+        elimination.candidates.push(right)
+    }
+    elimination.unmark_all(left)
+    is_blocked
+}
+
+/// Whether the resolvent with the marked clause contains a literal and its complement.
+fn Elimination.is_trivial(elimination: Elimination, clause: u32, variable: u32) -> bool {
+    for i in 0..elimination.clauses.size(clause) {
+        let literal = elimination.clauses.literal(clause, i)
+        if literal.variable() != variable && elimination.is_marked(literal.not()) { return true }
+    }
+    false
+}
+
+/// Both clauses begin with the variable. They are not attached any more, but still there.
+fn Elimination.add_resolvent(
+    mut elimination: Elimination, mut solver: Solver, id: u32, left: u32, right: u32
+) -> bool {
+    let resolvent = std.mem.take(mut elimination.resolvent)
+    resolvent.clear()
+    let is_satisfied = !elimination.collect(solver, left, mut resolvent) || !elimination.collect(solver, right, mut resolvent)
+    let is_needed = !is_satisfied && !elimination.is_subsumed(mut resolvent)
+    let is_ok = true
+    if !is_needed || resolvent.len() == 1 {
+        for literal in resolvent { elimination.marks[literal.variable()] = 0 }
+    }
+    if is_needed {
+        if resolvent.is_empty() {
+            is_ok = solver.force(LITERAL_FALSE, NO_ANTECEDENT)
+        } else if resolvent.len() == 1 {
+            is_ok = solver.force(resolvent[0], NO_ANTECEDENT) && solver.propagate() && elimination.apply_facts(mut solver)
+        } else {
+            let start = elimination.clauses.push_clause(resolvent)
+            elimination.clauses.clauses[id] = start
+            elimination.attach(solver, id, false)
+        }
+    }
+    elimination.resolvent = move resolvent
+    is_ok
+}
+
+/// Adds and marks the literals after the first one. False if one of them is true.
+fn Elimination.collect(mut elimination: Elimination, solver: Solver, clause: u32, mut out: Vec<Literal>) -> bool {
+    for i in 1..elimination.clauses.size(clause) {
+        let literal = elimination.clauses.literal(clause, i)
+        if solver.is_true(literal) { return false }
+        if solver.is_false(literal) || elimination.is_marked(literal) { continue }
+        elimination.mark(literal)
+        out.push(literal)
+    }
+    true
+}
+
+const WATCHED_NOTHING: u32 = 0
+const WATCHED_SUBSUMES: u32 = 1
+const WATCHED_STRENGTHENS: u32 = 2
+
+/// Whether some clause makes the marked one superfluous. Removes literals that are.
+fn Elimination.is_subsumed(mut elimination: Elimination, mut literals: Vec<Literal>) -> bool {
+    let unmarked_len: u32 = 0
+    let kept: u64 = 0
+    for i in 0..literals.len() {
+        let literal = literals[i]
+        if elimination.marks[literal.variable()] == 0 {
+            unmarked_len -= 1
+            continue
+        }
+        let found = elimination.check_watches(literal, mut unmarked_len)
+        if found == WATCHED_SUBSUMES { return true }
+        if found == WATCHED_STRENGTHENS { continue }
+        literals[kept] = literal
+        kept += 1
+    }
+    literals.truncate(kept)
+    let i: u64 = 0
+    while unmarked_len > 0 && i < literals.len() {
+        if elimination.marks[literals[i].variable()] != 0 {
+            i += 1
+            continue
+        }
+        let last = literals.len() - 1
+        literals[i] = literals[last]
+        literals.truncate(last)
+        unmarked_len -= 1
+    }
+    false
+}
+
+/// Looks at the clauses that begin with the variable of the literal, and lets others begin with an unmarked literal.
+fn Elimination.check_watches(mut elimination: Elimination, literal: Literal, mut unmarked_len: u32) -> u32 {
+    let variable = literal.variable()
+    let count = elimination.watches.len(variable)
+    let kept: u32 = 0
+    let result = WATCHED_NOTHING
+    for i in 0..count {
+        let id = elimination.watches.at(variable, i)
+        let clause = elimination.start_of(id)
+        if result == WATCHED_NOTHING {
+            let unmarked = elimination.find_unmarked(clause, 1)
+            let is_covered = unmarked == elimination.clauses.size(clause)
+            if elimination.clauses.literal(clause, 0) != literal {
+                if is_covered {
+                    elimination.marks[variable] = 0
+                    result = WATCHED_STRENGTHENS
+                }
+            } else if is_covered {
+                result = WATCHED_SUBSUMES
+            } else {
+                elimination.move_watch(id, clause, unmarked, mut unmarked_len)
+                continue
+            }
+        }
+        let at = elimination.watches.spans[variable].start + kept
+        elimination.watches.words[at] = id
+        kept += 1
+    }
+    elimination.watches.truncate(variable, kept)
+    result
+}
+
+fn Elimination.move_watch(mut elimination: Elimination, id: u32, clause: u32, unmarked: u32, mut unmarked_len: u32) {
+    elimination.clauses.swap(clause, 0, unmarked)
+    let variable = elimination.clauses.literal(clause, 0).variable()
+    elimination.watches.push(variable, id)
+    if elimination.marks[variable] == 0 { return }
+    if elimination.find_unmarked(clause, unmarked + 1) != elimination.clauses.size(clause) { return }
+    // Resolution with the clause removes the literal of this variable.
+    elimination.marks[variable] = 0
+    unmarked_len += 1
+}

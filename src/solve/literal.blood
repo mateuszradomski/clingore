@@ -168,8 +168,6 @@ pub const KIND_ENUMERATION: u32 = 6
 pub const KIND_UNFOUNDED: u32 = 7
 pub const KIND_ACYCLICITY: u32 = 8
 pub const KIND_DOMAIN: u32 = 9
-/// The index is that in `Solver.testers`.
-pub const KIND_TESTER: u32 = 10
 
 @inline
 pub fn reference_of(kind: u32, index: u32) -> Reference {

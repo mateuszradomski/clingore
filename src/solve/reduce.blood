@@ -25,6 +25,7 @@ pub fn Solver.simplify(mut solver: Solver) -> bool {
     solver.simplify_constraints(mut learnts)
     assert solver.learnts.is_empty()
     solver.learnts = move learnts
+    if solver.has_propagators && solver.tester.is_active { simplify_testers(mut solver) }
     if solver.enumeration.is_active { simplify_enumeration(mut solver) }
     solver.order.simplify(solver.assignment, before)
     true
