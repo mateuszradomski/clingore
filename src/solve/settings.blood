@@ -224,7 +224,7 @@ pub struct Settings {
     pub learnt_max: u32 = 2_000_000
 
     pub random_probability: f64 = 0.0
-    pub optimize: u32 = OPTIMIZE_HIERARCHIC
+    pub optimize: u32 = OPTIMIZE_LINEAR
     pub optimizes_by_cores: bool = false
     pub sign_from_objective: bool = false
     pub sign_from_model: bool = false

@@ -69,6 +69,8 @@ pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving 
             let visible = visible_of(ground, problem)
             models_max = solver.init_enumeration(options.enumeration, visible, problem.assumptions, mut warnings)
             let _ = solver.finish_constraints()
+        } else {
+            solver.statistics = Statistics {}
         }
         failure = solver.failure()
     }

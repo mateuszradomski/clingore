@@ -698,7 +698,7 @@ fn LogicProgram.merge_equal_bodies(mut program: LogicProgram, body: u32, root_or
     let root = program.root_body(root_or_child)
     if body == root { return root }
     let propagates_back = program.options.propagates_back
-    assert !program.bodies[body].node.is_equivalent
+    assert !program.bodies[body].node.is_merged()
     let is_ok = program.simplify_heads(body, is_assigned)
     if is_ok && program.bodies[body].node.value != program.bodies[root].node.value {
         is_ok = program.merge_body_values(body, root) && program.propagate_body(root, propagates_back)

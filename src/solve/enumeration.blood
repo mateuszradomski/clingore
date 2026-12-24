@@ -473,7 +473,7 @@ fn Solver.exclude_model(mut solver: Solver) {
     solver.enumeration.solution.clear()
     if solver.enumeration.options.projection == 0 {
         solver.enumeration.solution.push(if level > 0 { solver.decision(level).not() } else { LITERAL_FALSE })
-        solver.set_backtrack_level(level, UNDO_DEFAULT)
+        solver.set_backtrack_level(level, UNDO_POP_BACKTRACK)
         return
     }
     for variable in 1..=solver.problem_variables() {

@@ -54,7 +54,7 @@ fn Reporter.push_program_statistics(mut reporter: Reporter, statistics: clok.sol
     }
     reporter.push_change("Bodies", sum_of(s.bodies), sum_of(s.bodies_translated))
     let body_names = ["  Normal", "  Count", "  Sum"]
-    for i in 1..3u32 {
+    for i in [2u32, 1] {
         if s.bodies[i] == 0 { continue }
         reporter.push_change(body_names[i], s.bodies[i].to_u64(), s.bodies_translated[i].to_u64())
     }

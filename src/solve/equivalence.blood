@@ -230,7 +230,7 @@ fn LogicProgram.reach_heads(mut program: LogicProgram, body: u32) -> bool {
         let node = program.head(edge).node
         if node.is_relevant() && node.value != VALUE_FALSE { is_ok = program.reach_head_from(body, edge) }
         let after = program.head(edge).node
-        if (after.is_equivalent && after.id != NODE_NONE) || after.value == VALUE_FALSE { is_dirty = true }
+        if after.is_merged() || after.value == VALUE_FALSE { is_dirty = true }
     }
     if is_dirty { program.bodies[program.bodies[body].node.id].is_heads_dirty = true }
     is_ok
@@ -384,7 +384,7 @@ fn LogicProgram.reach_uses(mut program: LogicProgram, atom: u32, value: u32, rem
         if !is_reached && is_supported && !was_supported { program.supported.push(body) }
         if is_dirty {
             program.bodies[body].is_dirty = true
-            if program.atoms[atom].node.is_equivalent { program.bodies[body].is_heads_dirty = true }
+            if program.atoms[atom].node.is_merged() { program.bodies[body].is_heads_dirty = true }
         }
     }
 }

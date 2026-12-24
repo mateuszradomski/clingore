@@ -43,6 +43,7 @@ pub fn Solver.add_fact(mut solver: Solver, literal: Literal) -> bool {
 /// All constraints are known. False if there is a conflict without any assumption.
 pub fn Solver.finish_constraints(mut solver: Solver) -> bool {
     assert !solver.is_setup_done
+    solver.statistics = Statistics {}
     solver.order.domain.simplify()
     solver.setup_variables = solver.problem_variables()
     let is_ok = !solver.has_conflict() && solver.finish_setup()

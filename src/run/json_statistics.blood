@@ -108,7 +108,7 @@ fn Reporter.push_json_program(mut reporter: Reporter, s: clok.solve.ProgramStati
     reporter.open_json("Bodies", '{', false)
     reporter.json_change(sum_of(s.bodies), sum_of(s.bodies_translated))
     let body_names = ["Normal", "Count", "Sum"]
-    for i in 1..3u32 {
+    for i in [2u32, 1] {
         if s.bodies[i] == 0 { continue }
         reporter.open_json(body_names[i], '{', false)
         reporter.json_change(s.bodies[i].to_u64(), s.bodies_translated[i].to_u64())

@@ -76,6 +76,10 @@ struct Node {
 @inline
 fn Node.is_relevant(node: Node) -> bool { !node.is_equivalent }
 
+/// Whether another node takes its place.
+@inline
+fn Node.is_merged(node: Node) -> bool { node.is_equivalent && node.id != NODE_NONE }
+
 @inline
 fn Node.is_removed(node: Node) -> bool { node.is_equivalent && node.id == NODE_NONE }
 
@@ -95,7 +99,7 @@ fn Node.set_equivalent(mut node: Node, id: u32) {
 }
 
 fn Node.mark_removed(mut node: Node) {
-    if !node.is_equivalent || node.id == NODE_NONE { node.set_equivalent(NODE_NONE) }
+    if !node.is_merged() { node.set_equivalent(NODE_NONE) }
 }
 
 fn Node.clear_literal(mut node: Node, clears_value: bool) {
@@ -403,9 +407,9 @@ fn LogicProgram.resize(mut program: LogicProgram, atom: u32) -> u32 {
 }
 
 fn LogicProgram.root_atom(mut program: LogicProgram, atom: u32) -> u32 {
-    if !program.atoms[atom].node.is_equivalent { return atom }
+    if !program.atoms[atom].node.is_merged() { return atom }
     let root = program.atoms[atom].node.id
-    while program.atoms[root].node.is_equivalent {
+    while program.atoms[root].node.is_merged() {
         assert root != program.atoms[root].node.id
         root = program.atoms[root].node.id
         program.atoms[atom].node.id = root
@@ -414,9 +418,9 @@ fn LogicProgram.root_atom(mut program: LogicProgram, atom: u32) -> u32 {
 }
 
 fn LogicProgram.root_body(mut program: LogicProgram, body: u32) -> u32 {
-    if !program.bodies[body].node.is_equivalent { return body }
+    if !program.bodies[body].node.is_merged() { return body }
     let root = program.bodies[body].node.id
-    while program.bodies[root].node.is_equivalent {
+    while program.bodies[root].node.is_merged() {
         assert root != program.bodies[root].node.id
         root = program.bodies[root].node.id
         program.bodies[body].node.id = root

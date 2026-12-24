@@ -189,7 +189,7 @@ fn LogicProgram.equivalent_goal(program: LogicProgram, goal: Literal) -> Literal
 }
 
 fn LogicProgram.set_equivalent_goal(mut program: LogicProgram, atom: u32, goal: Literal) {
-    if !program.atoms[atom].node.is_equivalent { return }
+    if !program.atoms[atom].node.is_merged() { return }
     program.atoms[atom].component = if goal.is_negative() { goal.variable() } else { COMPONENT_NONE }
 }
 
@@ -406,7 +406,7 @@ fn LogicProgram.are_disjuncts_marked(program: LogicProgram, disjunction: u32) ->
 fn LogicProgram.merge_equal_atoms(mut program: LogicProgram, atom: u32, other: u32) -> bool {
     let root = program.root_atom(other)
     let value = merged_value(program.atoms[atom].node.value, program.atoms[root].node.value)
-    assert !program.atoms[atom].node.is_equivalent
+    assert !program.atoms[atom].node.is_merged()
     assert !program.atoms[atom].is_frozen()
     if program.atoms[atom].node.ignores_component { program.atoms[root].node.ignores_component = true }
     if value != program.atoms[atom].node.value && !program.assign_atom(atom, value, NO_EDGE) { return false }

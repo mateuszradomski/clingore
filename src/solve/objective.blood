@@ -205,7 +205,7 @@ struct ObjectiveItem {
 pub fn Solver.build_objective(mut solver: Solver, items: Vec<ObjectiveLiteral>) -> Option<Objective> {
     if solver.has_conflict() { return .None }
     solver.start_constraints()
-    if !solver.propagate() || items.is_empty() { return .None }
+    if items.is_empty() || !solver.propagate() { return .None }
     let objective = Objective.new()
     let merged = solver.merge_priorities(items, mut objective)
     if solver.has_overflow { return .None }

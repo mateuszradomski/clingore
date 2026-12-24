@@ -248,7 +248,7 @@ fn LogicProgram.mark_defined(mut program: LogicProgram, head: [u32]) {
         if atom >= program.atoms.len() && program.theory_atoms.is_empty() { continue }
         let root = program.resize(atom)
         assert root <= atom
-        if !program.atoms[atom].node.is_equivalent { program.atoms[atom].is_upper = true }
+        if !program.atoms[atom].node.is_merged() { program.atoms[atom].is_upper = true }
     }
 }
 
