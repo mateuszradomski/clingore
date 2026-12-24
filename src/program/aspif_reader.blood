@@ -241,7 +241,7 @@ priv fn AspifReader.weighted(mut reader: AspifReader, input: [u8], mut program: 
         let weight = reader.number(input, "invalid weight literal weight")?
         if weight < weight_min || weight > INTEGER_MAX { reader.reject("invalid weight literal weight")? }
         if weight < INTEGER_MIN { reader.reject("invalid weight literal weight")? }
-        program.weighted.push(WeightedLiteral { literal, weight: weight.to_i32() })
+        if weight != 0 { program.weighted.push(WeightedLiteral { literal, weight: weight.to_i32() }) }
     }
     Range { start, end: program.weighted.len().to_u32() }
 }
