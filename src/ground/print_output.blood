@@ -361,7 +361,8 @@ fn Output.print_delayed(mut output: Output, mut domains: Domains, symbols: Symbo
 }
 
 fn Output.print_shown_signatures(mut output: Output, symbols: Symbols, shown: ShownSignatures) {
-    for signature in shown.sorted(symbols) {
+    for item in shown.sorted(symbols) {
+        let signature = item.signature
         if symbols.text(signature.name).len() == 0 {
             output.text.push_str("#show.\n")
             continue

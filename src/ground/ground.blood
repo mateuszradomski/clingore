@@ -182,7 +182,7 @@ fn Session.report_unknown_atoms(mut session: Session) {
 
 /// Tells about signatures that are shown but do not exist.
 fn Session.report_unknown_signatures(mut session: Session) {
-    for item in session.input.shown.items {
+    for item in session.input.shown.sorted(session.grounder.context.symbols) {
         let name = session.grounder.context.symbols.text(item.signature.name)
         if name.len() == 0 || session.grounder.domains.find_predicate(item.signature) is .Some(_) { continue }
         if !session.grounder.context.messages.start_at(.AtomUndefined, item.location) { continue }

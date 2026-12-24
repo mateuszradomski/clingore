@@ -19,6 +19,7 @@ pub struct Block {
     pub statements: Vec<Statement>
 }
 
+@derive(Copy)
 pub struct ShownSignature {
     pub location: Location
     pub signature: Signature

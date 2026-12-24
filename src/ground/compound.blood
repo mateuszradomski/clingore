@@ -114,6 +114,11 @@ pub fn Compound.range(compound: Compound) -> SymbolInterval {
     closed_interval(number_symbol(clamp_to_i32(compound.low)), number_symbol(clamp_to_i32(compound.high)))
 }
 
+/// Whether an aggregate in a body holds whatever the other atoms are.
+pub fn Compound.is_true_aggregate(compound: Compound) -> bool {
+    compound.is_fact && (compound.is_monotone || !compound.is_recursive)
+}
+
 pub fn Compound.is_satisfiable(compound: Compound, symbols: Symbols) -> bool {
     compound.bounds.intersects(symbols, compound.range())
 }
@@ -264,8 +269,8 @@ pub fn Compounds.accumulate_body(mut compounds: Compounds, symbols: Symbols, ind
     compounds.items[index.to_u64()].aggregate_elements.push(AggregateElement {
         tuple: element.tuple, head: LITERAL_NONE, condition: element.condition
     })
-    if !found.is_new && !is_fact { return }
-    compounds.items[index.to_u64()].widen(symbols, element.weight, is_fact, !found.is_new)
+    // Like gringo, this counts a tuple again for each condition, so the range can be too wide.
+    compounds.items[index.to_u64()].widen(symbols, element.weight, is_fact, is_fact && !found.is_new)
 }
 
 /// Adds an element to an aggregate whose value is assigned to a variable.

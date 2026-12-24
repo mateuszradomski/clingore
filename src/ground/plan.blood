@@ -63,6 +63,13 @@ fn Grounder.is_output_recursive(grounder: Grounder, literals: CodeRange) -> bool
     false
 }
 
+/// Whether instances of the literal are more than facts, so that it matters which one is used.
+fn GroundProgram.can_differ(program: GroundProgram, literal: GroundLiteral) -> bool {
+    if literal.is_auxiliary { return false }
+    let .Some(occurrence) = literal.occurrence else { return false }
+    !(program.occurrences[occurrence.to_u64()].occurrence_type is .PositivelyStratified)
+}
+
 fn Grounder.plan_statement(mut grounder: Grounder, index: u64, is_positive: bool) {
     if grounder.program.statements[index].kind is .Derived { .. } { return }
     let slots = Slots.new()
@@ -189,7 +196,9 @@ fn Grounder.plan_literals(
 ) {
     if !is_positive {
         for i in literals.start..literals.end {
-            if !grounder.program.literals[i.to_u64()].is_auxiliary { grounder.collect_literal_names(i, mut important) }
+            if grounder.program.can_differ(grounder.program.literals[i.to_u64()]) {
+                grounder.collect_literal_names(i, mut important)
+            }
         }
     }
     for rounds in grounder.rounds(literals) {
@@ -490,7 +499,7 @@ fn Grounder.make_atom_step(
             .FindInRound { literal, domain, code, round: place.round }
         }
         .Not => .Find { literal, domain, code, how: if is_recursive { .NoFactYet } else { .NoFact } }
-        .NotNot => .Find { literal, domain, code, how: .Any }
+        .NotNot => .Find { literal, domain, code, how: if is_recursive { .Any } else { .Defined } }
     }
 }
 

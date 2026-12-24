@@ -70,7 +70,7 @@ fn Grounder.reported_compound(
     let holds = match kind {
         .Body => {
             if negation is .Not { !compound.is_recursive && !compound.is_satisfiable(grounder.context.symbols) } else {
-                compound.is_fact && (compound.is_monotone || !compound.is_recursive)
+                compound.is_true_aggregate()
             }
         }
         .Assignment => compound.is_fact && !compound.is_recursive

@@ -209,7 +209,7 @@ fn Output.translate_extremum(
         }
         if !has_antecedent {
             let clause = output.insert_clause(consequent)
-            conjunction.push(output.equal_clause(mut domains, symbols, clause, false, false))
+            conjunction.push(output.equal_clause(mut domains, clause, false, false))
         } else if consequent.len() == 0 {
             for literal in antecedent { conjunction.push(literal.negated()) }
         } else if is_recursive && analysis.monotonicity is .Nonmonotone {
@@ -224,7 +224,7 @@ fn Output.translate_extremum(
         }
     }
     let clause = output.insert_clause(conjunction)
-    let literal = output.equal_clause(mut domains, symbols, clause, true, false)
+    let literal = output.equal_clause(mut domains, clause, true, false)
     output.simple_literal(mut domains, literal)
 }
 
@@ -237,9 +237,9 @@ fn Output.recursive_implication(
 ) -> LiteralId {
     let implication = output.new_auxiliary()
     let first_clause = output.insert_clause(antecedent)
-    let first = output.equal_clause(mut domains, symbols, first_clause, false, true)
+    let first = output.equal_clause(mut domains, first_clause, false, true)
     let second_clause = output.insert_clause(consequent)
-    let second = output.equal_clause(mut domains, symbols, second_clause, false, false)
+    let second = output.equal_clause(mut domains, second_clause, false, false)
     output.add_rule(mut domains, false, [implication], [second])
     output.add_rule(mut domains, false, [implication], [first.negated()])
     output.add_rule(mut domains, false, [implication, first], [second.negated().negated()])
@@ -326,10 +326,10 @@ fn Output.translate_sum(
         if !holds.is_none() { disjunction.push(holds) }
         if !fails.is_none() { disjunction.push(fails.negated()) }
         let clause = output.insert_clause(disjunction)
-        conjunction.push(output.equal_clause(mut domains, symbols, clause, false, false))
+        conjunction.push(output.equal_clause(mut domains, clause, false, false))
     }
     let clause = output.insert_clause(conjunction)
-    let literal = output.equal_clause(mut domains, symbols, clause, true, false)
+    let literal = output.equal_clause(mut domains, clause, true, false)
     output.simple_literal(mut domains, literal)
 }
 

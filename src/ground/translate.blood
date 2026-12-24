@@ -55,7 +55,22 @@ fn Domains.without_earlier_heads(domains: Domains, heads: [LiteralId]) -> Vec<Li
 pub fn Output.equal_clause(
     mut output: Output
     mut domains: Domains
-    symbols: Symbols
+    clause: ArrayId
+    is_conjunction: bool
+    is_equivalent: bool
+) -> LiteralId {
+    if clause.size() < 2 { return output.derive_clause(mut domains, clause, is_conjunction, is_equivalent) }
+    let way: u8 = (if is_conjunction { 1 } else { 0 }) | (if is_equivalent { 2 } else { 0 })
+    if output.clause_literals.lookup((clause, way)) is .Some(known) { return known }
+    let literal = output.derive_clause(mut domains, clause, is_conjunction, is_equivalent)
+    output.clause_literals.insert((clause, way), literal)
+    literal
+}
+
+/// Like `equal_clause`, with a new atom every time.
+fn Output.derive_clause(
+    mut output: Output
+    mut domains: Domains
     clause: ArrayId
     is_conjunction: bool
     is_equivalent: bool
@@ -66,8 +81,6 @@ pub fn Output.equal_clause(
     }
     let literals = output.clause(clause)
     if literals.len() == 1 { return literals[0] }
-    let way: u8 = (if is_conjunction { 1 } else { 0 }) | (if is_equivalent { 2 } else { 0 })
-    if output.clause_literals.lookup((clause, way)) is .Some(known) { return known }
 
     let auxiliary = output.new_auxiliary()
     if is_conjunction {
@@ -77,13 +90,12 @@ pub fn Output.equal_clause(
             }
         }
         output.add_rule(mut domains, false, [auxiliary], literals)
-    } else {
-        for literal in literals { output.add_rule(mut domains, false, [auxiliary], [literal]) }
-        if is_equivalent {
-            output.add_rule(mut domains, false, domains.without_earlier_heads(literals), [auxiliary])
-        }
+        return auxiliary
     }
-    output.clause_literals.insert((clause, way), auxiliary)
+    for literal in literals { output.add_rule(mut domains, false, [auxiliary], [literal]) }
+    if is_equivalent {
+        output.add_rule(mut domains, false, domains.without_earlier_heads(literals), [auxiliary])
+    }
     auxiliary
 }
 
@@ -98,10 +110,11 @@ pub fn Output.equal_formula(
 ) -> LiteralId {
     let literals: Vec<LiteralId> = []
     for clause in clauses {
-        literals.push(output.equal_clause(mut domains, symbols, clause, !is_conjunction, is_equivalent))
+        // gringo makes new atoms for these too, although it knows the clauses.
+        literals.push(output.derive_clause(mut domains, clause, !is_conjunction, is_equivalent))
     }
     let clause = output.insert_clause(literals)
-    output.equal_clause(mut domains, symbols, clause, is_conjunction, is_equivalent)
+    output.equal_clause(mut domains, clause, is_conjunction, is_equivalent)
 }
 
 pub fn Output.translate_literals(mut output: Output, mut domains: Domains, symbols: Symbols, mut literals: Vec<LiteralId>) {
@@ -383,7 +396,7 @@ fn Output.translate_head_aggregate(mut output: Output, mut domains: Domains, sym
         let condition = sorted[i].condition
         let condition_literal = LITERAL_NONE
         if condition.size() > 0 {
-            condition_literal = output.equal_clause(mut domains, symbols, condition, true, false)
+            condition_literal = output.equal_clause(mut domains, condition, true, false)
         }
         let heads: Vec<LiteralId> = []
         while i < sorted.len() && sorted[i].condition == condition {

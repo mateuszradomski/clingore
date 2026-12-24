@@ -273,7 +273,7 @@ pub fn Output.add_weak_constraint(
     output.translate_literals(mut domains, symbols, mut body)
     let clause = output.insert_clause(body)
     let id = output.insert_tuple(tuple)
-    let literal = output.equal_clause(mut domains, symbols, clause, true, false)
+    let literal = output.equal_clause(mut domains, clause, true, false)
     output.minimize.push(WeakLiteral { tuple: id, literal })
 }
 
@@ -372,17 +372,16 @@ pub fn Output.end_step(mut output: Output) {
     output.clause_literals = Map.new()
 }
 
-fn ShownSignatures.sorted(shown: ShownSignatures, symbols: Symbols) -> Vec<Signature> {
-    let sorted: Vec<Signature> = []
-    for item in shown.items { sorted.push(item.signature) }
-    sorted.sort_by() { left, right => symbols.compare_signatures(left, right) }
+fn ShownSignatures.sorted(shown: ShownSignatures, symbols: Symbols) -> Vec<ShownSignature> {
+    let sorted = shown.items.clone()
+    sorted.sort_by() { left, right => symbols.compare_signatures(left.signature, right.signature) }
     sorted
 }
 
 fn Output.write_shown_atoms(mut output: Output, mut domains: Domains, symbols: Symbols, shown: ShownSignatures) {
     if shown.is_active {
-        for signature in shown.sorted(symbols) {
-            if domains.find_predicate(signature) is .Some(domain) { output.write_domain(mut domains, symbols, domain) }
+        for item in shown.sorted(symbols) {
+            if domains.find_predicate(item.signature) is .Some(domain) { output.write_domain(mut domains, symbols, domain) }
         }
         return
     }
@@ -422,9 +421,9 @@ fn Output.write_shown_terms(mut output: Output, mut domains: Domains, symbols: S
         if output.shown_literals.lookup(term) is .Some(old) {
             let new = output.equal_formula(mut domains, symbols, conditions, false, false)
             let either = output.insert_clause([old, new])
-            let combined = output.equal_clause(mut domains, symbols, either, false, false)
+            let combined = output.equal_clause(mut domains, either, false, false)
             let only_new = output.insert_clause([old.negated(), new])
-            condition = output.equal_clause(mut domains, symbols, only_new, true, false)
+            condition = output.equal_clause(mut domains, only_new, true, false)
             output.shown_literals.insert(term, combined)
         } else {
             condition = output.equal_formula(mut domains, symbols, conditions, false, false)
@@ -477,7 +476,7 @@ fn Output.translate_minimize(mut output: Output, mut domains: Domains, symbols: 
                 conditions.push(old)
             }
             let clause = output.insert_clause(conditions)
-            let literal = output.equal_clause(mut domains, symbols, clause, false, false)
+            let literal = output.equal_clause(mut domains, clause, false, false)
             output.minimize_literals.insert(tuple, literal)
             literals.push(literal)
             weights.push(weight)

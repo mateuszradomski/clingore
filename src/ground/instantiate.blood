@@ -493,11 +493,17 @@ fn Grounder.find(mut grounder: Grounder, literal: u32, domain: u32, code: CodeRa
     let atom = grounder.domains.items[domain.to_u64()].atoms[offset.to_u64()]
     let is_found = match how {
         .Defined => atom.is_defined()
-        .NoFact | .NoFactYet => !atom.is_fact
+        .NoFact | .NoFactYet => !atom.is_fact && !grounder.is_true_aggregate(literal, atom)
         .Any => true
     }
     if is_found { grounder.program.literals[index].offset = offset }
     is_found
+}
+
+fn Grounder.is_true_aggregate(grounder: Grounder, literal: u32, atom: Atom) -> bool {
+    let .Compound { aggregate, .. } = grounder.program.literals[literal.to_u64()].kind else { return false }
+    if !(grounder.program.aggregates[aggregate.to_u64()].kind is .Body) || atom.number == 0 { return false }
+    grounder.output.compounds.items[atom.number.to_u64() - 1].is_true_aggregate()
 }
 
 fn Grounder.find_in_round(mut grounder: Grounder, literal: u32, domain: u32, code: CodeRange, round: Round) -> bool {
