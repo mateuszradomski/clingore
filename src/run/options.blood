@@ -26,17 +26,21 @@ pub struct RunOptions {
     /// These are the options of `--tester`.
     is_tester: bool = false
     pub warnings: Vec<str>
+    /// Names of options that were given but have no effect.
+    ignored: Vec<str>
 }
 
 fn RunOptions.new() -> RunOptions {
-    RunOptions { ground: GroundOptions.new(), solve: clok.solve.Options.new(), inputs: [], warnings: [] }
+    RunOptions { ground: GroundOptions.new(), solve: clok.solve.Options.new(), inputs: [], warnings: [], ignored: [] }
 }
 
 pub fn RunOptions.parse(arguments: Vec<str>) -> RunOptions fails { UsageError } {
     let given = parse_command_line(arguments)?
     let options = RunOptions.new()
     options.apply_given(given)?
-    if !options.is_informing() { options.finish(given)? }
+    if options.is_informing() { return options }
+    options.finish(given)?
+    options.warn_of_ignored(given)
     options
 }
 
@@ -52,7 +56,7 @@ fn RunOptions.apply_given(mut options: RunOptions, given: Vec<GivenOption>) fail
     for item in given {
         let name = OPTIONS[item.option].name
         if name == "configuration" { preset = preset_named(item.value)? }
-        if name == "tester" { options.solve.tester = parse_tester_options(item.value)? }
+        if name == "tester" { options.parse_tester_options(item.value)? }
         if !options.apply(item.option, item.value) {
             let context = if options.is_tester { "<tester>" } else { "<clingo>" }
             fail UsageError { message: "In context '$context': '${item.value}' invalid value for: '$name'" }

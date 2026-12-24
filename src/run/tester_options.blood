@@ -2,13 +2,14 @@
 /// A port of the option parser of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
 namespace clok.run
 
-fn parse_tester_options(text: str) -> clok.solve.Settings fails { UsageError } {
+fn RunOptions.parse_tester_options(mut options: RunOptions, text: str) fails { UsageError } {
     let line = CommandLine { arguments: split_words(text), given: [], is_tester: true }
     line.parse()?
-    let options = RunOptions.new()
-    options.is_tester = true
-    options.apply_given(line.given)?
-    options.solve.settings
+    let tester = RunOptions.new()
+    tester.is_tester = true
+    tester.apply_given(line.given)?
+    options.solve.tester = tester.solve.settings
+    for name in tester.ignored { options.ignored.push(name.clone()) }
 }
 
 fn OptionSpec.is_for_tester(spec: OptionSpec) -> bool {
@@ -18,7 +19,12 @@ fn OptionSpec.is_for_tester(spec: OptionSpec) -> bool {
         GROUP_LOOKBACK => true
         GROUP_RESTART => true
         GROUP_DELETION => true
-        _ => spec.name == "configuration"
+        _ => {
+            for name in ["configuration", "share", "update-mode", "forget-on-step"] {
+                if spec.name == name { return true }
+            }
+            false
+        }
     }
 }
 

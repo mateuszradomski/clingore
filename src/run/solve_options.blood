@@ -14,7 +14,8 @@ fn RunOptions.apply(mut options: RunOptions, option: u64, value: str) -> bool {
     if group == GROUP_DELETION { return apply_deletion_option(name, value, mut options.solve.settings) }
     if group == GROUP_GROUND { return options.ground.apply(name, value) }
     if group == GROUP_CONFIGURATION { return true }
-    if group == GROUP_IGNORED || group == GROUP_UNSUPPORTED { return true }
+    if group == GROUP_IGNORED { return options.apply_ignored_option(name, value) }
+    if group == GROUP_UNSUPPORTED { return true }
     assert group == GROUP_APPLICATION
     options.apply_application_option(name, value)
 }
