@@ -76,8 +76,13 @@ fn LogicProgram.load_statements(mut program: LogicProgram, ground: clok.program.
                 fill_goals(ground.literals_of(edge.condition), mut goals)
                 program.add_edge(edge.source, edge.target, goals)
             }
+            // No theory asks for the condition, but clasp has a body for it, which changes the order of the search.
+            .TheoryElement(id) => {
+                fill_goals(ground.literals_of(ground.theory_elements[id].condition), mut goals)
+                let _ = program.add_condition(goals)
+            }
             // Those are read apart from the others.
-            .Minimize | .Projection | .Assumption | .TheoryTerm(_) | .TheoryElement(_) | .TheoryAtom => {}
+            .Minimize | .Projection | .Assumption | .TheoryTerm(_) | .TheoryAtom => {}
         }
         if !program.failure.is_empty() { return }
     }
