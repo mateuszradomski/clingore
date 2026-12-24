@@ -121,8 +121,11 @@ fn LogicProgram.load_external(mut program: LogicProgram, ground: clok.program.Pr
 fn LogicProgram.load_output(
     mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress, mut goals: Vec<Literal>
 ) {
-    fill_goals(ground.literals_of(ground.outputs[progress.outputs_len].condition), mut goals)
-    program.add_output(progress.outputs_len, goals)
+    let output = ground.outputs[progress.outputs_len]
+    let name = ground.text_of(output.name)
+    let is_hidden = program.options.hides_auxiliary && name.len() > 0 && name[0] == '_'
+    fill_goals(ground.literals_of(output.condition), mut goals)
+    if !is_hidden { program.add_output(progress.outputs_len, goals) }
     progress.outputs_len += 1
 }
 

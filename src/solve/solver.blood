@@ -130,6 +130,9 @@ pub struct Solver {
     pub top_level_len: u32 = 0
     /// The search ended because someone asked for that.
     pub was_interrupted: bool = false
+    /// Decisions until `search` returns with `is_paused`. 0 is never.
+    steps_until_pause: u32 = 0
+    is_paused: bool = false
     /// What the other propagators are allowed to do yet.
     has_propagators: bool = false
 

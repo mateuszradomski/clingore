@@ -1,0 +1,13 @@
+/// From the input files to a ground program.
+namespace clok.run
+
+/// Something other than the command line is wrong. The exit status is `exit`.
+pub struct RunError {
+    pub message: str
+    pub exit: u8 = EXIT_ERROR
+}
+
+/// Grounds `run.options.inputs` with `run.options.ground`, and calls `run.call` for every `#solve`.
+fn ground_and_solve(mut run: Run) fails { RunError } {
+    fail RunError { message: "grounding is not available yet, use '--mode=clasp' with the output of gringo" }
+}

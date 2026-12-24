@@ -1,0 +1,184 @@
+/// What the command line of `clok run` asks for.
+namespace clok.run
+
+pub const MODE_CLINGO: u32 = 0
+/// Reads a ground program instead of grounding one.
+pub const MODE_CLASP: u32 = 1
+/// Only grounds.
+pub const MODE_GRINGO: u32 = 2
+
+pub struct RunOptions {
+    pub mode: u32 = MODE_CLINGO
+    pub report: ReportOptions = ReportOptions {}
+    pub ground: GroundOptions
+    pub solve: clok.solve.Options
+    /// Files to read, `-` is the standard input, as is no file at all.
+    pub inputs: Vec<str>
+    /// 0 is no limit.
+    pub time_limit_seconds: u32 = 0
+    /// A literal of the ground program that has to hold. 0 if there is none.
+    pub computed_literal: i32 = 0
+    /// Not 0 if help is wanted instead of an answer.
+    pub help_level: u32 = 0
+    pub shows_version: bool = false
+    pub shows_presets: bool = false
+    only_simplifies: bool = false
+    pub warnings: Vec<str>
+}
+
+fn RunOptions.new() -> RunOptions {
+    RunOptions { ground: GroundOptions.new(), solve: clok.solve.Options.new(), inputs: [], warnings: [] }
+}
+
+pub fn RunOptions.parse(arguments: Vec<str>) -> RunOptions fails { UsageError } {
+    let given = parse_command_line(arguments)?
+    let options = RunOptions.new()
+    options.solve.settings = unset_settings()
+    options.solve.program = unset_program_options()
+    let preset = PRESET_TWEETY
+    for item in given {
+        let name = OPTIONS[item.option].name
+        if OPTIONS[item.option].group == GROUP_CONFIGURATION { preset = preset_named(item.value)? }
+        if !options.apply(item.option, item.value) {
+            fail UsageError { message: "In context '<clingo>': '${item.value}' invalid value for: '$name'" }
+        }
+    }
+    if options.help_level > 0 || options.shows_version || options.shows_presets { return options }
+    options.refuse_unsupported(given)?
+    options.apply_preset(preset, given)?
+    options.finish(given)?
+    options
+}
+
+fn RunOptions.refuse_unsupported(options: RunOptions, given: Vec<GivenOption>) fails { UsageError } {
+    for item in given {
+        if OPTIONS[item.option].group == GROUP_UNSUPPORTED {
+            fail UsageError { message: "option '${OPTIONS[item.option].name}' is not supported", exit: EXIT_NO_RUN }
+        }
+    }
+    if options.only_simplifies { fail UsageError { message: "option 'pre' is not supported", exit: EXIT_NO_RUN } }
+}
+
+fn has_option(given: Vec<GivenOption>, name: str) -> bool {
+    for item in given { if OPTIONS[item.option].name == name { return true } }
+    false
+}
+
+fn RunOptions.finish(mut options: RunOptions, given: Vec<GivenOption>) fails { UsageError } {
+    let ground = options.ground
+    if ground.is_text_given && ground.is_output_given {
+        fail UsageError { message: "'--text' and '--output' are mutually exclusive!", exit: EXIT_NO_RUN, has_hint: false }
+    }
+    if ground.is_text_given || ground.is_output_given {
+        if has_option(given, "mode") && options.mode != MODE_GRINGO {
+            let name = if ground.is_text_given { "text" } else { "output" }
+            let message = "'--$name' can only be used with '--mode=gringo'!"
+            fail UsageError { message, exit: EXIT_NO_RUN, has_hint: false }
+        }
+        options.mode = MODE_GRINGO
+    }
+    if options.report.format == FORMAT_COMPETITION && !has_option(given, "quiet") {
+        options.report.models = PRINT_LAST
+        options.report.costs = PRINT_LAST
+    }
+}
+
+fn RunOptions.apply_application_option(mut options: RunOptions, name: str, value: str) -> bool {
+    let cursor = cursor_of(value)
+    match name {
+        "stats" => {
+            if cursor.is_off() { return true }
+            options.report.statistics = cursor.next_u32()
+            let _ = cursor.next_u32_or(0)
+            if options.report.statistics == 0 { return false }
+        }
+        "help" => {
+            options.help_level = cursor.next_u32_up_to(3)
+            if options.help_level == 0 { return false }
+        }
+        "version" => return apply_flag(value, mut options.shows_version)
+        "print-portfolio" => return apply_flag(value, mut options.shows_presets)
+        "verbose" => { options.report.verbosity = cursor.next_u32() }
+        "time-limit" => { options.time_limit_seconds = cursor.next_u32() }
+        "quiet" => return apply_quiet(value, mut options.report)
+        "outf" => {
+            let format = cursor.next_u32()
+            options.report.format = if format <= FORMAT_NONE { format } else { FORMAT_TEXT }
+        }
+        "out-atomf" => return apply_atom_format(value, mut options.report)
+        "out-ifs" => return apply_separator(value, mut options.report)
+        "out-hide-aux" => return apply_flag(value, mut options.solve.program.hides_auxiliary)
+        "file" => {
+            options.inputs.push(value.clone())
+            return true
+        }
+        "compute" => {
+            let literal = std.num.parse_i64(value) ?? clok.solve.I64_MIN
+            if literal <= std.i32.MIN.to_i64() || literal > std.i32.MAX.to_i64() { return false }
+            options.computed_literal = literal.to_i32()
+            return true
+        }
+        "mode" => { options.mode = cursor.next_name("clingo,clasp,gringo") }
+        "pre" => {
+            options.only_simplifies = true
+            let _ = cursor.next_name("aspif,smodels")
+        }
+        _ => { assert false }
+    }
+    cursor.is_done()
+}
+
+/// `<models>[,<costs>][,<calls>]`, each 0, 1 or 2.
+fn apply_quiet(value: str, mut report: ReportOptions) -> bool {
+    let cursor = cursor_of(value)
+    report.models = std.num.min(cursor.next_u32(), PRINT_NONE)
+    report.costs = std.num.min(cursor.next_u32_or(report.models), PRINT_NONE)
+    report.calls = std.num.min(cursor.next_u32_or(PRINT_NONE), PRINT_NONE)
+    cursor.is_done()
+}
+
+fn apply_separator(value: str, mut report: ReportOptions) -> bool {
+    if value.len() == 1 {
+        report.separator = value.byte(0)
+        return true
+    }
+    if value.len() != 2 { return false }
+    match value.byte(1) {
+        't' => { report.separator = '\t' }
+        'n' => { report.separator = '\n' }
+        'v' => { report.separator = 11 }
+        '\\' => { report.separator = '\\' }
+        _ => return false
+    }
+    true
+}
+
+/// `<prefix>%0<suffix>` or with `%s`; `%%` is a percent sign.
+fn apply_atom_format(value: str, mut report: ReportOptions) -> bool {
+    let prefix = ""
+    let part = ""
+    let is_after_atom = false
+    let at: u64 = 0
+    while at < value.len() {
+        let byte = value.byte(at)
+        if byte == '\n' { return false }
+        if byte == '%' {
+            at += 1
+            if at == value.len() { return false }
+            if value.byte(at) != '%' {
+                if is_after_atom || (value.byte(at) != '0' && value.byte(at) != 's') { return false }
+                is_after_atom = true
+                prefix = std.mem.take(mut part)
+                at += 1
+                continue
+            }
+        }
+        let start = at
+        at += 1
+        while at < value.len() && !value.is_char_boundary(at) { at += 1 }
+        part.push(value[start..at].clone())
+    }
+    report.atom_prefix = move prefix
+    report.atom_suffix = move part
+    is_after_atom
+}

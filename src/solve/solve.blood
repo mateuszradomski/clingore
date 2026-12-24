@@ -10,6 +10,8 @@ pub struct Options {
     /// Stop at the first answer that is at least this good.
     pub bound_to_stop: Vec<i64>
     pub limits: SolveLimits = SolveLimits {}
+    /// How many decisions may pass without an event. 0 is no limit.
+    pub pause_steps: u32 = 0
 }
 
 pub fn Options.new() -> Options { Options { bound: [], bound_to_stop: [] } }
@@ -19,6 +21,8 @@ pub const EVENT_MODEL: u32 = 0
 /// The lower bound of the costs or the known consequences changed without a model.
 pub const EVENT_PROGRESS: u32 = 1
 pub const EVENT_END: u32 = 2
+/// `Options.pause_steps` is over. Call `next` to go on, or `stop`.
+pub const EVENT_PAUSE: u32 = 3
 
 pub const RESULT_UNKNOWN: u32 = 0
 pub const RESULT_SATISFIABLE: u32 = 1
@@ -37,6 +41,7 @@ pub struct Solving {
 
     search: Search
     limits: SolveLimits
+    pause_steps: u32
     bound_to_stop: Vec<i64>
     /// 0 is no limit.
     models_max: u64
@@ -79,7 +84,7 @@ pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving 
     let is_over = !failure.is_empty()
     let is_projection_explicit = options.enumeration.is_projection_explicit(problem.has_projection)
     Solving {
-        is_projection_explicit, solver, problem, program_statistics: program.statistics, failure, warnings, search, limits: options.limits
+        is_projection_explicit, solver, problem, program_statistics: program.statistics, failure, warnings, search, limits: options.limits, pause_steps: options.pause_steps
         bound_to_stop: options.bound_to_stop.clone(), models_max: models_max.to_u64(), is_over
     }
 }
@@ -176,12 +181,14 @@ pub fn Solving.next(mut solving: Solving) -> u32 {
         let _ = solving.solver.update_enumeration()
     }
     while true {
+        solving.solver.steps_until_pause = solving.pause_steps
         let has_budget = solving.limits.conflicts > 0 && solving.limits.restarts > 0
         let result = if has_budget {
             solving.search.run(mut solving.solver, mut solving.limits, solving.solver.enumeration.reset_mode)
         } else {
             VALUE_FREE
         }
+        if solving.solver.is_paused { return EVENT_PAUSE }
         if solving.solver.has_overflow { solving.failure = solving.solver.failure() }
         if result == VALUE_FREE || solving.solver.was_interrupted { return solving.finish(false) }
         if result == VALUE_TRUE {
@@ -242,6 +249,14 @@ fn Solving.is_enough(solving: Solving) -> bool {
         if cost != solving.bound_to_stop[i] { return cost < solving.bound_to_stop[i] }
     }
     true
+}
+
+/// Ends the search where it is, between two events.
+pub fn Solving.interrupt(mut solving: Solving) {
+    if solving.is_over { return }
+    solving.is_over = true
+    solving.is_exhausted = false
+    if solving.is_started { let _ = solving.finish(false) }
 }
 
 /// Ends the search before it is complete.

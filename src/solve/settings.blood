@@ -240,7 +240,7 @@ fn tester_settings() -> Settings {
         contraction: 600, loops: LOOPS_COMMON
         dynamic_restarts: DynamicRestarts { is_enabled: true, window: 100, factor: 0.7 }, are_restarts_local: false
         counter_restarts: 7, counter_bump: 1023
-        reduce_algorithm: REDUCE_SORT, reduce_score: REDUCE_BY_BOTH, reduce_estimate: ESTIMATE_DYNAMIC
+        reduce_algorithm: REDUCE_STABLE, reduce_score: REDUCE_BY_BOTH, reduce_estimate: ESTIMATE_DYNAMIC
         reduce_conflicts: arithmetic(4000, 600.0, 0), reduce_growth: SCHEDULE_UNSET
         learnt_first_fraction: 0.05000000074505806, learnt_first_min: 1000, learnt_first_max: 14000
         learnt_grow: 1.100000023841858, learnt_max: 200_000

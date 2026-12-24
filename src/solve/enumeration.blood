@@ -145,6 +145,12 @@ pub fn Solver.init_enumeration(
     } else {
         solver.init_models(visible, is_explicit, assumptions, limit, mut warnings)
     }
+    if limit > 0 && solver.is_optimizing() && !solver.is_tentative() {
+        warnings.push("#models not 0: optimality of last model not guaranteed.")
+    }
+    if limit > 0 && options.finds_consequences() {
+        warnings.push("#models not 0: last model may not cover consequences.")
+    }
     solver.enumeration.reset_mode = VALUE_FALSE
     if solver.settings.sign_from_objective && has_objective { solver.prefer_low_costs() }
     limit

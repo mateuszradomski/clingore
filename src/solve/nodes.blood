@@ -348,6 +348,8 @@ pub struct ProgramOptions {
     pub is_supported_models: bool = false
     pub ignores_components: bool = false
     pub has_gamma: bool = true
+    /// Leaves out atoms that start with `_`.
+    pub hides_auxiliary: bool = false
 }
 
 // Which extended rules to translate into normal ones, in the order of `--trans-ext`.

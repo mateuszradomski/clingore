@@ -1,0 +1,117 @@
+/// `--configuration`: sets of options that go together.
+/// A port of the configurations of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
+namespace clok.run
+
+struct Preset {
+    name: str
+    options: str
+}
+
+const PRESET_TWEETY: u64 = 0
+
+// Only the options that `clok run` implements.
+const PRESETS: [Preset; 6] = [
+    Preset {
+        name: "tweety"
+        options: "--eq=3 --trans-ext=dynamic --heuristic=Vsids,92 --restarts=L,60 --deletion=basic,50 --del-max=2000000 --del-estimate=1 --del-cfl=+,2000,100,20 --del-grow=0 --del-glue=2,0 --strengthen=recursive,all --otfs=2 --init-moms=1 --score-other=all --update-lbd=less --save-progress=160 --init-watches=least --local-restarts=1 --loops=shared"
+    },
+    Preset {
+        name: "trendy"
+        options: "--trans-ext=dynamic --heuristic=Vsids --restarts=D,100,0.7 --deletion=basic,50 --del-init=3.0,500,19500 --del-grow=1.1,20.0,x,100,1.5 --del-cfl=+,10000,2000 --del-glue=2 --strengthen=recursive --update-lbd=less --otfs=2 --save-progress=75 --counter-restarts=3,1023 --reverse-arcs=2 --contraction=250 --loops=common"
+    },
+    Preset {
+        name: "frumpy"
+        options: "--eq=5 --heuristic=Berkmin --restarts=x,100,1.5 --deletion=basic,75 --del-init=3.0,200,40000 --del-max=400000 --contraction=250 --loops=common --save-progress=180 --del-grow=1.1 --strengthen=local"
+    },
+    Preset {
+        name: "crafty"
+        options: "--trans-ext=dynamic --backprop=1 --heuristic=Vsids --save-progress=180 --restarts=x,128,1.5 --deletion=basic,75 --del-init=10.0,1000,9000 --del-grow=1.1,20.0 --del-cfl=+,10000,1000 --del-glue=2 --otfs=2 --reverse-arcs=1 --counter-restarts=3,9973 --contraction=250"
+    },
+    Preset {
+        name: "jumpy"
+        options: "--trans-ext=dynamic --heuristic=Vsids --restarts=L,100 --deletion=basic,75,mixed --del-init=3.0,1000,20000 --del-grow=1.1,25,x,100,1.5 --del-cfl=x,10000,1.1 --del-glue=2 --update-lbd=glucose --strengthen=recursive --otfs=2 --save-progress=70"
+    },
+    Preset {
+        name: "handy"
+        options: "--trans-ext=dynamic --backprop=1 --heuristic=Vsids --restarts=D,100,0.7 --deletion=sort,50,mixed --del-max=200000 --del-init=20.0,1000,14000 --del-cfl=+,4000,600 --del-glue=2 --update-lbd=less --strengthen=recursive --otfs=2 --save-progress=20 --contraction=600 --loops=distinct --counter-restarts=7,1023 --reverse-arcs=2"
+    }
+]
+
+/// What clasp uses for options that neither the user nor the preset sets.
+fn unset_settings() -> clok.solve.Settings {
+    clok.solve.Settings {
+        decay: 0, score_other: clok.solve.OTHER_NONE, save_progress: 0, watches: clok.solve.WATCH_RANDOM
+        is_minimization_recursive: false, otfs: 0, update_lbd: clok.solve.LBD_FIXED, loops: clok.solve.LOOPS_COMMON
+        restarts: clok.solve.geometric(100, 1.5, 0), are_restarts_local: false
+        reduce_percent: 75, reduce_estimate: clok.solve.ESTIMATE_DYNAMIC, glue: 0
+        reduce_conflicts: clok.solve.SCHEDULE_NONE, reduce_growth: clok.solve.SCHEDULE_UNSET
+        learnt_grow: 1.100000023841858, learnt_max: clok.solve.U32_MAX
+    }
+}
+
+fn unset_program_options() -> clok.solve.ProgramOptions {
+    clok.solve.ProgramOptions { equivalence_passes: 5, translation: clok.solve.TRANSLATE_NONE }
+}
+
+fn preset_named(name: str) -> u64 fails { UsageError } {
+    // The portfolio of `many` starts with the default.
+    if is_same_name(name, "auto") || is_same_name(name, "many") { return PRESET_TWEETY }
+    for i in 0..PRESETS.len() { if is_same_name(name, PRESETS[i].name) { return i } }
+    fail UsageError { message: "Could not open config file '$name'" }
+}
+
+/// Sets what the command line left open.
+fn RunOptions.apply_preset(mut options: RunOptions, preset: u64, given: Vec<GivenOption>) fails { UsageError } {
+    let seen: Vec<bool> = Vec.filled(OPTIONS.len(), false)
+    for item in given { seen[item.option] = true }
+    if seen[option_index("deletion")] && options.solve.settings.reduce_percent == 0 {
+        for name in ["del-cfl", "del-max", "del-grow"] {
+            if seen[option_index(name)] {
+                let message = "<config>.[${PRESETS[preset].name}] : 'no-deletion': deletion strategies disabled!"
+                fail UsageError { message, exit: EXIT_NO_RUN }
+            }
+            seen[option_index(name)] = true
+        }
+    }
+    for text in PRESETS[preset].options.split(" ") {
+        let split = text.find("=") ?? text.len()
+        let option = option_index(text[2..split].clone())
+        if seen[option] { continue }
+        let is_valid = options.apply(option, text[split + 1..text.len()].clone())
+        assert is_valid
+    }
+    options.complete_settings(PRESETS[preset].name)?
+}
+
+/// Options that depend on each other.
+fn RunOptions.complete_settings(mut options: RunOptions, preset: str) fails { UsageError } {
+    let settings = options.solve.settings
+    let has_growth = settings.reduce_growth.base != 0
+    let is_growth_unset = settings.reduce_growth.kind == clok.solve.SCHEDULE_ARITHMETIC && !has_growth
+    let has_schedule = settings.reduce_conflicts.base != 0 || has_growth || settings.learnt_max != clok.solve.U32_MAX
+    if !has_schedule && settings.reduce_percent != 0 && !is_growth_unset {
+        fail UsageError { message: "<config>.[$preset] : 'deletion': deletion strategy required!", exit: EXIT_NO_RUN }
+    }
+    if settings.reduce_percent == 0 { settings.disable_deletion() }
+    if settings.restarts.base == 0 && !settings.dynamic_restarts.is_enabled { settings.disable_restarts() }
+    settings.learnt_factor_max = if settings.learnt_factor_max == 0.0 { 0.0 } else {
+        std.num.max(settings.learnt_factor_max, settings.learnt_first_fraction)
+    }
+    options.solve.settings = settings
+    if settings.order != clok.solve.ORDER_DOMAIN { options.drop_domain_options() }
+    if settings.update_lbd == clok.solve.LBD_FIXED && settings.protected_lbd != 0 {
+        options.warnings.push("Deletion protection requires LBD updates, which are off!")
+    }
+}
+
+fn RunOptions.drop_domain_options(mut options: RunOptions) {
+    if options.solve.enumeration.mode == clok.solve.ENUMERATE_DOMAIN {
+        options.warnings.push("Reasoning mode requires domain heuristic and is ignored.")
+        options.solve.enumeration.mode = clok.solve.ENUMERATE_AUTO
+    }
+    let domain = options.solve.settings.domain
+    if domain.modifier != 0 || domain.preference != 0 {
+        options.warnings.push("Domain options require heuristic 'Domain'!")
+        options.solve.settings.domain = clok.solve.DomainDefaults {}
+    }
+}

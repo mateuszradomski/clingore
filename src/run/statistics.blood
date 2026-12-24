@@ -97,9 +97,8 @@ fn Reporter.push_problem_statistics(mut reporter: Reporter, solver: clok.solve.S
 }
 
 fn Reporter.push_search_statistics(mut reporter: Reporter, s: clok.solve.Statistics) {
-    let has_details = reporter.options.statistics > 1
     reporter.push_count("Choices", s.choices)
-    if has_details && s.domain_choices > 0 { reporter.out.push_str(" (Domain: ${s.domain_choices})") }
+    if s.domain_choices > 0 { reporter.out.push_str(" (Domain: ${s.domain_choices})") }
     reporter.out.push_byte('\n')
     reporter.push_count("Conflicts", s.conflicts)
     reporter.out.push_str(" (Analyzed: ${s.analyzed})\n")
@@ -110,7 +109,6 @@ fn Reporter.push_search_statistics(mut reporter: Reporter, s: clok.solve.Statist
         reporter.out.push_str(" Last: ${s.last_restart} Blocked: 0)")
     }
     reporter.out.push_byte('\n')
-    if !has_details { return }
     if s.stability_tests > 0 {
         reporter.push_count("Stab. Tests", s.stability_tests)
         reporter.out.push_str(" (Full: ${s.stability_tests - s.partial_tests} Partial: ${s.partial_tests})\n")
