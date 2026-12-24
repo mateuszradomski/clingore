@@ -159,7 +159,7 @@ fn Solver.create_prepared(mut solver: Solver, mut literals: Vec<Literal>, info: 
     if size <= 1 {
         let trail_len = solver.trail_len()
         let _ = solver.add_unit(literals)
-        if solver.trail_len() > trail_len && is_learnt(info) { solver.count_learnt(size, type_of(info)) }
+        if solver.trail_len() != trail_len && is_learnt(info) { solver.count_learnt(size, type_of(info)) }
         return Created { status: if solver.has_conflict() { STATUS_UNSATISFIED } else { STATUS_UNIT } }
     }
     if !is_learnt(info) && solver.collects_clauses() {

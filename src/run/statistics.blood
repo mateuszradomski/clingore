@@ -45,7 +45,7 @@ fn Reporter.push_program_statistics(mut reporter: Reporter, statistics: clok.sol
     }
     reporter.push_count("Atoms", s.atoms.to_u64())
     if s.auxiliary_atoms > 0 {
-        reporter.out.push_str(" (Original: ${s.atoms - s.auxiliary_atoms} Auxiliary: ${s.auxiliary_atoms})")
+        reporter.out.push_str(" (Original: ${wrapped_difference(s.atoms, s.auxiliary_atoms)} Auxiliary: ${s.auxiliary_atoms})")
     }
     reporter.out.push_byte('\n')
     if s.disjunctions[0] > 0 {
@@ -65,8 +65,10 @@ fn Reporter.push_program_statistics(mut reporter: Reporter, statistics: clok.sol
         reporter.out.push_str(" Other: ${s.other_equivalences})\n")
     }
     reporter.push_key("Tight")
-    if s.components == 0 {
+    if s.components == 0 && !s.has_no_components {
         reporter.out.push_str("Yes\n")
+    } else if s.has_no_components {
+        reporter.out.push_str("N/A\n")
     } else {
         reporter.out.push_str("No       (SCCs: ${s.components} Non-Hcfs: ${s.components_non_hcf}")
         reporter.out.push_str(" Nodes: ${s.unfounded_nodes} Gammas: ${s.gammas})\n")
@@ -176,4 +178,9 @@ fn Reporter.push_jumps(mut reporter: Reporter, average: f64, longest: u64, sum: 
     push_natural_right(mut reporter.out, longest, 3)
     reporter.out.push_str(" Sum: ")
     push_natural_right(mut reporter.out, sum, 6)
+}
+
+/// clasp counts no atoms at all if translating shows a conflict, but still the auxiliary ones.
+fn wrapped_difference(left: u32, right: u32) -> u32 {
+    (left.to_u64() + (1 << 32) - right.to_u64() & clok.solve.U32_MAX.to_u64()).to_u32()
 }

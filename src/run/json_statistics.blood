@@ -113,8 +113,8 @@ fn Reporter.push_json_program(mut reporter: Reporter, s: clok.solve.ProgramStati
         reporter.close_json()
     }
     reporter.close_json()
-    reporter.json_text("Tight", if s.components == 0 { "yes" } else { "no" })
-    if s.components > 0 {
+    reporter.json_text("Tight", if s.has_no_components { "N/A" } else if s.components == 0 { "yes" } else { "no" })
+    if s.components > 0 && !s.has_no_components {
         reporter.json_count("SCCs", s.components.to_u64())
         reporter.json_count("NonHcfs", s.components_non_hcf.to_u64())
         reporter.json_count("UfsNodes", s.unfounded_nodes.to_u64())

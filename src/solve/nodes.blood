@@ -197,6 +197,8 @@ pub struct ProgramStatistics {
     pub other_equivalences: u32 = 0
     pub components: u32 = 0
     pub components_non_hcf: u32 = 0
+    /// Nobody looked for components.
+    pub has_no_components: bool = false
     pub gammas: u32 = 0
     pub unfounded_nodes: u32 = 0
 }

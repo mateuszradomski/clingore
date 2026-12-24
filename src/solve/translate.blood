@@ -266,6 +266,7 @@ fn LogicProgram.assign_new_atoms(mut program: LogicProgram, start: u32) {
 
 fn LogicProgram.prepare_components(mut program: LogicProgram) {
     let components_len: u32 = 0
+    program.statistics.has_no_components = program.options.ignores_components
     if !program.options.ignores_components {
         components_len = program.find_components()
         program.statistics.components = components_len

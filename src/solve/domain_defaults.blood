@@ -15,7 +15,7 @@ fn Solver.collect_domain_defaults(mut solver: Solver, shown: [Shown]) {
     }
     if preference == 0 {
         for variable in 1..=solver.problem_variables() {
-            if solver.flags_of(variable) & VARIABLE_BODY != 0 { continue }
+            if solver.flags_of(variable) & (VARIABLE_BODY | VARIABLE_EQUIVALENT) == VARIABLE_BODY { continue }
             atoms.push(DomainDefault { literal: positive(variable), preference: PREFER_ATOM, strength: PREFER_ATOM })
         }
     }

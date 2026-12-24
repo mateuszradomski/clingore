@@ -261,6 +261,7 @@ pub fn Search.run(mut search: Search, mut solver: Solver, mut allowed: SolveLimi
             search.restart(mut solver, mut run.limits, mut run.restarts)
             allowed.restarts = subtracted(allowed.restarts, 1)
             if allowed.restarts == 0 { break }
+            solver.statistics.last_restart = solver.statistics.analyzed
         } else if !run.limits.is_restart_local {
             run.limits.restart_conflicts -= std.num.min(used, run.limits.restart_conflicts)
         }
@@ -354,7 +355,6 @@ fn Search.restart(mut search: Search, mut solver: Solver, mut limits: SearchLimi
         let fraction = settings.reduce_on_restart_percent.to_f32() / 100.0
         search.pinned = solver.reduce_learnts(fraction, strategy_of(settings))
     }
-    solver.statistics.last_restart = solver.statistics.analyzed
 }
 
 fn strategy_of(settings: Settings) -> ReduceStrategy {

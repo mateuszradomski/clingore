@@ -236,7 +236,7 @@ pub struct Settings {
 /// What clasp calls `tester`, for the solvers of components with head cycles.
 fn tester_settings() -> Settings {
     Settings {
-        decay: 0, score_other: OTHER_NONE, save_progress: 20, watches: WATCH_RANDOM, bumps_by_lbd: true, reverse_arcs: 2
+        decay: 0, score_other: OTHER_NONE, save_progress: 20, watches: WATCH_RANDOM, reverse_arcs: 2
         contraction: 600, loops: LOOPS_COMMON
         dynamic_restarts: DynamicRestarts { is_enabled: true, window: 100, factor: 0.7 }, are_restarts_local: false
         counter_restarts: 7, counter_bump: 1023
