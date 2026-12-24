@@ -136,11 +136,9 @@ fn Terms.push_theory_node(terms: Terms, symbols: Symbols, mut out: std.bytes.Byt
     match terms.kind(id) {
         .TheoryOperator(name) => out.push_bytes(symbols.text(name))
         .TheorySequence => {
-            let i = children.len()
-            while i > 0 {
-                i -= 1
-                terms.push_theory_child(mut parts, children[i])
-            }
+            out.push_byte('(')
+            parts.push(.Byte(')'))
+            terms.push_theory_sequence(mut parts, children)
         }
         .TheoryTuple(shape) => {
             let brackets: (u8, u8) = match shape {
@@ -167,6 +165,19 @@ fn Terms.push_theory_node(terms: Terms, symbols: Symbols, mut out: std.bytes.Byt
             if children.len() == 2 { terms.push_theory_child(mut parts, children[0]) }
         }
         _ => assert false
+    }
+}
+
+/// gringo puts a comma after each operand, and spaces only between two operators.
+fn Terms.push_theory_sequence(terms: Terms, mut parts: Vec<TermPart>, children: [TermId]) {
+    let i = children.len()
+    while i > 0 {
+        i -= 1
+        terms.push_theory_child(mut parts, children[i])
+        if i == 0 { break }
+        if !(terms.kind(children[i - 1]) is .TheoryOperator(_)) { parts.push(.Byte(',')) } else {
+            if terms.kind(children[i]) is .TheoryOperator(_) { parts.push(.Byte(' ')) }
+        }
     }
 }
 

@@ -191,7 +191,7 @@ fn Reader.read_theory_atom(
             let child = tree.node(element).first_child
             let tuple: Vec<TermId> = []
             if child != clok.syntax.NONE && tree.node(child).kind is .TermList {
-                tuple = reader.terms_in(tree, child)
+                tuple = reader.theory_terms_in(mut context, tree, child)
                 child = tree.node(child).next_sibling
             }
             let condition = reader.read_condition(mut context, tree, child)
@@ -200,7 +200,7 @@ fn Reader.read_theory_atom(
         }
         let term = tree.node(set).next_sibling
         if term != clok.syntax.NONE {
-            guard = .Some(reader.term(term))
+            guard = .Some(reader.theory_term(mut context, tree, term))
             let token = tree.token(tree.node(set).token_end)
             operator = context.symbols.intern(clok.syntax.text_of(source, token.span))
         }

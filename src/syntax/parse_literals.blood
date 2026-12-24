@@ -80,6 +80,8 @@ priv fn parse_plain_conditional_literal(mut p: Parser, source: [u8]) fails { Syn
 priv fn parse_literal_condition(mut p: Parser, source: [u8], start: Mark) fails { SyntaxError } {
     if !p.eat(source, .Colon) { return }
     parse_condition(mut p, source)?
+    // Only an empty condition can be followed by a comma, and clingo refuses that one.
+    if p.kind is .Comma { fail p.unexpected(source, "`.` or `;`") }
     p.finish(.ConditionalLiteral, start)
 }
 

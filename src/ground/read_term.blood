@@ -201,6 +201,29 @@ fn Reader.read_call(
 }
 
 /// Theory terms are not evaluated, and brackets in them mean something else.
+/// Every operand of a theory term is a sequence, also when it has no operators.
+pub fn Reader.theory_term(reader: Reader, mut context: Context, tree: clok.syntax.Tree, node: u32) -> TermId {
+    let term = reader.term(node)
+    if tree.node(node).kind is .TheoryOperation { return term }
+    context.terms.add(.TheorySequence, reader.location(tree, node), [term])
+}
+
+pub fn Reader.theory_terms_in(
+    reader: Reader
+    mut context: Context
+    tree: clok.syntax.Tree
+    list: u32
+) -> Vec<TermId> {
+    let terms: Vec<TermId> = []
+    if list == clok.syntax.NONE { return terms }
+    let child = tree.node(list).first_child
+    while child != clok.syntax.NONE {
+        terms.push(reader.theory_term(mut context, tree, child))
+        child = tree.node(child).next_sibling
+    }
+    terms
+}
+
 fn Reader.read_theory_node(
     reader: Reader
     mut context: Context
@@ -228,10 +251,10 @@ fn Reader.read_theory_node(
             }
             context.terms.add(.TheorySequence, location, parts)
         }
-        .TheoryList => context.terms.add(.TheoryTuple(.Bracket), location, reader.terms_in(tree, node.first_child))
-        .TheorySet => context.terms.add(.TheoryTuple(.Brace), location, reader.terms_in(tree, node.first_child))
+        .TheoryList => context.terms.add(.TheoryTuple(.Bracket), location, reader.theory_terms_in(mut context, tree, node.first_child))
+        .TheorySet => context.terms.add(.TheoryTuple(.Brace), location, reader.theory_terms_in(mut context, tree, node.first_child))
         .TupleTerm => {
-            let terms = reader.terms_in(tree, node.first_child)
+            let terms = reader.theory_terms_in(mut context, tree, node.first_child)
             if terms.len() == 1 && !ends_in_comma(tree, node.first_child) { return terms[0] }
             context.terms.add(.TheoryTuple(.Parenthesis), location, terms)
         }
@@ -239,7 +262,7 @@ fn Reader.read_theory_node(
             assert node.kind is .FunctionTerm
             let name = context.symbols.intern(clok.syntax.text_of(source, tree.token(node.token_start).span))
             let list = tree.node(node.first_child).first_child
-            context.terms.add(.TheoryFunction(name), location, reader.terms_in(tree, list))
+            context.terms.add(.TheoryFunction(name), location, reader.theory_terms_in(mut context, tree, list))
         }
     }
 }
