@@ -163,7 +163,7 @@ fn LogicProgram.draft_to_count(mut program: LogicProgram) {
     let weight = program.draft.weights[0]
     program.draft.kind = BODY_COUNT
     if weight == 1 { return }
-    for i in 0..program.draft.weights.len() { program.draft.weights[i] = 1 }
+    for unit in mut program.draft.weights { unit = 1 }
     program.draft.bound = ((program.draft.bound.to_i64() + weight.to_i64() - 1) / weight.to_i64()).to_i32()
 }
 

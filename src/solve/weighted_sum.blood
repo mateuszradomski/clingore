@@ -117,7 +117,7 @@ fn Solver.finish_sum(mut solver: Solver, mut sum: WeightedSum) {
     } else if weight_min != 1 {
         sum.bound = divided_up(sum.bound, weight_min)
         sum.reach = divided_up(sum.reach, weight_min)
-        for i in 0..sum.literals.len() { sum.literals[i].weight = 1 }
+        for literal in mut sum.literals { literal.weight = 1 }
     }
 }
 

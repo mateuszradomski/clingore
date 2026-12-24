@@ -5,7 +5,7 @@ namespace clok.solve
 pub const AVERAGE_SIMPLE: u32 = 0
 /// Older samples count less and less. The odd kinds derive from the window how fast, the even ones from its logarithm.
 pub const AVERAGE_EXPONENTIAL: u32 = 1
-pub const AVERAGE_EXPONENTIAL_LOG: u32 = 2
+// 2 is the logarithmic one of these.
 /// Like the last two, but exponential from the first sample on.
 pub const AVERAGE_SMOOTH: u32 = 3
 pub const AVERAGE_SMOOTH_LOG: u32 = 4

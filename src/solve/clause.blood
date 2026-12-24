@@ -242,10 +242,11 @@ fn Solver.new_clause(mut solver: Solver, mut literals: Vec<Literal>, info: u32, 
         return reference
     }
     let limit = solver.settings.contraction
-    let is_contracted = limit > 0 && size > SHORT_CLAUSE_MAX && size >= limit && solver.is_false(literals[1])
-    if is_contracted { sort_by_level(solver, mut literals, 2) }
+    let should_contract = limit > 0 && size >= limit && solver.is_false(literals[1])
+    if should_contract { sort_by_level(solver, mut literals, 2) }
     let reference = solver.store_clause(literals, info)
-    if is_contracted { contract_clause(mut solver, reference, size, 3) }
+    // Short clauses have no room for it, but clasp sorts them all the same.
+    if should_contract && size > SHORT_CLAUSE_MAX { contract_clause(mut solver, reference, size, 3) }
     if flags & CLAUSE_NO_ADD == 0 {
         solver.learnts.push(reference)
         solver.count_learnt(size.to_u64(), type_of(info))

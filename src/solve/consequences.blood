@@ -10,7 +10,7 @@ fn Solver.commit_consequences(mut solver: Solver) {
     let is_brave = solver.enumeration.options.mode == ENUMERATE_BRAVE
     solver.enumeration.solution.clear()
     solver.enumeration.solution.push(solver.step.not())
-    for i in 0..solver.model.len() { solver.model[i] = 0 }
+    for value in mut solver.model { value = 0 }
     for i in 0..solver.enumeration.consequences.len() {
         let literal = solver.enumeration.consequences[i]
         let level = solver.level_of(literal)

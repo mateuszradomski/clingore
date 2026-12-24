@@ -258,7 +258,7 @@ fn Solver.handle_minimize_conflict(mut solver: Solver, is_global: bool, mut rest
 
 fn Minimize.relax(mut minimize: Minimize, is_full: bool) {
     if minimize.has_bound() {
-        for i in 0..minimize.bound.len() { minimize.bound[i] = NO_BOUND }
+        for bound in mut minimize.bound { bound = NO_BOUND }
     }
     minimize.position = 0
     minimize.active_level = 0

@@ -363,7 +363,7 @@ pub const TRANSLATE_CHOICE: u32 = 2
 pub const TRANSLATE_CARDINALITY: u32 = 3
 pub const TRANSLATE_WEIGHT: u32 = 4
 pub const TRANSLATE_COMPONENTS: u32 = 5
-pub const TRANSLATE_NON_HCF: u32 = 6
+// 6 is `nhcf`: clasp has no case for it either.
 pub const TRANSLATE_CONSTRAINTS: u32 = 7
 pub const TRANSLATE_DYNAMIC: u32 = 8
 

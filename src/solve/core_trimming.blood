@@ -73,7 +73,8 @@ fn PendingCores.next_step(mut pending: PendingCores, trim: u32, size: u32) -> u3
         TRIM_BY_HALVES => { step = open / 2 }
         TRIM_GEOMETRIC => return pending.next_growing_step(size, true)
         TRIM_EXPONENTIAL => return pending.next_growing_step(size, false)
-        _ => { step = 1 }
+        TRIM_FORWARD => { step = 1 }
+        _ => assert false
     }
     pending.step = step
     step

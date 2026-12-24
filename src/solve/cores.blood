@@ -292,6 +292,7 @@ fn Solver.push_core_path(mut solver: Solver) -> bool {
     !solver.has_conflict()
 }
 
+@derive(Copy)
 struct CorePath {
     /// How much the costs may still grow.
     slack: i64
@@ -408,7 +409,7 @@ fn Solver.is_core_model(mut solver: Solver) -> bool {
 }
 
 fn Solver.sum_core_model(mut solver: Solver) {
-    for i in 0..solver.cores.sums.len() { solver.cores.sums[i] = 0 }
+    for sum in mut solver.cores.sums { sum = 0 }
     for item in solver.minimize.objective.literals {
         if item.literal.is_sentinel() { break }
         if solver.is_true(item.literal) { solver.minimize.objective.add_to(mut solver.cores.sums, item) }

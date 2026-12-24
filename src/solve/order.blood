@@ -208,7 +208,7 @@ fn Order.remove(mut order: Order, variable: u32) {
 
 fn Order.clear_queue(mut order: Order) {
     order.heap.clear()
-    for i in 0..order.positions.len() { order.positions[i] = NOT_QUEUED }
+    for position in mut order.positions { position = NOT_QUEUED }
 }
 
 @inline(always)
@@ -264,10 +264,8 @@ pub fn Order.finish_bumps(mut order: Order, factor_max: f64) {
 @inline(never)
 fn Order.normalize(mut order: Order) {
     order.increment = order.increment * 1e-100
-    for i in 0..order.scores.len() {
-        let score = order.scores[i]
+    for score in mut order.scores {
         if score > 0.0 { score = (score + SCORE_FLOOR) * 1e-100 }
-        order.scores[i] = score
     }
 }
 

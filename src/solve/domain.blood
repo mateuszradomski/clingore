@@ -111,6 +111,7 @@ fn compare_entries(left: DomainEntry, right: DomainEntry) -> Ordering {
 }
 
 /// What several directives for the same variable and condition say together.
+@derive(Copy)
 struct MergedModifiers {
     biases: [i32; 4] = [0, 0, 0, 0]
     priorities: [u32; 4] = [0, 0, 0, 0]

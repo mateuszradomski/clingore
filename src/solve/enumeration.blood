@@ -4,10 +4,9 @@ namespace clok.solve
 /// How to enumerate, or what to compute from all answers, as in `--enum-mode`.
 pub const ENUMERATE_AUTO: u32 = 0
 pub const ENUMERATE_BACKTRACK: u32 = 1
-pub const ENUMERATE_RECORD: u32 = 2
+// 2 is `record`, 5 is `cautious`: all that is neither of the others.
 pub const ENUMERATE_DOMAIN: u32 = 3
 pub const ENUMERATE_BRAVE: u32 = 4
-pub const ENUMERATE_CAUTIOUS: u32 = 5
 /// Cautious consequences by asking for each candidate.
 pub const ENUMERATE_QUERY: u32 = 6
 
@@ -19,7 +18,7 @@ const PROJECT_DOMAIN: u32 = 8
 
 /// Which atoms projection and consequences are about.
 pub const PROJECT_AUTO: u32 = 0
-pub const PROJECT_SHOWN: u32 = 1
+// 1 is `show`: what is neither of these.
 pub const PROJECT_EXPLICIT: u32 = 2
 
 @derive(Copy)

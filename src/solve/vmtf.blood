@@ -77,6 +77,7 @@ fn Vmtf.move_to_front(mut vmtf: Vmtf, variable: u32) {
 
 /// The activity now. clasp shifts by the last 5 bits only, like the processor.
 @inline
+@overflow(wrap)
 fn Vmtf.decayed(mut vmtf: Vmtf, variable: u32) -> u32 {
     let listed = vmtf.variables[variable]
     if listed.decayed_at == vmtf.decay { return listed.activity }

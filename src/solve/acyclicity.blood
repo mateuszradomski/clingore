@@ -139,7 +139,7 @@ fn propagate_acyclicity(mut solver: Solver) -> bool {
 
 fn Acyclicity.start_search(mut acyclicity: Acyclicity, node: u32) {
     if acyclicity.tag == U32_MAX {
-        for i in 0..acyclicity.tags.len() { acyclicity.tags[i] = if acyclicity.tags[i] == U32_MAX { 1 } else { 0 } }
+        for tag in mut acyclicity.tags { tag = if tag == U32_MAX { 1 } else { 0 } }
         acyclicity.tag = 1
     }
     acyclicity.tag += 1

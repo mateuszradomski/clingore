@@ -87,10 +87,6 @@ pub fn Literal.true_value(literal: Literal) -> u32 { 1 + (literal.code >> 1 & 1)
 @inline(always)
 pub fn Literal.false_value(literal: Literal) -> u32 { 2 - (literal.code >> 1 & 1) }
 
-/// The order of ids.
-@inline(always)
-pub fn Literal.is_before(left: Literal, right: Literal) -> bool { left.id() < right.id() }
-
 @derive(Copy)
 pub struct WeightedLiteral {
     pub literal: Literal
@@ -180,9 +176,6 @@ pub fn reference_of(kind: u32, index: u32) -> Reference {
 
 @inline(always)
 pub fn Reference.kind(reference: Reference) -> u32 { reference.code & 15 }
-
-@inline(always)
-pub fn Reference.index(reference: Reference) -> u32 { reference.code >> 4 }
 
 @inline(always)
 pub fn Reference.is_none(reference: Reference) -> bool { reference.code == 0 }

@@ -96,7 +96,7 @@ fn Solver.count_levels(mut solver: Solver, literals: [Literal], limit: u32) -> u
 fn Solver.next_epoch(mut solver: Solver, size: u32, step: u32) -> u32 {
     while solver.epoch.len() < size { solver.epoch.push(0) }
     if U32_MAX - solver.epoch[0] < step {
-        for i in 0..solver.epoch.len() { solver.epoch[i] = 0 }
+        for epoch in mut solver.epoch { epoch = 0 }
     }
     solver.epoch[0] = solver.epoch[0] + step
     solver.epoch[0]

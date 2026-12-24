@@ -84,8 +84,7 @@ pub fn Schedule.advance_to(mut schedule: Schedule, target: u32) {
 
 /// Which antecedents conflict clause minimization looks at.
 pub const ANTECEDENTS_ALL: u32 = 0
-pub const ANTECEDENTS_SHORT: u32 = 1
-pub const ANTECEDENTS_BINARY: u32 = 2
+// 1 and 2 are `short` and `binary`: the least tag of the antecedents to look at.
 pub const ANTECEDENTS_NONE: u32 = 3
 
 /// What a model does to the restart schedule.
@@ -95,7 +94,7 @@ pub const RESTARTS_DISABLE: u32 = 2
 
 pub const LBD_FIXED: u32 = 0
 pub const LBD_LESS: u32 = 1
-pub const LBD_GLUCOSE: u32 = 2
+// 2 is `glucose`: neither of the others.
 pub const LBD_PSEUDO: u32 = 3
 
 pub const REPLACE_NONE: u32 = 0
@@ -124,11 +123,11 @@ pub const ORDER_AUTO: u32 = 5
 /// `*_AUTO` depends on the heuristic.
 pub const SCORE_AUTO: u32 = 0
 pub const SCORE_MIN: u32 = 1
-pub const SCORE_SET: u32 = 2
+// 2 is `set`: neither of the others.
 pub const SCORE_MULTISET: u32 = 3
 
 pub const OTHER_AUTO: u32 = 0
-pub const OTHER_NONE: u32 = 1
+// 1 is `no`: neither of the others.
 pub const OTHER_LOOP: u32 = 2
 pub const OTHER_ALL: u32 = 3
 
@@ -151,7 +150,7 @@ pub const REDUCE_BY_BOTH: u32 = 2
 
 pub const ESTIMATE_DYNAMIC: u32 = 0
 pub const ESTIMATE_COMPLEXITY: u32 = 1
-pub const ESTIMATE_CONSTRAINTS: u32 = 2
+// 2 is `con`: neither of the others.
 pub const ESTIMATE_VARIABLES: u32 = 3
 
 /// `HeuParams` of clasp: how the domain heuristic treats atoms that no `#heuristic` names.

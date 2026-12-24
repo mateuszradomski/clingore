@@ -114,9 +114,7 @@ fn Transform.add_sum(mut transform: Transform, is_choice: bool, head: [u32], bou
         transform.literals.push(WeightedLiteral { literal: goals[i], weight: weights[i] })
     }
     transform.literals.sort_by { left, right => right.weight.cmp(left.weight) }
-    for i in 0..transform.literals.len() {
-        transform.literals[i].weight = std.num.min(transform.literals[i].weight, bound)
-    }
+    for literal in mut transform.literals { literal.weight = std.num.min(literal.weight, bound) }
     transform.bound = bound
     transform.add_sorted_sum(atom, strategy)
 }
@@ -189,7 +187,7 @@ fn Transform.split(mut transform: Transform, head: u32) {
         front += 1
         if item.index > level {
             level = item.index
-            for i in 0..transform.auxiliary.len() { transform.auxiliary[i] = 0 }
+            for auxiliary in mut transform.auxiliary { auxiliary = 0 }
         }
         transform.add_split(item, true, item.bound - transform.literals[item.index].weight)
         transform.add_split(item, false, item.bound)

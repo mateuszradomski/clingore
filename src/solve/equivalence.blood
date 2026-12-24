@@ -58,9 +58,9 @@ fn LogicProgram.forget_variables(mut program: LogicProgram) {
         program.atoms[i].node.literal = LITERAL_NONE
         program.atoms[i].is_upper = false
     }
-    for i in 0..program.disjunctions.len() {
-        program.disjunctions[i].node.literal = LITERAL_NONE
-        program.disjunctions[i].is_upper = false
+    for disjunction in mut program.disjunctions {
+        disjunction.node.literal = LITERAL_NONE
+        disjunction.is_upper = false
     }
     program.literal_atoms.clear()
 }

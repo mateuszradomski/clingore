@@ -1,4 +1,0 @@
-namespace clok.solve
-
-fn Solver.is_interrupted(solver: Solver) -> bool { false }
-fn undo_unfounded(mut solver: Solver) {}
