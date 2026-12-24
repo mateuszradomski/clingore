@@ -25,8 +25,10 @@ struct ComponentSearch {
 fn LogicProgram.find_components(mut program: LogicProgram) -> u32 {
     let search = ComponentSearch {
         calls: [], open: []
-        numbers: [Vec.filled(program.atoms.len(), 0), Vec.filled(program.bodies.len(), 0), Vec.filled(program.disjunctions.len(), 0)]
+        numbers: [Vec.filled(program.atoms.len(), 0), Vec.filled(program.bodies.len(), 0), []]
     }
+    // Simplification of supports can leave a disjunction marked as seen, and clasp then takes its index for a number.
+    for i in 0..program.disjunctions.len().to_u32() { search.numbers[NODE_DISJUNCTION].push(i) }
     for atom in 0..program.atoms.len().to_u32() { program.visit_component(mut search, edge_to_atom(atom, 0)) }
     for body in 0..program.bodies.len().to_u32() { program.visit_component(mut search, edge_to_body(body, 0)) }
     search.components_len
