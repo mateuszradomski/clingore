@@ -1,0 +1,144 @@
+/// The options of clingo 5.8.0, except those for input formats that `clok run` does not read.
+namespace clok.run
+
+pub const GROUP_CONFIGURATION: u32 = 0
+pub const GROUP_PROGRAM: u32 = 1
+pub const GROUP_SOLVING: u32 = 2
+pub const GROUP_HEURISTIC: u32 = 3
+pub const GROUP_LOOKBACK: u32 = 4
+pub const GROUP_RESTART: u32 = 5
+pub const GROUP_DELETION: u32 = 6
+pub const GROUP_GROUND: u32 = 7
+pub const GROUP_APPLICATION: u32 = 8
+/// Accepted without effect: these only change how long solving takes.
+pub const GROUP_IGNORED: u32 = 9
+/// Refused: without them, something the user asked for would be missing.
+pub const GROUP_UNSUPPORTED: u32 = 10
+
+pub struct OptionSpec {
+    pub name: str
+    /// 0 if there is none.
+    pub alias: u8 = 0
+    /// Empty for a flag, which takes no value.
+    pub argument: str = ""
+    /// The value of the option without one. Empty if a value is required.
+    pub implicit: str = ""
+    /// Whether `--no-NAME` is accepted.
+    pub is_negatable: bool = false
+    pub is_repeatable: bool = false
+    pub group: u32
+    pub help: str
+}
+
+fn OptionSpec.is_flag(spec: OptionSpec) -> bool { spec.argument.is_empty() }
+
+pub const OPTIONS: [OptionSpec; 108] = [
+    OptionSpec { name: "configuration", argument: "<arg>", group: GROUP_CONFIGURATION, help: "Set default configuration {auto|frumpy|jumpy|tweety|handy|crafty|trendy|many}" },
+    OptionSpec { name: "tester", argument: "<options>", group: GROUP_IGNORED, help: "Pass (quoted) string of <options> to tester" },
+    OptionSpec { name: "stats", alias: 's', argument: "<n>[,<t>]", implicit: "1", group: GROUP_APPLICATION, help: "Enable {1=basic|2=full} statistics" },
+    OptionSpec { name: "parse-ext", is_negatable: true, group: GROUP_IGNORED, help: "Enable extensions in non-aspif input" },
+    OptionSpec { name: "parse-maxsat", is_negatable: true, group: GROUP_IGNORED, help: "Treat dimacs input as MaxSAT problem" },
+    OptionSpec { name: "share", argument: "<arg>", is_negatable: true, group: GROUP_IGNORED, help: "Configure physical sharing of constraints" },
+    OptionSpec { name: "learn-explicit", group: GROUP_IGNORED, help: "Do not use Short Implication Graph for learning" },
+    OptionSpec { name: "sat-prepro", argument: "<arg>", implicit: "2", is_negatable: true, group: GROUP_IGNORED, help: "Run SatELite-like preprocessing" },
+    OptionSpec { name: "trans-ext", argument: "<mode>", is_negatable: true, group: GROUP_PROGRAM, help: "Configure handling of extended rules {all|choice|card|weight|scc|integ|dynamic}" },
+    OptionSpec { name: "eq", argument: "<n>", group: GROUP_PROGRAM, help: "Run equivalence preprocessing for at most <n> iterations (-1=run to fixpoint)" },
+    OptionSpec { name: "backprop", is_negatable: true, group: GROUP_PROGRAM, help: "Use backpropagation in ASP-preprocessing" },
+    OptionSpec { name: "supp-models", group: GROUP_PROGRAM, help: "Compute supported models" },
+    OptionSpec { name: "no-ufs-check", group: GROUP_PROGRAM, help: "Disable unfounded set check" },
+    OptionSpec { name: "no-gamma", group: GROUP_PROGRAM, help: "Do not add gamma rules for non-hcf disjunctions" },
+    OptionSpec { name: "eq-dfs", group: GROUP_PROGRAM, help: "Enable df-order in eq-preprocessing" },
+    OptionSpec { name: "dlp-old-map", group: GROUP_IGNORED, help: "Enable old mapping for disjunctive LPs" },
+    OptionSpec { name: "solve-limit", argument: "<n>[,<m>]", group: GROUP_SOLVING, help: "Stop search after <n> conflicts or <m> restarts" },
+    OptionSpec { name: "parallel-mode", alias: 't', argument: "<arg>", group: GROUP_IGNORED, help: "Run parallel search with given number of threads" },
+    OptionSpec { name: "global-restarts", argument: "<X>", group: GROUP_IGNORED, help: "Configure global restart policy" },
+    OptionSpec { name: "distribute", argument: "<arg>", is_negatable: true, group: GROUP_IGNORED, help: "Configure nogood distribution" },
+    OptionSpec { name: "integrate", argument: "<arg>", group: GROUP_IGNORED, help: "Configure nogood integration" },
+    OptionSpec { name: "enum-mode", alias: 'e', argument: "<arg>", group: GROUP_SOLVING, help: "Configure enumeration algorithm {bt|record|domRec|brave|cautious|auto}" },
+    OptionSpec { name: "project", argument: "<arg>", implicit: "auto,3", is_negatable: true, group: GROUP_SOLVING, help: "Enable projective solution enumeration {show|project|auto}[,<bt {0..3}>]" },
+    OptionSpec { name: "models", alias: 'n', argument: "<n>", group: GROUP_SOLVING, help: "Compute at most <n> models (0 for all)" },
+    OptionSpec { name: "opt-mode", argument: "<arg>", group: GROUP_SOLVING, help: "Configure optimization algorithm {opt|enum|optN|ignore}[,<bound>...]" },
+    OptionSpec { name: "opt-stop", argument: "<bound>...", group: GROUP_SOLVING, help: "Stop optimization on model with cost <= <bound>" },
+    OptionSpec { name: "opt-strategy", argument: "<arg>", group: GROUP_HEURISTIC, help: "Configure optimization strategy {bb|usc}[,<tactics>]" },
+    OptionSpec { name: "opt-usc-shrink", argument: "<arg>", group: GROUP_IGNORED, help: "Enable core-shrinking in core-guided optimization" },
+    OptionSpec { name: "opt-heuristic", argument: "<list>", group: GROUP_HEURISTIC, help: "Enable optimization heuristic {sign|model}" },
+    OptionSpec { name: "restart-on-model", is_negatable: true, group: GROUP_HEURISTIC, help: "Restart after each model" },
+    OptionSpec { name: "lookahead", argument: "<arg>", implicit: "atom", is_negatable: true, group: GROUP_IGNORED, help: "Configure failed-literal detection" },
+    OptionSpec { name: "heuristic", argument: "<heu>", group: GROUP_HEURISTIC, help: "Configure decision heuristic {Berkmin|Vmtf|Vsids|Domain|Unit|None}[,<n>]" },
+    OptionSpec { name: "init-moms", is_negatable: true, group: GROUP_HEURISTIC, help: "Initialize heuristic with MOMS-score" },
+    OptionSpec { name: "score-res", argument: "<score>", group: GROUP_HEURISTIC, help: "Resolution score {auto|min|set|multiset}" },
+    OptionSpec { name: "score-other", argument: "<arg>", group: GROUP_HEURISTIC, help: "Score other learnt nogoods: {auto|no|loop|all}" },
+    OptionSpec { name: "sign-def", argument: "<sign>", group: GROUP_HEURISTIC, help: "Default sign: {asp|pos|neg|rnd}" },
+    OptionSpec { name: "sign-fix", is_negatable: true, group: GROUP_HEURISTIC, help: "Disable sign heuristics and use default signs only" },
+    OptionSpec { name: "berk-huang", is_negatable: true, group: GROUP_IGNORED, help: "Enable Huang-scoring in Berkmin" },
+    OptionSpec { name: "vsids-acids", is_negatable: true, group: GROUP_IGNORED, help: "Enable acids-scheme in Vsids/Domain" },
+    OptionSpec { name: "vsids-progress", argument: "<arg>", group: GROUP_IGNORED, help: "Enable dynamic decaying scheme in Vsids/Domain" },
+    OptionSpec { name: "nant", is_negatable: true, group: GROUP_IGNORED, help: "Prefer negative antecedents of P in heuristic" },
+    OptionSpec { name: "dom-mod", argument: "<arg>", group: GROUP_HEURISTIC, help: "Default modification for domain heuristic (no|<mod>[,<pick>])" },
+    OptionSpec { name: "save-progress", argument: "<n>", implicit: "1", group: GROUP_HEURISTIC, help: "Use RSat-like progress saving on backjumps > <n>" },
+    OptionSpec { name: "init-watches", argument: "<arg>", group: GROUP_HEURISTIC, help: "Watched literal initialization: {rnd|first|least}" },
+    OptionSpec { name: "update-mode", argument: "<mode>", group: GROUP_IGNORED, help: "Process messages on {propagate|conflict}" },
+    OptionSpec { name: "acyc-prop", argument: "{0..1}", implicit: "1", group: GROUP_HEURISTIC, help: "Use backward inference in acyc propagation" },
+    OptionSpec { name: "seed", argument: "<n>", group: GROUP_HEURISTIC, help: "Set random number generator's seed to <n>" },
+    OptionSpec { name: "partial-check", argument: "<arg>", implicit: "50", group: GROUP_IGNORED, help: "Configure partial stability tests" },
+    OptionSpec { name: "sign-def-disj", argument: "<sign>", group: GROUP_IGNORED, help: "Default sign for atoms in disjunctions" },
+    OptionSpec { name: "rand-freq", argument: "<p>", is_negatable: true, group: GROUP_HEURISTIC, help: "Make random decisions with probability <p>" },
+    OptionSpec { name: "rand-prob", argument: "<n>[,<m>]", group: GROUP_IGNORED, help: "Do <n> random searches with [<m>=100] conflicts" },
+    OptionSpec { name: "no-lookback", group: GROUP_IGNORED, help: "Disable all lookback strategies" },
+    OptionSpec { name: "forget-on-step", argument: "<opts>", group: GROUP_IGNORED, help: "Configure forgetting on (incremental) step" },
+    OptionSpec { name: "strengthen", argument: "<X>", is_negatable: true, group: GROUP_LOOKBACK, help: "Use MiniSAT-like conflict nogood strengthening {local|recursive}[,<type>][,<bump>]" },
+    OptionSpec { name: "otfs", argument: "{0..2}", implicit: "1", group: GROUP_LOOKBACK, help: "Enable {1=partial|2=full} on-the-fly subsumption" },
+    OptionSpec { name: "update-lbd", argument: "<arg>", is_negatable: true, group: GROUP_LOOKBACK, help: "Configure LBD updates during conflict resolution {less|glucose|pseudo}[,<n>]" },
+    OptionSpec { name: "update-act", group: GROUP_LOOKBACK, help: "Enable LBD-based activity bumping" },
+    OptionSpec { name: "reverse-arcs", argument: "{0..3}", implicit: "1", group: GROUP_LOOKBACK, help: "Enable ManySAT-like inverse-arc learning" },
+    OptionSpec { name: "contraction", argument: "<arg>", is_negatable: true, group: GROUP_LOOKBACK, help: "Configure handling of long learnt nogoods" },
+    OptionSpec { name: "loops", argument: "<type>", group: GROUP_LOOKBACK, help: "Configure learning of loop nogoods {common|distinct|shared|no}" },
+    OptionSpec { name: "restarts", alias: 'r', argument: "<sched>", is_negatable: true, group: GROUP_RESTART, help: "Configure restart policy <type {D|F|L|x|+}>,<n>[,<args>][,<lim>]" },
+    OptionSpec { name: "reset-restarts", argument: "<arg>", group: GROUP_RESTART, help: "Update restart seq. on model {no|repeat|disable}" },
+    OptionSpec { name: "local-restarts", is_negatable: true, group: GROUP_RESTART, help: "Use Ryvchin et al.'s local restarts" },
+    OptionSpec { name: "counter-restarts", argument: "<arg>", group: GROUP_RESTART, help: "Use counter implication restarts <rate>[,<bump>]" },
+    OptionSpec { name: "block-restarts", argument: "<arg>", group: GROUP_IGNORED, help: "Use glucose-style blocking restarts" },
+    OptionSpec { name: "shuffle", argument: "<n1>,<n2>", is_negatable: true, group: GROUP_IGNORED, help: "Shuffle problem after <n1>+(<n2>*i) restarts" },
+    OptionSpec { name: "deletion", alias: 'd', argument: "<arg>", is_negatable: true, group: GROUP_DELETION, help: "Configure deletion algorithm {basic|sort|ipSort|ipHeap}[,<n>][,<sc>]" },
+    OptionSpec { name: "del-grow", argument: "<arg>", is_negatable: true, group: GROUP_DELETION, help: "Configure size-based deletion policy <f>[,<g>][,<sched>]" },
+    OptionSpec { name: "del-cfl", argument: "<sched>", is_negatable: true, group: GROUP_DELETION, help: "Configure conflict-based deletion policy" },
+    OptionSpec { name: "del-init", argument: "<arg>", group: GROUP_DELETION, help: "Configure initial deletion limit <f>[,<n>,<o>]" },
+    OptionSpec { name: "del-estimate", argument: "0..3", implicit: "1", group: GROUP_DELETION, help: "Use estimated problem complexity in limits" },
+    OptionSpec { name: "del-max", argument: "<n>,<X>", is_negatable: true, group: GROUP_DELETION, help: "Keep at most <n> learnt nogoods" },
+    OptionSpec { name: "del-glue", argument: "<arg>", group: GROUP_DELETION, help: "Configure glue clause handling <n {0..15}>[,<m {0|1}>]" },
+    OptionSpec { name: "del-on-restart", argument: "<n>", group: GROUP_DELETION, help: "Delete <n>% of learnt nogoods on each restart" },
+    OptionSpec { name: "text", group: GROUP_GROUND, help: "Print plain text format" },
+    OptionSpec { name: "const", alias: 'c', argument: "<id>=<term>", is_repeatable: true, group: GROUP_GROUND, help: "Replace term occurrences of <id> with <term>" },
+    OptionSpec { name: "output", alias: 'o', argument: "<arg>", group: GROUP_GROUND, help: "Choose output format: {intermediate|text|reify|smodels}" },
+    OptionSpec { name: "output-debug", argument: "<arg>", group: GROUP_UNSUPPORTED, help: "Print debug information during output: {none|text|translate|all}" },
+    OptionSpec { name: "warn", alias: 'W', argument: "<warn>", is_repeatable: true, group: GROUP_GROUND, help: "Enable/disable warnings: {none|all|[no-]atom-undefined|[no-]file-included|...}" },
+    OptionSpec { name: "rewrite-minimize", group: GROUP_GROUND, help: "Rewrite minimize constraints into rules" },
+    OptionSpec { name: "keep-facts", group: GROUP_GROUND, help: "Preserve facts in rule bodies" },
+    OptionSpec { name: "preserve-facts", argument: "<arg>", group: GROUP_GROUND, help: "Preserve facts in output: {none|body|symtab|all}" },
+    OptionSpec { name: "reify-sccs", group: GROUP_GROUND, help: "Calculate SCCs for reified output" },
+    OptionSpec { name: "reify-steps", group: GROUP_GROUND, help: "Add step numbers to reified output" },
+    OptionSpec { name: "show-preds", argument: "<arg>", group: GROUP_GROUND, help: "Show the given signatures" },
+    OptionSpec { name: "single-shot", group: GROUP_GROUND, help: "Force single-shot solving mode" },
+    OptionSpec { name: "help", alias: 'h', argument: "<n>", implicit: "1", group: GROUP_APPLICATION, help: "Print {1=basic|2=more|3=full} help and exit" },
+    OptionSpec { name: "version", alias: 'v', group: GROUP_APPLICATION, help: "Print version information and exit" },
+    OptionSpec { name: "verbose", alias: 'V', argument: "<n>", implicit: "-1", group: GROUP_APPLICATION, help: "Set verbosity level to <n>" },
+    OptionSpec { name: "time-limit", argument: "<n>", group: GROUP_APPLICATION, help: "Set time limit to <n> seconds (0=no limit)" },
+    OptionSpec { name: "fast-exit", group: GROUP_IGNORED, help: "Force fast exit" },
+    OptionSpec { name: "print-portfolio", group: GROUP_APPLICATION, help: "Print default portfolio and exit" },
+    OptionSpec { name: "quiet", alias: 'q', argument: "<levels>", implicit: "2,2,2", group: GROUP_APPLICATION, help: "Print {0=all|1=last|2=no} models, costs and calls: <mod>[,<cost>][,<call>]" },
+    OptionSpec { name: "pre", argument: "<fmt>", implicit: "aspif", group: GROUP_APPLICATION, help: "Print simplified program and exit" },
+    OptionSpec { name: "outf", argument: "<n>", group: GROUP_APPLICATION, help: "Use {0=default|1=competition|2=JSON|3=no} output" },
+    OptionSpec { name: "out-atomf", argument: "<arg>", group: GROUP_APPLICATION, help: "Set atom format string (<Pre>?%0<Post>?)" },
+    OptionSpec { name: "out-ifs", argument: "<arg>", group: GROUP_APPLICATION, help: "Set internal field separator" },
+    OptionSpec { name: "out-hide-aux", group: GROUP_APPLICATION, help: "Hide auxiliary atoms in answers" },
+    OptionSpec { name: "lemma-in", argument: "<file>", group: GROUP_UNSUPPORTED, help: "Read additional lemmas from <file>" },
+    OptionSpec { name: "lemma-out", argument: "<file>", group: GROUP_UNSUPPORTED, help: "Log learnt lemmas to <file>" },
+    OptionSpec { name: "lemma-out-lbd", argument: "<n>", group: GROUP_UNSUPPORTED, help: "Only log lemmas with lbd <= <n>" },
+    OptionSpec { name: "lemma-out-max", argument: "<n>", group: GROUP_UNSUPPORTED, help: "Stop logging after <n> lemmas" },
+    OptionSpec { name: "lemma-out-dom", argument: "<arg>", group: GROUP_UNSUPPORTED, help: "Log lemmas over <arg {input|output}> variables" },
+    OptionSpec { name: "lemma-out-txt", group: GROUP_UNSUPPORTED, help: "Log lemmas as ground integrity constraints" },
+    OptionSpec { name: "hcc-out", argument: "<file>", group: GROUP_UNSUPPORTED, help: "Write non-hcf programs to <file>.#scc" },
+    OptionSpec { name: "file", alias: 'f', argument: "<file>", is_repeatable: true, group: GROUP_APPLICATION, help: "Input files" },
+    OptionSpec { name: "compute", argument: "<lit>", group: GROUP_APPLICATION, help: "Force given literal to true" },
+    OptionSpec { name: "mode", argument: "<arg>", group: GROUP_APPLICATION, help: "Run in {clingo|clasp|gringo} mode" }
+]

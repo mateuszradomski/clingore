@@ -1,0 +1,133 @@
+/// `clok run`: grounds and solves programs like clingo 5.8.0.
+namespace clok.run
+
+pub const VERSION: str = "5.8.0"
+pub const SOLVER_NAME: str = "clingo"
+
+// Exit codes of clasp. The first three are bits.
+const EXIT_INTERRUPTED: u8 = 1
+const EXIT_SATISFIABLE: u8 = 10
+const EXIT_EXHAUSTED: u8 = 20
+pub const EXIT_ERROR: u8 = 65
+
+fn print_error(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("*** ERROR: ($SOLVER_NAME): $message") }
+
+fn print_info(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("*** Info : ($SOLVER_NAME): $message") }
+
+fn print_warning(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("*** Warn : ($SOLVER_NAME): $message") }
+
+/// Returns the exit status.
+pub fn run(arguments: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } {
+    try { run_options(arguments)? } catch {
+        UsageError { message, exit, has_hint } => {
+            print_error(message)
+            if has_hint { print_info("Try '--help' for usage information") }
+            exit
+        }
+        std.sys.IoError { kind, .. } => {
+            print_error("write error: $kind")
+            EXIT_ERROR
+        }
+    }
+}
+
+fn run_options(arguments: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } fails { UsageError, std.sys.IoError } {
+    let options = RunOptions.parse(arguments)?
+    if options.help_level > 0 || options.shows_version || options.shows_presets {
+        std.sys.Stdio.write_out(std.bytes.of_str(information(options)))?
+        return 0
+    }
+    if options.mode == MODE_GRINGO { return print_ground(options)? }
+    // Input that can not be read at all is reported before anything is printed.
+    let input = if options.mode == MODE_CLASP { read_ground_input(options.inputs)? } else { [] }
+    let run = Run.new(move options)
+    run.begin()
+    run.flush()?
+    if run.options.mode == MODE_CLASP {
+        solve_ground(mut run, input) catch {
+            RunError { message, exit } => run.fail_with(message, exit)
+        }
+    } else {
+        ground_and_solve(mut run) catch {
+            RunError { message, exit } => run.fail_with(message, exit)
+        }
+    }
+    run.end()?
+    run.exit_status()
+}
+
+fn read_ground_input(inputs: Vec<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { UsageError } {
+    let name = if inputs.is_empty() { "-" } else { inputs[0] }
+    let input = read_input(name) catch {
+        std.sys.IoError { .. } => fail UsageError { message: "Can not read from '$name'!", exit: EXIT_NO_RUN }
+    }
+    let start: u64 = 0
+    while start < input.len() && is_space(input[start]) { start += 1 }
+    if start == input.len() { fail UsageError { message: "bad input stream", exit: EXIT_NO_RUN } }
+    if input[start] != 'a' {
+        fail UsageError { message: "unsupported input format, 'asp' expected", exit: EXIT_NO_RUN }
+    }
+    for i in 1..inputs.len() {
+        let is_found = std.sys.Fs.exists(inputs[i]) catch {
+            std.sys.IoError { .. } => false
+        }
+        if !is_standard_input(inputs[i]) && !is_found {
+            fail UsageError { message: "'${inputs[i]}': could not open input file!", exit: EXIT_NO_RUN }
+        }
+    }
+    if start == 0 { input } else { input.slice(start, input.len()) }
+}
+
+fn is_space(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' }
+
+pub fn is_standard_input(name: str) -> bool { name == "-" || name == "stdin" }
+
+/// Everything in a file, or in the standard input.
+pub fn read_input(name: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if !is_standard_input(name) { return std.sys.Fs.read(name)? }
+    let bytes = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut bytes)? > 0 {}
+    bytes.into_vec()
+}
+
+/// `--mode=clasp`: one step after the other from input in the `aspif` format.
+fn solve_ground(mut run: Run, input: Vec<u8>)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } fails { RunError } {
+    let program = clok.program.Program.new()
+    let reader = clok.program.AspifReader {}
+    let has_more = true
+    let is_first = true
+    while has_more {
+        run.begin_call()
+        program.assumptions.clear()
+        has_more = read_step(mut reader, input, mut program, is_first)?
+        if is_first { program.compute(run.options.computed_literal) }
+        is_first = false
+        if !run.call(program)? { return }
+        if has_more && !run.is_consistent { return run.skip_call() }
+    }
+}
+
+fn read_step(
+    mut reader: clok.program.AspifReader, input: Vec<u8>, mut program: clok.program.Program, is_first: bool
+) -> bool fails { RunError } {
+    try {
+        if is_first { reader.start(input, mut program)? }
+        reader.read_step(input, mut program)?
+    } catch {
+        clok.program.AspifError { line, message } => {
+            fail RunError { message: "parse error in line $line: $message" }
+        }
+    }
+}
+
+/// `--compute`: a constraint that the literal is not false.
+fn clok.program.Program.compute(mut program: clok.program.Program, literal: i32) {
+    if literal == 0 { return }
+    let body = program.push_literals([-literal])
+    let head = program.push_atoms([])
+    program.sequence.push(.Rule)
+    program.rules.push(clok.program.Rule { head_kind: .Disjunction, head, body_kind: .Normal, body })
+}

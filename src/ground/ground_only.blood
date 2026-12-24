@@ -66,10 +66,10 @@ priv fn GroundPrinter.print_step(
 pub fn ground_only(
     options: GroundOptions
 ) -> Failure needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, UnsupportedOutput } {
-    let opened = Session.open(options)
-    let session = opened.0
+    let session = Session.open(options)
+    let read = session.read()
     session.flush_messages()?
-    if !(opened.1 is .None) { return opened.1 }
+    if !(read is .None) { return read }
     let is_incremental = session.input.has_incmode
     let printer = GroundPrinter.new(options, is_incremental && !options.is_single_shot)
     if !is_incremental {

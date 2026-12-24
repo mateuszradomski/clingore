@@ -1,0 +1,534 @@
+/// The way of a logic program into the solver: preprocessing, then a clause or a weight constraint for whatever is left.
+namespace clok.solve
+
+@derive(Copy)
+pub struct Shown {
+    pub literal: Literal
+    /// The index of the output statement.
+    pub output: u32
+    /// The condition is one atom or its negation.
+    pub is_atom: bool
+}
+
+@derive(Copy)
+pub struct ObjectiveLiteral {
+    pub literal: Literal
+    pub weight: i32
+    pub priority: i32
+}
+
+@derive(Copy)
+pub struct ConditionalEdge {
+    pub literal: Literal
+    pub source: i32
+    pub target: i32
+}
+
+/// What a solver does not know about the program that it solves.
+pub struct Problem {
+    /// Output statements that hold in every answer set.
+    pub facts: Vec<u32>
+    pub shown: Vec<Shown>
+    pub has_projection: bool = false
+    pub projections: Vec<Literal>
+    pub objective: Vec<ObjectiveLiteral>
+    pub assumptions: Vec<Literal>
+    pub edges: Vec<ConditionalEdge>
+}
+
+pub fn Problem.new() -> Problem {
+    Problem { facts: [], shown: [], projections: [], objective: [], assumptions: [], edges: [] }
+}
+
+/// Preprocesses the program and gives everything to the solver, whose setup can be finished afterwards. The solver has
+/// a conflict if there is no answer set for sure.
+pub fn LogicProgram.translate_into(mut program: LogicProgram, mut solver: Solver) -> Problem {
+    let problem = Problem.new()
+    program.prepare(mut problem)
+    solver.adopt_variables(program.variables)
+    solver.start_constraints()
+    let _ = program.add_constraints(mut solver)
+    program.add_domain_rules(mut solver)
+    program.add_conditional_edges(solver, mut problem)
+    problem
+}
+
+fn Solver.adopt_variables(mut solver: Solver, variables: Vec<u8>) {
+    assert solver.variables.len() == 1
+    for i in 1..variables.len() {
+        let flags = variables[i].to_u32() & (0xFF ^ (VARIABLE_FROZEN | VARIABLE_MARK_POSITIVE | VARIABLE_MARK_NEGATIVE))
+        let variable = solver.add_variable(flags)
+        if variables[i].to_u32() & VARIABLE_FROZEN != 0 { solver.set_frozen(variable, true) }
+    }
+}
+
+// Pass 1: preprocessing.
+
+fn LogicProgram.prepare(mut program: LogicProgram, mut problem: Problem) {
+    assert !program.is_frozen
+    program.freeze_theory()
+    for i in 1..program.atoms.len() { program.atoms[i].is_upper = false }
+    let atoms_len = program.atoms.len().to_u32()
+    program.start_translation()
+    program.translate_extended()
+    program.update_frozen_atoms()
+    let any_support = if program.options.is_supported_models { program.support_everything() } else { 0 }
+    program.is_frozen = true
+    if program.has_conflict || !program.propagate_changed(true) || !program.preprocess() {
+        program.has_conflict = true
+        program.atoms[0].node.literal = LITERAL_FALSE
+        return
+    }
+    if any_support != 0 && !(program.assign_atom(any_support, VALUE_FALSE, NO_EDGE) && program.propagate_changed(true)) {
+        program.has_conflict = true
+        return
+    }
+    if program.options.translation == TRANSLATE_CONSTRAINTS || program.options.translation == TRANSLATE_DYNAMIC {
+        program.translate_constraints(atoms_len - 1)
+    }
+    program.collect_objective(mut problem)
+    program.prepare_components()
+    program.collect_outputs(mut problem, atoms_len)
+    program.collect_assumptions(mut problem)
+    program.freeze_theory_variables()
+    program.statistics.atoms = program.atoms.len().to_u32() - 1
+}
+
+/// An atom of the theory that no rule defines can be true or false.
+fn LogicProgram.freeze_theory(mut program: LogicProgram) {
+    for i in 0..program.theory_atoms.len() {
+        let atom = program.theory_atoms[i]
+        if atom < program.atoms.len() && program.is_fact(atom) { continue }
+        let root = program.resize(atom)
+        let head = program.atoms[root]
+        if head.is_frozen() || head.is_upper || !head.node.is_relevant() { continue }
+        if program.atom_supports.len(root) == 0 { program.freeze_atom(root, VALUE_FREE) }
+    }
+}
+
+fn LogicProgram.start_translation(mut program: LogicProgram) {
+    for i in 0..5u32 {
+        program.statistics.rules_translated[i] = program.statistics.rules_translated[i] + program.statistics.rules[i]
+    }
+    for i in 0..3u32 {
+        program.statistics.bodies_translated[i] = program.statistics.bodies_translated[i] + program.statistics.bodies[i]
+    }
+    program.is_translated = true
+}
+
+fn LogicProgram.translate_extended(mut program: LogicProgram) {
+    let atoms_before = program.atoms.len().to_u32()
+    let i: u64 = 0
+    while i < program.extended.rules.len() {
+        program.translate_postponed(program.extended.rules[i])
+        i += 1
+    }
+    program.extended = RuleBatch.new()
+    program.statistics.auxiliary_atoms += program.atoms.len().to_u32() - atoms_before
+}
+
+fn LogicProgram.translate_postponed(mut program: LogicProgram, rule: BatchRule) {
+    let head: Vec<u32> = std.slice.to_vec(program.extended.head_of(rule))
+    let goals: Vec<Literal> = std.slice.to_vec(program.extended.goals_of(rule))
+    let weights: Vec<i32> = std.slice.to_vec(program.extended.weights_of(rule))
+    program.count_rule(rule_kind_of(rule.is_choice), -1)
+    program.count_body(rule.kind, -1)
+    if rule.kind == BODY_NORMAL {
+        program.translate_heads(rule.is_choice, head, goals)
+        return
+    }
+    if !rule.is_choice && head.len() < 2 {
+        let transform = Transform.new(program.atoms.len().to_u32())
+        transform.add_sum(false, head, rule.bound, goals, weights, AUXILIARY_DEFAULT)
+        program.add_batch(transform)
+        return
+    }
+    let atom = program.new_atom()
+    program.load_draft(rule.kind, false, [atom], rule.bound, goals, weights)
+    if program.is_native() {
+        program.add_sum_rule(false, [atom], rule.bound, goals, weights)
+    } else {
+        let strategy = if program.is_translation_small() { AUXILIARY_NEVER } else { AUXILIARY_DEFAULT }
+        let transform = Transform.new(program.atoms.len().to_u32())
+        transform.add_sum(false, [atom], rule.bound, goals, weights, strategy)
+        program.add_batch(transform)
+    }
+    program.load_draft(BODY_NORMAL, rule.is_choice, head, 0, [positive(atom)], [])
+    if program.is_native() {
+        program.add_normal_rule(rule.is_choice, head, [positive(atom)])
+    } else {
+        program.translate_heads(rule.is_choice, head, [positive(atom)])
+    }
+}
+
+fn LogicProgram.translate_heads(mut program: LogicProgram, is_choice: bool, head: [u32], goals: [Literal]) {
+    let transform = Transform.new(program.atoms.len().to_u32())
+    transform.add_heads(is_choice, head, goals, AUXILIARY_DEFAULT)
+    program.add_batch(transform)
+}
+
+/// Only for questions about the draft: nothing is marked or simplified.
+fn LogicProgram.load_draft(mut program: LogicProgram, kind: u32, is_choice: bool, head: [u32], bound: i32, goals: [Literal], weights: [i32]) {
+    program.reset_draft(is_choice, kind, bound)
+    for atom in head { program.draft.head.push(atom) }
+    for goal in goals { program.draft.goals.push(goal) }
+    for weight in weights { program.draft.weights.push(weight) }
+}
+
+/// External atoms that got a rule are ordinary atoms. The others can be true for no reason.
+fn LogicProgram.update_frozen_atoms(mut program: LogicProgram) {
+    let frozen = std.mem.take(mut program.frozen_atoms)
+    let support = NODE_NONE
+    for atom in frozen {
+        let root = program.root_atom(atom)
+        assert program.atoms[root].is_frozen()
+        program.atoms[root].node.is_seen = false
+        let head = edge_to_atom(root, EDGE_GAMMA_CHOICE)
+        if program.atom_supports.len(root) == 0 {
+            assert program.atoms[root].node.is_relevant()
+            if support == NODE_NONE { support = program.true_body() }
+            program.atoms[root].node.ignores_component = true
+            program.add_head(support, head)
+            program.frozen_atoms.push(root)
+        } else {
+            program.atoms[root].freeze = FREEZE_NONE
+            program.atoms[root].is_dirty = true
+            if program.support(head, 0).code == NO_EDGE.code { program.remove_support(head, NO_EDGE) }
+        }
+    }
+}
+
+/// For supported models: every atom that has a rule at all may be true if the returned atom is, which nothing says.
+fn LogicProgram.support_everything(mut program: LogicProgram) -> u32 {
+    let atom = program.new_atom()
+    program.add_normal_rule(true, [atom], [])
+    let head: Vec<u32> = []
+    for other in 1..atom {
+        if program.atom_supports.len(other) > 0 { head.push(other) }
+    }
+    program.add_normal_rule(true, head, [positive(atom)])
+    atom
+}
+
+// Pass 2: translation of large counts in constraints.
+
+fn LogicProgram.translate_constraints(mut program: LogicProgram, atoms_len: u32) {
+    if program.statistics.bodies_translated[BODY_COUNT] == 0 { return }
+    let constraints: Vec<u32> = []
+    for body in 0..program.bodies.len().to_u32() {
+        let entry = program.bodies[body]
+        if entry.node.is_relevant() && entry.kind == BODY_COUNT && entry.node.value == VALUE_FALSE { constraints.push(body) }
+    }
+    if constraints.is_empty() { return }
+    let bodies_len = program.bodies.len().to_f64()
+    if constraints.len() != 1 {
+        if atoms_len.to_f64() / bodies_len <= 0.5 { return }
+        if constraints.len().to_f64() / bodies_len >= 0.01 { return }
+    }
+    let atoms_before = program.atoms.len().to_u32()
+    let budget = std.num.min(15000, atoms_len.to_i64() * 2)
+    for body in constraints {
+        let bound = program.bound_of(body).to_i64()
+        let estimate = bound * (program.weight_sum_of(body).to_i64() - bound)
+        if estimate > budget { break }
+        if !program.body_to_draft(body) || program.draft.kind == BODY_NORMAL { continue }
+        budget -= estimate
+        program.translate_constraint(body)
+    }
+    program.assign_new_atoms(atoms_before)
+}
+
+fn LogicProgram.translate_constraint(mut program: LogicProgram, body: u32) {
+    program.is_frozen = false
+    program.count_rule(RULE_NORMAL, -1)
+    program.count_body(BODY_COUNT, -1)
+    let transform = Transform.new(program.atoms.len().to_u32())
+    transform.add_sum(false, [], program.draft.bound, program.draft.goals, program.draft.weights, AUXILIARY_DEFAULT)
+    program.add_batch(transform)
+    program.is_frozen = true
+    if !program.propagate_changed(true) { program.has_conflict = true }
+    program.bodies[body].node.mark_removed()
+}
+
+fn LogicProgram.assign_new_atoms(mut program: LogicProgram, start: u32) {
+    for atom in start..program.atoms.len().to_u32() {
+        let head = edge_to_atom(atom, EDGE_NORMAL)
+        let supports_len = program.supports_len(head)
+        for i in 0..supports_len {
+            let support = program.support(head, i)
+            assert program.bodies[support.node()].node.value != VALUE_FALSE
+            program.assign_body_variable(support.node())
+        }
+        program.assign_head_variable(head, if supports_len > 0 { program.support(head, 0) } else { NO_EDGE }, true)
+    }
+    program.statistics.auxiliary_atoms += program.atoms.len().to_u32() - start
+}
+
+fn LogicProgram.prepare_components(mut program: LogicProgram) {
+    let components_len: u32 = 0
+    program.statistics.has_no_components = program.options.ignores_components
+    if !program.options.ignores_components {
+        components_len = program.find_components()
+        program.statistics.components = components_len
+        let translates = program.options.translation == TRANSLATE_COMPONENTS && components_len > 0
+        if !program.disjunctions.is_empty() || translates {
+            for body in 0..program.bodies.len() {
+                if program.bodies[body].node.is_relevant() { program.bodies[body].node.is_seen = true }
+            }
+            for atom in 0..program.atoms.len() {
+                if program.atoms[atom].node.is_relevant() { program.atoms[atom].node.is_seen = true }
+            }
+        }
+    }
+    program.finish_disjunctions(components_len)
+    program.translate_components()
+}
+
+// Pass 3: what the solver only gets as literals.
+
+fn LogicProgram.collect_objective(mut program: LogicProgram, mut problem: Problem) {
+    for i in 0..program.minimizes.len() {
+        let priority = program.minimizes[i].priority
+        for j in 0..program.minimizes[i].literals.len() {
+            let item = program.minimizes[i].literals[j]
+            let literal = program.literal_for(item.literal)
+            problem.objective.push(ObjectiveLiteral { literal, weight: item.weight, priority })
+        }
+        if program.minimizes[i].literals.is_empty() {
+            problem.objective.push(ObjectiveLiteral { literal: LITERAL_FALSE, weight: 1, priority })
+        }
+    }
+}
+
+/// clasp prints in the order of its own numbers for conditions: atoms, then bodies, then negated atoms.
+fn show_rank(condition: Condition) -> u32 {
+    if condition.code == CONDITION_TRUE.code { return 0 }
+    if condition.code & CONDITION_BODY != 0 { return 1 << 28 | (condition.code ^ CONDITION_BODY) }
+    let goal = literal_of_id(condition.code)
+    if goal.is_negative() { U32_MAX - goal.variable() + 1 } else { goal.variable() }
+}
+
+fn LogicProgram.collect_outputs(mut program: LogicProgram, mut problem: Problem, input_end: u32) {
+    let shows = std.mem.take(mut program.shows)
+    shows.sort_by { left, right => show_rank(left.condition).cmp(show_rank(right.condition)) }
+    for show in shows {
+        let literal = program.condition_literal(show.condition)
+        if !literal.is_sentinel() {
+            problem.shown.push(Shown { literal, output: show.output, is_atom: show.condition.code & CONDITION_BODY == 0 })
+        } else if literal == LITERAL_TRUE {
+            problem.facts.push(show.output)
+        }
+        if show_rank(show.condition) < input_end { program.set_variable_flag(literal.variable(), VARIABLE_OUTPUT) }
+    }
+    problem.has_projection = program.has_projection
+    program.projections.sort()
+    for atom in program.projections { problem.projections.push(program.literal_for(positive(atom))) }
+    if program.has_projection && program.projections.is_empty() { problem.projections.push(LITERAL_TRUE) }
+}
+
+fn LogicProgram.collect_assumptions(mut program: LogicProgram, mut problem: Problem) {
+    for i in 0..program.frozen_atoms.len() {
+        let atom = program.root_atom(program.frozen_atoms[i])
+        let head = program.atoms[atom]
+        program.set_variable_flag(head.node.literal.variable(), VARIABLE_FROZEN)
+        if head.freeze != FREEZE_TRUE && head.freeze != FREEZE_FALSE { continue }
+        let assumed = if head.freeze == FREEZE_TRUE { head.node.literal } else { head.node.literal.not() }
+        if assumed != LITERAL_TRUE { problem.assumptions.push(assumed) }
+    }
+    for i in 0..program.assumptions.len() {
+        let literal = program.literal_for(program.assumptions[i])
+        program.set_variable_flag(literal.variable(), VARIABLE_FROZEN)
+        problem.assumptions.push(literal)
+    }
+}
+
+fn LogicProgram.freeze_theory_variables(mut program: LogicProgram) {
+    for i in 0..program.theory_atoms.len() {
+        let atom = program.root_atom(program.theory_atoms[i])
+        let node = program.atoms[atom].node
+        if node.literal == LITERAL_FALSE || node.value == VALUE_FALSE { continue }
+        program.set_variable_flag(node.literal.variable(), VARIABLE_FROZEN)
+    }
+}
+
+// Pass 4: constraints.
+
+fn LogicProgram.add_constraints(mut program: LogicProgram, mut solver: Solver) -> bool {
+    if program.has_conflict {
+        let is_ok = solver.add_fact(LITERAL_FALSE)
+        assert !is_ok
+        return false
+    }
+    let literals: Vec<Literal> = []
+    if !program.options.has_gamma && !program.add_disjunction_clauses(mut solver, mut literals) { return false }
+    for body in 0..program.bodies.len().to_u32() {
+        let node = program.bodies[body].node
+        if node.value != VALUE_FREE && !solver.add_fact(node.true_literal()) { return false }
+        if node.is_relevant() && !program.add_body(mut solver, body, mut literals) { return false }
+    }
+    let input_end = program.atoms.len().to_u32() - program.statistics.auxiliary_atoms
+    for atom in 1..program.atoms.len().to_u32() {
+        let node = program.atoms[atom].node
+        if node.value != VALUE_FREE && !solver.add_fact(node.true_literal()) { return false }
+        if node.is_relevant() && !program.add_atom(mut solver, atom, mut literals) { return false }
+        if atom < input_end && node.has_variable() { solver.set_flag(node.literal.variable(), VARIABLE_INPUT, true) }
+    }
+    program.build_dependencies(mut solver)
+    true
+}
+
+fn LogicProgram.clause_flags(program: LogicProgram) -> u32 {
+    if program.options.equivalence_passes == 0 { CLAUSE_SIMPLIFY } else { 0 }
+}
+
+fn LogicProgram.add_disjunction_clauses(program: LogicProgram, mut solver: Solver, mut literals: Vec<Literal>) -> bool {
+    for disjunction in 0..program.disjunctions.len().to_u32() {
+        literals.clear()
+        literals.push(program.disjunctions[disjunction].node.literal.not())
+        for i in 0..program.disjunctions[disjunction].atoms_len {
+            literals.push(program.atoms[program.disjunction_atom(disjunction, i)].node.literal)
+        }
+        if !solver.create_clause(mut literals, info_of(TYPE_STATIC), program.clause_flags()).is_ok() { return false }
+    }
+    true
+}
+
+fn Solver.add_pair(mut solver: Solver, first: Literal, second: Literal, mut pair: Vec<Literal>) -> bool {
+    pair.clear()
+    pair.push(first)
+    pair.push(second)
+    solver.add_clause(mut pair)
+}
+
+fn LogicProgram.add_body(program: LogicProgram, mut solver: Solver, body: u32, mut literals: Vec<Literal>) -> bool {
+    let entry = program.bodies[body]
+    let truth = entry.node.literal
+    if entry.kind != BODY_NORMAL {
+        let weighted: Vec<WeightedLiteral> = Vec.with_capacity(entry.len.to_u64())
+        for i in 0..entry.len {
+            let literal = program.solver_literal(program.goal(body, i))
+            weighted.push(WeightedLiteral { literal, weight: program.weight(body, i) })
+        }
+        return solver.create_weight(truth, move weighted, entry.bound.to_i64(), 0).is_ok
+    }
+    let pair: Vec<Literal> = Vec.with_capacity(2)
+    let is_tautology = false
+    literals.clear()
+    literals.push(truth)
+    for i in 0..entry.len {
+        let literal = program.solver_literal(program.goal(body, i))
+        if literal == truth {
+            is_tautology = true
+            continue
+        }
+        if !solver.add_pair(truth.not(), literal, mut pair) { return false }
+        if literal.variable() != truth.variable() { literals.push(literal.not()) }
+    }
+    is_tautology || solver.create_clause(mut literals, info_of(TYPE_STATIC), program.clause_flags()).is_ok()
+}
+
+/// The atom is true if and only if one of its supports is, except that a choice does not make it true.
+fn LogicProgram.add_atom(mut program: LogicProgram, mut solver: Solver, atom: u32, mut literals: Vec<Literal>) -> bool {
+    let truth = program.atoms[atom].node.literal
+    let head = edge_to_atom(atom, EDGE_NORMAL)
+    let pair: Vec<Literal> = Vec.with_capacity(2)
+    let has_choice = false
+    let kept: u32 = 0
+    literals.clear()
+    literals.push(truth.not())
+    for i in 0..program.supports_len(head) {
+        let support = program.support(head, i)
+        let node = program.support_node(support)
+        if !node.is_relevant() || !node.has_variable() { continue }
+        program.set_support(head, kept, support)
+        kept += 1
+        if support.is_choice() { has_choice = true }
+        if !support.is_disjunction() { literals.push(node.literal) }
+        if support.is_normal() && !solver.add_pair(truth, node.literal.not(), mut pair) { return false }
+    }
+    program.truncate_supports(head, kept)
+    if has_choice || program.has_negative_uses(atom) { solver.set_flag(truth.variable(), VARIABLE_NEGATED, true) }
+    solver.add_clause(mut literals)
+}
+
+// Pass 5: heuristics and edges, which look at the values that the constraints have.
+
+fn LogicProgram.add_domain_rules(mut program: LogicProgram, mut solver: Solver) {
+    if program.heuristics.is_empty() { return }
+    // By variable: whether an atom has it already.
+    let is_taken: Vec<bool> = Vec.filled(solver.variables.len(), false)
+    let copies: Vec<AtomCopy> = []
+    let copy_of: Map<u32, u32> = Map.new()
+    let dropped: i32 = 0
+    for i in 0..program.heuristics.len() {
+        let rule = program.heuristics[i]
+        let condition = program.condition_literal(rule.condition)
+        let literal = program.literal_for(positive(rule.atom))
+        if solver.is_false(condition) || !solver.is_free(literal) {
+            dropped += 1
+            continue
+        }
+        if solver.is_true(condition) { condition = LITERAL_TRUE }
+        if !program.has_atom_state(rule.atom, ATOM_HAS_HEURISTIC) {
+            if !is_taken[literal.variable()] {
+                is_taken[literal.variable()] = true
+                program.set_atom_state(rule.atom, ATOM_HAS_HEURISTIC)
+            } else {
+                literal = copy_atom(mut solver, rule.atom, literal, mut copies, mut copy_of)
+            }
+        }
+        solver.order.domain.add(domain_entry(rule, literal, condition))
+    }
+    program.count_rule(RULE_HEURISTIC, -dropped)
+    if copies.is_empty() { return }
+    solver.start_constraints()
+    let pair: Vec<Literal> = Vec.with_capacity(2)
+    for copied in copies {
+        let is_ok = solver.add_pair(copied.literal.not(), positive(copied.variable), mut pair)
+        assert is_ok
+        is_ok = solver.add_pair(copied.literal, negative(copied.variable), mut pair)
+        assert is_ok
+    }
+}
+
+/// A variable of its own for an atom that shares one with another atom that also has a heuristic.
+@derive(Copy)
+struct AtomCopy {
+    variable: u32
+    literal: Literal
+}
+
+fn copy_atom(mut solver: Solver, atom: u32, literal: Literal, mut copies: Vec<AtomCopy>, mut copy_of: Map<u32, u32>) -> Literal {
+    if copy_of.lookup(atom) is .Some(variable) { return positive(variable) }
+    let variable = solver.add_variable(VARIABLE_NEGATED)
+    copies.push(AtomCopy { variable, literal })
+    copy_of.insert(atom, variable)
+    positive(variable)
+}
+
+fn domain_entry(rule: HeuristicRule, literal: Literal, condition: Literal) -> DomainEntry {
+    let bias = rule.bias
+    let modifier = rule.modifier
+    if literal.is_negative() {
+        if modifier == MODIFIER_SIGN {
+            bias = -bias
+        } else if modifier == MODIFIER_TRUE {
+            modifier = MODIFIER_FALSE
+        } else if modifier == MODIFIER_FALSE {
+            modifier = MODIFIER_TRUE
+        }
+    }
+    DomainEntry { variable: literal.variable(), modifier, bias, priority: rule.priority, condition }
+}
+
+fn LogicProgram.add_conditional_edges(mut program: LogicProgram, solver: Solver, mut problem: Problem) {
+    for i in 0..program.edges.len() {
+        let edge = program.edges[i]
+        let literal = program.condition_literal(edge.condition)
+        if solver.is_false(literal) {
+            program.count_rule(RULE_EDGE, -1)
+        } else {
+            problem.edges.push(ConditionalEdge { literal, source: edge.source, target: edge.target })
+        }
+    }
+}

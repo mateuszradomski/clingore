@@ -1,0 +1,33 @@
+/// The options of gringo.
+namespace clok.run
+
+/// Whether the value is valid.
+fn RunOptions.apply_ground_option(mut options: RunOptions, name: str, value: str) -> bool {
+    match name {
+        "text" => {
+            options.is_text_given = true
+            options.ground.format = .Text
+        }
+        "output" => {
+            options.is_output_given = true
+            match value {
+                "intermediate" => { options.ground.format = .Intermediate }
+                "text" => { options.ground.format = .Text }
+                "reify" => { options.ground.format = .Reify }
+                "smodels" => { options.ground.format = .Smodels }
+                _ => return false
+            }
+        }
+        "const" => options.ground.definitions.push(value.clone())
+        "warn" => return options.ground.set_warning(value)
+        "rewrite-minimize" => return apply_flag(value, mut options.ground.rewrites_minimize)
+        "keep-facts" => return apply_flag(value, mut options.ground.keeps_facts)
+        "preserve-facts" => return options.ground.set_preserved_facts(value)
+        "reify-sccs" => return apply_flag(value, mut options.ground.reifies_components)
+        "reify-steps" => return apply_flag(value, mut options.ground.reifies_steps)
+        "show-preds" => return options.ground.set_shown(value)
+        "single-shot" => return apply_flag(value, mut options.ground.is_single_shot)
+        _ => { assert false }
+    }
+    true
+}

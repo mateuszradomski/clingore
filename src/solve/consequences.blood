@@ -1,0 +1,153 @@
+/// Brave and cautious consequences.
+namespace clok.solve
+
+@inline
+fn open_mark(literal: Literal) -> u32 { VALUE_OPEN_POSITIVE << (if literal.is_negative() { 1 } else { 0 }) }
+
+/// The next answer has to change what is known. That is a clause over the literals that are still open.
+fn Solver.commit_consequences(mut solver: Solver) {
+    let root_level = solver.enumeration.root_level
+    let is_brave = solver.enumeration.options.mode == ENUMERATE_BRAVE
+    solver.enumeration.solution.clear()
+    solver.enumeration.solution.push(solver.step.not())
+    for i in 0..solver.model.len() { solver.model[i] = 0 }
+    for i in 0..solver.enumeration.consequences.len() {
+        let literal = solver.enumeration.consequences[i]
+        let level = solver.level_of(literal)
+        let mark = if level > root_level { open_mark(literal) } else { 0 }
+        let holds = if is_brave { solver.is_true(literal) } else { solver.is_false(literal) }
+        if literal.is_flagged() == is_brave || holds {
+            literal = if is_brave { literal.flagged() } else { literal.unflagged() }
+            solver.enumeration.consequences[i] = literal
+            mark = 0
+        } else if level > 0 {
+            solver.enumeration.solution.push(literal.flip_if(!is_brave))
+        }
+        if literal.is_flagged() { mark = mark | literal.true_value() }
+        let variable = literal.variable()
+        solver.model[variable] = (solver.model[variable].to_u32() | mark).to_u8()
+    }
+}
+
+fn Solver.add_consequence_clause(mut solver: Solver) -> bool {
+    if solver.enumeration.solution.is_empty() { return true }
+    let literals = std.mem.take(mut solver.enumeration.solution)
+    let created = solver.create_clause(mut literals, info_of(TYPE_OTHER), CLAUSE_EXPLICIT | CLAUSE_NO_ADD)
+    if !created.reference.is_none() { solver.keep_only_locked(created.reference) }
+    created.is_ok()
+}
+
+/// Each clause makes the ones before it redundant.
+fn Solver.keep_only_locked(mut solver: Solver, added: Reference) {
+    while !solver.enumeration.nogoods.is_empty() {
+        let last = solver.enumeration.nogoods[solver.enumeration.nogoods.len() - 1]
+        if is_clause_locked(solver, last) { break }
+        destroy_constraint(mut solver, last, true)
+        solver.enumeration.nogoods.truncate(solver.enumeration.nogoods.len() - 1)
+    }
+    solver.enumeration.nogoods.push(added)
+}
+
+// Asking for one candidate after the other.
+
+fn Solver.is_query_open(solver: Solver, literal: Literal) -> bool {
+    solver.enumeration.query_values[literal.variable()].to_u32() & open_mark(literal) != 0
+}
+
+fn Solver.set_query_value(mut solver: Solver, literal: Literal, value: u32) {
+    solver.enumeration.query_values[literal.variable()] = value.to_u8()
+}
+
+fn Solver.open_query(mut solver: Solver, literal: Literal) {
+    solver.set_query_value(literal, open_mark(literal) | literal.true_value())
+}
+
+fn Solver.fix_query(mut solver: Solver, literal: Literal) { solver.set_query_value(literal, literal.true_value()) }
+
+fn Solver.commit_query_model(mut solver: Solver) {
+    let query = solver.enumeration.query
+    assert solver.is_false(query)
+    let candidates = std.mem.take(mut solver.enumeration.consequences)
+    let kept: Vec<Literal> = []
+    if query.is_sentinel() {
+        solver.fix_query(query.not())
+        for literal in candidates {
+            if !solver.is_true(literal) { continue }
+            if solver.level_of(literal) == 0 {
+                solver.fix_query(literal)
+            } else {
+                solver.open_query(literal)
+                kept.push(literal)
+            }
+        }
+    } else {
+        let level = solver.level_of(query)
+        solver.set_query_value(query, 0)
+        for literal in candidates {
+            if !solver.is_query_open(literal) { continue }
+            if !solver.is_true(literal) {
+                solver.set_query_value(literal, 0)
+            } else if solver.level_of(literal) < level {
+                solver.fix_query(literal)
+            } else {
+                kept.push(literal)
+            }
+        }
+    }
+    solver.enumeration.consequences = move kept
+    solver.model = solver.enumeration.query_values.clone()
+}
+
+/// No answer without the candidate, so it is a consequence.
+fn Solver.commit_query_conflict(mut solver: Solver) {
+    let query = solver.enumeration.query
+    assert solver.is_false(query)
+    let is_proven = !query.is_sentinel() && solver.has_conflict() && !solver.has_stop_conflict()
+    if !solver.leave_query() || !is_proven || !solver.is_query_open(query) { return }
+    assert solver.level() == solver.root_level
+    solver.fix_query(query)
+    solver.update_candidates()
+    solver.model = solver.enumeration.query_values.clone()
+}
+
+fn Solver.leave_query(mut solver: Solver) -> bool {
+    let query = solver.enumeration.query
+    if !solver.is_false(query) || query == LITERAL_FALSE { return solver.pop_root_level(0) }
+    solver.pop_root_level(solver.root_level - solver.level_of(query) + 1)
+}
+
+/// Removes candidates that are decided on the root level.
+fn Solver.update_candidates(mut solver: Solver) {
+    let i: u64 = 0
+    while i < solver.enumeration.consequences.len() {
+        let literal = solver.enumeration.consequences[i]
+        if solver.is_free(literal) && solver.is_query_open(literal) {
+            i += 1
+            continue
+        }
+        if solver.is_true(literal) {
+            solver.fix_query(literal)
+        } else if solver.is_query_open(literal) {
+            solver.set_query_value(literal, 0)
+        }
+        let last = solver.enumeration.consequences.len() - 1
+        solver.enumeration.consequences[i] = solver.enumeration.consequences[last]
+        solver.enumeration.consequences.truncate(last)
+    }
+}
+
+fn Solver.ask_next(mut solver: Solver) -> bool {
+    let is_answered = !solver.is_query_open(solver.enumeration.query)
+    if !is_answered && !solver.is_free(solver.enumeration.query) { return true }
+    if !solver.leave_query() { return false }
+    assert solver.level() == solver.root_level
+    if is_answered {
+        solver.update_candidates()
+        if solver.enumeration.consequences.is_empty() {
+            solver.enumeration.query = LITERAL_FALSE
+            return solver.force(LITERAL_FALSE, because_of(REFERENCE_ENUMERATION))
+        }
+        solver.enumeration.query = solver.select_from(solver.enumeration.consequences)
+    }
+    solver.push_root(solver.enumeration.query.not())
+}

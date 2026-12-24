@@ -1,0 +1,702 @@
+/// The logic program as preprocessing sees it: atoms, bodies and disjunctions, and the edges between them.
+namespace clok.solve
+
+/// A constant truth value of a node: `VALUE_FREE`, `VALUE_TRUE`, `VALUE_FALSE` or this, which means true but not
+/// necessarily founded.
+pub const VALUE_WEAK_TRUE: u32 = 3
+
+pub const NODE_NONE: u32 = (1 << 28) - 1
+pub const COMPONENT_NONE: u32 = (1 << 27) - 1
+/// What a node without a variable has. A node that is false for good looks the same.
+const LITERAL_NONE: Literal = LITERAL_FALSE
+
+const NODE_ATOM: u32 = 0
+const NODE_BODY: u32 = 1
+const NODE_DISJUNCTION: u32 = 2
+
+const EDGE_NORMAL: u32 = 0
+/// Part of the translation of a disjunction, and not of the program.
+const EDGE_GAMMA: u32 = 1
+const EDGE_CHOICE: u32 = 2
+const EDGE_GAMMA_CHOICE: u32 = 3
+
+/// `node << 4 | kind of the node << 2 | EDGE_*`
+@derive(Copy)
+struct Edge { code: u32 }
+
+const NO_EDGE: Edge = Edge { code: 0xFFFF_FFFF }
+
+@inline
+fn edge_to_atom(atom: u32, kind: u32) -> Edge { Edge { code: atom << 4 | kind } }
+
+@inline
+fn edge_to_body(body: u32, kind: u32) -> Edge { Edge { code: body << 4 | NODE_BODY << 2 | kind } }
+
+@inline
+fn edge_to_disjunction(disjunction: u32, kind: u32) -> Edge {
+    Edge { code: disjunction << 4 | NODE_DISJUNCTION << 2 | kind }
+}
+
+@inline
+fn Edge.node(edge: Edge) -> u32 { edge.code >> 4 }
+
+@inline
+fn Edge.kind(edge: Edge) -> u32 { edge.code & 3 }
+
+@inline
+fn Edge.is_choice(edge: Edge) -> bool { edge.code & 2 != 0 }
+
+@inline
+fn Edge.is_normal(edge: Edge) -> bool { edge.code & 2 == 0 }
+
+@inline
+fn Edge.is_gamma(edge: Edge) -> bool { edge.code & 1 != 0 }
+
+@inline
+fn Edge.is_atom(edge: Edge) -> bool { edge.code >> 2 & 3 == NODE_ATOM }
+
+@inline
+fn Edge.is_body(edge: Edge) -> bool { edge.code >> 2 & 3 == NODE_BODY }
+
+@inline
+fn Edge.is_disjunction(edge: Edge) -> bool { edge.code >> 2 & 3 == NODE_DISJUNCTION }
+
+/// What atoms, bodies and disjunctions have in common.
+@derive(Copy)
+struct Node {
+    literal: Literal = LITERAL_NONE
+    /// Of an equivalent node: the one that takes its place, or `NODE_NONE` if the node just went away.
+    id: u32
+    value: u32 = VALUE_FREE
+    is_equivalent: bool = false
+    is_seen: bool = false
+    ignores_component: bool = false
+}
+
+@inline
+fn Node.is_relevant(node: Node) -> bool { !node.is_equivalent }
+
+/// Whether another node takes its place.
+@inline
+fn Node.is_merged(node: Node) -> bool { node.is_equivalent && node.id != NODE_NONE }
+
+@inline
+fn Node.is_removed(node: Node) -> bool { node.is_equivalent && node.id == NODE_NONE }
+
+@inline
+fn Node.has_variable(node: Node) -> bool { node.literal.code != LITERAL_NONE.code }
+
+/// The literal that holds because of the value.
+fn Node.true_literal(node: Node) -> Literal {
+    if node.value == VALUE_FREE { return LITERAL_TRUE }
+    node.literal.flip_if(node.value == VALUE_FALSE)
+}
+
+fn Node.set_equivalent(mut node: Node, id: u32) {
+    node.id = id
+    node.is_equivalent = true
+    node.is_seen = true
+}
+
+fn Node.mark_removed(mut node: Node) {
+    if !node.is_merged() { node.set_equivalent(NODE_NONE) }
+}
+
+fn Node.clear_literal(mut node: Node, clears_value: bool) {
+    node.literal = LITERAL_NONE
+    if clears_value { node.value = VALUE_FREE }
+}
+
+/// False if the node has the opposite value already.
+fn Node.assign(mut node: Node, value: u32, is_never_weak: bool) -> bool {
+    let next = if value == VALUE_WEAK_TRUE && is_never_weak { VALUE_TRUE } else { value }
+    if node.value == VALUE_FREE || node.value == next || (node.value == VALUE_WEAK_TRUE && next == VALUE_TRUE) {
+        node.value = next
+        return true
+    }
+    next == VALUE_WEAK_TRUE && node.value == VALUE_TRUE
+}
+
+/// Whether an atom is external. Above `FREEZE_NONE` the value of the external plus one.
+const FREEZE_NONE: u32 = 0
+const FREEZE_FREE: u32 = 1
+const FREEZE_TRUE: u32 = 2
+const FREEZE_FALSE: u32 = 3
+
+/// An atom or a disjunction.
+@derive(Copy)
+struct Head {
+    node: Node
+    /// Of an atom: its strongly connected component. Of an equivalent atom: the atom whose negation its complement is.
+    component: u32 = COMPONENT_NONE
+    /// Whether something that was reached from the facts supports it.
+    is_upper: bool = false
+    /// Whether the supports may be redundant.
+    is_dirty: bool = false
+    freeze: u32 = FREEZE_NONE
+    /// Of a disjunction: its atoms in `disjunction_atoms`, sorted.
+    atoms_start: u32 = 0
+    atoms_len: u32 = 0
+}
+
+@inline
+fn Head.is_frozen(head: Head) -> bool { head.freeze != FREEZE_NONE }
+
+const BODY_NORMAL: u32 = 0
+const BODY_COUNT: u32 = 1
+const BODY_SUM: u32 = 2
+
+@derive(Copy)
+struct Body {
+    node: Node
+    kind: u32
+    /// In `goals`. The positive ones come first.
+    goals_start: u32
+    len: u32
+    /// In `weights`, only of a sum.
+    weights_start: u32 = 0
+    /// Only of a count or a sum, as is `weight_sum`.
+    bound: i32 = 0
+    weight_sum: i32 = 0
+    /// How much weight of supported positive goals is still missing.
+    unsupported: i32 = 0
+    is_dirty: bool = false
+    is_heads_dirty: bool = false
+    /// Once there were three heads.
+    is_large: bool = false
+    /// Something other than a rule needs it.
+    is_frozen: bool = false
+}
+
+// What `atom_states` knows about an atom.
+const ATOM_IN_BODY: u32 = 1
+const ATOM_IN_BODY_NEGATED: u32 = 2
+const ATOM_IN_HEAD: u32 = 4
+const ATOM_IN_CHOICE: u32 = 8
+const ATOM_IN_DISJUNCTION: u32 = 16
+const ATOM_RULE_MASK: u32 = 31
+const ATOM_FACT: u32 = 32
+const ATOM_FALSE: u32 = 64
+const ATOM_SIMPLIFY_MASK: u32 = 127
+const ATOM_HAS_HEURISTIC: u32 = 128
+
+/// Counts for `--stats`, before and after the translation of rules.
+@derive(Copy)
+pub struct ProgramStatistics {
+    pub atoms: u32 = 0
+    pub auxiliary_atoms: u32 = 0
+    pub disjunctions: [u32; 2] = [0, 0]
+    /// By the kind of the body.
+    pub bodies: [i32; 3] = [0, 0, 0]
+    pub bodies_translated: [i32; 3] = [0, 0, 0]
+    /// By `RULE_*`.
+    pub rules: [i32; 5] = [0, 0, 0, 0, 0]
+    pub rules_translated: [i32; 5] = [0, 0, 0, 0, 0]
+    pub atom_equivalences: u32 = 0
+    pub body_equivalences: u32 = 0
+    pub other_equivalences: u32 = 0
+    pub components: u32 = 0
+    pub components_non_hcf: u32 = 0
+    /// Nobody looked for components.
+    pub has_no_components: bool = false
+    pub gammas: u32 = 0
+    pub unfounded_nodes: u32 = 0
+}
+
+pub const RULE_NORMAL: u32 = 0
+pub const RULE_CHOICE: u32 = 1
+pub const RULE_MINIMIZE: u32 = 2
+pub const RULE_EDGE: u32 = 3
+pub const RULE_HEURISTIC: u32 = 4
+
+/// A rule between its simplification and its place in the graph.
+struct Draft {
+    is_choice: bool = false
+    head: Vec<u32>
+    kind: u32 = BODY_NORMAL
+    bound: i32 = 0
+    goals: Vec<Literal>
+    /// As many as `goals`, if the rule is not normal.
+    weights: Vec<i32>
+    hash: u32 = 0
+    positive_len: u32 = 0
+    /// An equal body, or `NODE_NONE`.
+    body: u32 = NODE_NONE
+}
+
+@derive(Copy)
+struct MinimizeLiteral {
+    literal: Literal
+    weight: i32
+}
+
+struct MinimizeGroup {
+    priority: i32
+    literals: Vec<MinimizeLiteral>
+}
+
+/// Stands for a conjunction: a literal over atoms, or a body.
+@derive(Copy)
+struct Condition { code: u32 }
+
+const CONDITION_BODY: u32 = 1 << 31
+const CONDITION_TRUE: Condition = Condition { code: 0 }
+const CONDITION_FALSE: Condition = Condition { code: 0xFFFF_FFFF }
+
+@derive(Copy)
+struct Show {
+    condition: Condition
+    /// In the order of the program.
+    output: u32
+}
+
+@derive(Copy)
+struct HeuristicRule {
+    atom: u32
+    modifier: u32
+    bias: i32
+    priority: u32
+    condition: Condition
+}
+
+@derive(Copy)
+struct EdgeRule {
+    source: i32
+    target: i32
+    condition: Condition
+}
+
+@derive(Copy)
+struct ExternalAtom {
+    atom: u32
+    value: u32
+}
+
+pub struct LogicProgram {
+    options: ProgramOptions
+    pub statistics: ProgramStatistics = ProgramStatistics {}
+    is_translated: bool = false
+    pub has_conflict: bool = false
+    /// Why the program can not be solved at all, for example because of an overflow.
+    pub failure: str = ""
+    /// No rule can be added, because preprocessing is under way or done.
+    is_frozen: bool = false
+    is_theory: bool = false
+
+    /// Atom 0 is always true.
+    atoms: Vec<Head>
+    /// By atom, `ATOM_*`.
+    atom_states: Vec<u8>
+    bodies: Vec<Body>
+    disjunctions: Vec<Head>
+    goals: Vec<Literal>
+    weights: Vec<i32>
+    disjunction_atoms: Vec<u32>
+    /// By atom and by disjunction: edges to what can derive it.
+    atom_supports: Lists
+    disjunction_supports: Lists
+    /// By atom: a literal per body it occurs in, whose variable is the body and whose sign is that of the goal.
+    atom_uses: Lists
+    /// By body: edges to what it derives.
+    body_heads: Lists
+    body_index: HashIndex
+    disjunction_index: HashIndex
+
+    draft: Draft
+    /// Rules that need a translation.
+    extended: RuleBatch
+    minimizes: Vec<MinimizeGroup>
+    shows: Vec<Show>
+    projections: Vec<u32>
+    has_projection: bool = false
+    externals: Vec<ExternalAtom>
+    /// External atoms that no rule defines.
+    frozen_atoms: Vec<u32>
+    assumptions: Vec<Literal>
+    heuristics: Vec<HeuristicRule>
+    edges: Vec<EdgeRule>
+    /// Atoms of the theory, which are external unless a rule defines them.
+    theory_atoms: Vec<u32>
+
+    /// Bodies without unsupported positive goals.
+    supported: Vec<u32>
+    /// Atoms with a new value.
+    changed: Vec<u32>
+    /// Atoms in cycles, component by component.
+    component_atoms: Vec<u32>
+    /// Components that can not be shifted, sorted.
+    non_hcf_components: Vec<u32>
+
+    /// By variable, `VARIABLE_*`.
+    pub variables: Vec<u8>
+
+    // The search for equivalences.
+    follow: Vec<u32>
+    /// By body: how many of its goals have a variable.
+    body_known: Vec<u32>
+    body_flags: Vec<u8>
+    /// By literal: the first atom that got it.
+    literal_atoms: Vec<u32>
+}
+
+/// By default as clingo has them.
+@derive(Copy)
+pub struct ProgramOptions {
+    /// Passes that look for equivalences. 0 does not look at all.
+    pub equivalence_passes: u32 = 3
+    pub is_depth_first: bool = false
+    pub propagates_back: bool = false
+    pub translation: u32 = TRANSLATE_DYNAMIC
+    pub is_supported_models: bool = false
+    pub ignores_components: bool = false
+    pub has_gamma: bool = true
+    /// Leaves out atoms that start with `_`.
+    pub hides_auxiliary: bool = false
+}
+
+// Which extended rules to translate into normal ones, in the order of `--trans-ext`.
+pub const TRANSLATE_NONE: u32 = 0
+pub const TRANSLATE_ALL: u32 = 1
+pub const TRANSLATE_CHOICE: u32 = 2
+pub const TRANSLATE_CARDINALITY: u32 = 3
+pub const TRANSLATE_WEIGHT: u32 = 4
+pub const TRANSLATE_COMPONENTS: u32 = 5
+pub const TRANSLATE_NON_HCF: u32 = 6
+pub const TRANSLATE_CONSTRAINTS: u32 = 7
+pub const TRANSLATE_DYNAMIC: u32 = 8
+
+pub fn LogicProgram.new(options: ProgramOptions) -> LogicProgram {
+    let draft = Draft { head: [], goals: [], weights: [] }
+    let program = LogicProgram {
+        options, atoms: [], atom_states: [], bodies: [], disjunctions: [], goals: [], weights: [], disjunction_atoms: []
+        atom_supports: Lists.new(), disjunction_supports: Lists.new(), atom_uses: Lists.new(), body_heads: Lists.new()
+        body_index: HashIndex.new(), disjunction_index: HashIndex.new(), draft, extended: RuleBatch.new()
+        minimizes: [], shows: [], projections: [], externals: [], frozen_atoms: [], assumptions: [], heuristics: []
+        edges: [], theory_atoms: [], supported: [], changed: [], component_atoms: [], non_hcf_components: []
+        variables: [], follow: [], body_known: [], body_flags: [], literal_atoms: []
+    }
+    if options.is_supported_models { program.options.ignores_components = true }
+    let truth = program.new_variable(VARIABLE_FROZEN)
+    assert truth == 0
+    let atom = program.new_atom()
+    assert atom == 0
+    program.atom_states[0] = ATOM_FACT.to_u8()
+    program.atoms[0].node.ignores_component = true
+    program.atoms[0].node.value = VALUE_TRUE
+    program.atoms[0].node.literal = LITERAL_TRUE
+    program.atoms[0].is_upper = true
+    program
+}
+
+// Pass 1: atoms.
+
+fn LogicProgram.new_atom(mut program: LogicProgram) -> u32 {
+    assert !program.is_frozen
+    let atom = program.atoms.len().to_u32()
+    assert atom < NODE_NONE
+    program.atoms.push(Head { node: Node { id: atom } })
+    program.atom_supports.resize(atom + 1)
+    program.atom_uses.resize(atom + 1)
+    if program.atom_states.len() <= atom { program.atom_states.push(0) }
+    atom
+}
+
+/// The atom in whose place `atom` stands, after creating all atoms up to it.
+fn LogicProgram.resize(mut program: LogicProgram, atom: u32) -> u32 {
+    while program.atoms.len() <= atom {
+        let created = program.new_atom()
+        assert created <= atom
+    }
+    program.root_atom(atom)
+}
+
+fn LogicProgram.root_atom(mut program: LogicProgram, atom: u32) -> u32 {
+    if !program.atoms[atom].node.is_merged() { return atom }
+    let root = program.atoms[atom].node.id
+    while program.atoms[root].node.is_merged() {
+        assert root != program.atoms[root].node.id
+        root = program.atoms[root].node.id
+        program.atoms[atom].node.id = root
+    }
+    root
+}
+
+fn LogicProgram.root_body(mut program: LogicProgram, body: u32) -> u32 {
+    if !program.bodies[body].node.is_merged() { return body }
+    let root = program.bodies[body].node.id
+    while program.bodies[root].node.is_merged() {
+        assert root != program.bodies[root].node.id
+        root = program.bodies[root].node.id
+        program.bodies[body].node.id = root
+    }
+    root
+}
+
+@inline
+fn LogicProgram.has_atom_state(program: LogicProgram, atom: u32, mask: u32) -> bool {
+    atom < program.atom_states.len() && program.atom_states[atom].to_u32() & mask != 0
+}
+
+fn LogicProgram.set_atom_state(mut program: LogicProgram, atom: u32, mask: u32) {
+    while program.atom_states.len() <= atom { program.atom_states.push(0) }
+    program.atom_states[atom] = (program.atom_states[atom].to_u32() | mask).to_u8()
+}
+
+fn LogicProgram.clear_atom_state(mut program: LogicProgram, atom: u32, mask: u32) {
+    if atom >= program.atom_states.len() { return }
+    program.atom_states[atom] = (program.atom_states[atom].to_u32() & (255 ^ mask)).to_u8()
+}
+
+@inline
+fn body_state_of(goal: Literal) -> u32 { if goal.is_negative() { ATOM_IN_BODY_NEGATED } else { ATOM_IN_BODY } }
+
+@inline
+fn head_state_of(edge: Edge) -> u32 {
+    if !edge.is_atom() { return ATOM_IN_DISJUNCTION }
+    if edge.is_choice() { ATOM_IN_CHOICE } else { ATOM_IN_HEAD }
+}
+
+@inline
+fn LogicProgram.is_goal_marked(program: LogicProgram, goal: Literal) -> bool {
+    program.has_atom_state(goal.variable(), body_state_of(goal))
+}
+
+@inline
+fn LogicProgram.mark_goal(mut program: LogicProgram, goal: Literal) {
+    program.set_atom_state(goal.variable(), body_state_of(goal))
+}
+
+@inline
+fn LogicProgram.unmark_goal(mut program: LogicProgram, goal: Literal) {
+    program.clear_atom_state(goal.variable(), body_state_of(goal))
+}
+
+/// Whether the atom is true without any condition.
+fn LogicProgram.is_fact(mut program: LogicProgram, atom: u32) -> bool {
+    if program.has_atom_state(program.root_atom(atom), ATOM_FACT) { return true }
+    if program.atoms[atom].node.value != VALUE_TRUE { return false }
+    for i in 0..program.atom_supports.len(atom) {
+        let support = Edge { code: program.atom_supports.at(atom, i) }
+        if support.is_body() && support.is_normal() && program.bound_of(support.node()) == 0 { return true }
+    }
+    false
+}
+
+// Pass 2: heads of either kind. An edge names the head.
+
+@inline
+fn LogicProgram.head(program: LogicProgram, edge: Edge) -> Head {
+    if edge.is_atom() { program.atoms[edge.node()] } else { program.disjunctions[edge.node()] }
+}
+
+@inline
+fn LogicProgram.set_head(mut program: LogicProgram, edge: Edge, head: Head) {
+    if edge.is_atom() { program.atoms[edge.node()] = head } else { program.disjunctions[edge.node()] = head }
+}
+
+@inline
+fn LogicProgram.supports_len(program: LogicProgram, edge: Edge) -> u32 {
+    if edge.is_atom() { program.atom_supports.len(edge.node()) } else { program.disjunction_supports.len(edge.node()) }
+}
+
+@inline
+fn LogicProgram.support(program: LogicProgram, edge: Edge, index: u32) -> Edge {
+    let code = if edge.is_atom() {
+        program.atom_supports.at(edge.node(), index)
+    } else {
+        program.disjunction_supports.at(edge.node(), index)
+    }
+    Edge { code }
+}
+
+/// The body or disjunction at the other end of a support.
+@inline
+fn LogicProgram.support_node(program: LogicProgram, edge: Edge) -> Node {
+    if edge.is_body() { return program.bodies[edge.node()].node }
+    assert edge.is_disjunction()
+    program.disjunctions[edge.node()].node
+}
+
+fn LogicProgram.set_support_seen(mut program: LogicProgram, edge: Edge, is_seen: bool) {
+    if edge.is_body() {
+        program.bodies[edge.node()].node.is_seen = is_seen
+    } else {
+        program.disjunctions[edge.node()].node.is_seen = is_seen
+    }
+}
+
+@inline
+fn LogicProgram.disjunction_atom(program: LogicProgram, disjunction: u32, index: u32) -> u32 {
+    assert index < program.disjunctions[disjunction].atoms_len
+    program.disjunction_atoms[program.disjunctions[disjunction].atoms_start + index]
+}
+
+// Pass 3: bodies.
+
+@inline
+fn LogicProgram.goal(program: LogicProgram, body: u32, index: u32) -> Literal {
+    assert index < program.bodies[body].len
+    program.goals[program.bodies[body].goals_start + index]
+}
+
+@inline
+fn LogicProgram.weight(program: LogicProgram, body: u32, index: u32) -> i32 {
+    if program.bodies[body].kind != BODY_SUM { return 1 }
+    program.weights[program.bodies[body].weights_start + index]
+}
+
+@inline
+fn LogicProgram.bound_of(program: LogicProgram, body: u32) -> i32 {
+    let entry = program.bodies[body]
+    if entry.kind == BODY_NORMAL { entry.len.cast_signed() } else { entry.bound }
+}
+
+@inline
+fn LogicProgram.weight_sum_of(program: LogicProgram, body: u32) -> i32 {
+    let entry = program.bodies[body]
+    if entry.kind == BODY_SUM { entry.weight_sum } else { entry.len.cast_signed() }
+}
+
+@inline
+fn LogicProgram.head_edge(program: LogicProgram, body: u32, index: u32) -> Edge {
+    Edge { code: program.body_heads.at(body, index) }
+}
+
+@inline
+fn LogicProgram.is_supported(program: LogicProgram, body: u32) -> bool { program.bodies[body].unsupported <= 0 }
+
+/// Whether the first goal is negative, or there is none: then no cycle goes through the body.
+fn LogicProgram.is_acyclic(program: LogicProgram, body: u32) -> bool {
+    program.bodies[body].len == 0 || program.goal(body, 0).is_negative()
+}
+
+/// The index of the first goal with this literal of the solver.
+fn LogicProgram.find_goal(program: LogicProgram, body: u32, literal: Literal) -> u32 {
+    let len = program.bodies[body].len
+    for i in 0..len {
+        let goal = program.goal(body, i)
+        if program.atoms[goal.variable()].node.literal.flip_if(goal.is_negative()) == literal { return i }
+    }
+    assert false
+}
+
+// Pass 4: variables.
+
+fn LogicProgram.new_variable(mut program: LogicProgram, flags: u32) -> u32 {
+    let variable = program.variables.len().to_u32()
+    assert variable < VARIABLES_MAX
+    program.variables.push(flags.to_u8())
+    variable
+}
+
+@inline
+fn LogicProgram.is_marked(program: LogicProgram, literal: Literal) -> bool {
+    program.variables[literal.variable()].to_u32() & literal.true_value() != 0
+}
+
+@inline
+fn LogicProgram.mark(mut program: LogicProgram, literal: Literal) {
+    let variable = literal.variable()
+    program.variables[variable] = (program.variables[variable].to_u32() | literal.true_value()).to_u8()
+}
+
+/// Of both signs.
+@inline
+fn LogicProgram.unmark(mut program: LogicProgram, variable: u32) {
+    program.variables[variable] = (program.variables[variable].to_u32() & 0xFC).to_u8()
+}
+
+fn LogicProgram.set_variable_flag(mut program: LogicProgram, variable: u32, flag: u32) {
+    program.variables[variable] = (program.variables[variable].to_u32() | flag).to_u8()
+}
+
+// Pass 5: finding nodes by a hash.
+
+/// Several values per hash. Those that came last are found first.
+struct HashIndex {
+    /// A power of two of them; the entry that came last, or `NODE_NONE`.
+    buckets: Vec<u32>
+    entries: Vec<HashEntry>
+}
+
+@derive(Copy)
+struct HashEntry {
+    hash: u32
+    /// `NODE_NONE` after its removal.
+    value: u32
+    next: u32
+}
+
+fn HashIndex.new() -> HashIndex { HashIndex { buckets: Vec.filled(64, NODE_NONE), entries: [] } }
+
+fn HashIndex.clear(mut index: HashIndex) {
+    index.buckets = Vec.filled(64, NODE_NONE)
+    index.entries = []
+}
+
+@inline
+fn HashIndex.bucket_of(index: HashIndex, hash: u32) -> u32 { hash & (index.buckets.len() - 1).to_u32() }
+
+/// The first entry with this hash at or after `entry`.
+fn HashIndex.next_match(index: HashIndex, entry: u32, hash: u32) -> u32 {
+    let at = entry
+    while at != NODE_NONE && index.entries[at].hash != hash { at = index.entries[at].next }
+    at
+}
+
+fn HashIndex.first(index: HashIndex, hash: u32) -> u32 {
+    index.next_match(index.buckets[index.bucket_of(hash)], hash)
+}
+
+fn HashIndex.after(index: HashIndex, entry: u32, hash: u32) -> u32 {
+    index.next_match(index.entries[entry].next, hash)
+}
+
+fn HashIndex.insert(mut index: HashIndex, hash: u32, value: u32) {
+    if index.entries.len() >= index.buckets.len() { index.rebuild() }
+    let bucket = index.bucket_of(hash)
+    index.entries.push(HashEntry { hash, value, next: index.buckets[bucket] })
+    index.buckets[bucket] = (index.entries.len() - 1).to_u32()
+}
+
+priv fn HashIndex.rebuild(mut index: HashIndex) {
+    let entries = std.mem.take(mut index.entries)
+    index.buckets = Vec.filled(index.buckets.len() * 4, NODE_NONE)
+    for entry in entries {
+        if entry.value == NODE_NONE { continue }
+        let bucket = index.bucket_of(entry.hash)
+        index.entries.push(HashEntry { hash: entry.hash, value: entry.value, next: index.buckets[bucket] })
+        index.buckets[bucket] = (index.entries.len() - 1).to_u32()
+    }
+}
+
+fn HashIndex.remove(mut index: HashIndex, hash: u32, value: u32) {
+    let bucket = index.bucket_of(hash)
+    let previous = NODE_NONE
+    let at = index.buckets[bucket]
+    while at != NODE_NONE && (index.entries[at].hash != hash || index.entries[at].value != value) {
+        previous = at
+        at = index.entries[at].next
+    }
+    if at == NODE_NONE { return }
+    index.entries[at].value = NODE_NONE
+    if previous == NODE_NONE {
+        index.buckets[bucket] = index.entries[at].next
+    } else {
+        index.entries[previous].next = index.entries[at].next
+    }
+}
+
+@overflow(wrap)
+fn hash_of(goal: Literal) -> u32 {
+    let key = goal.id()
+    key = (key ^ U32_MAX) + (key << 15)
+    key = key ^ key >> 11
+    key += key << 3
+    key = key ^ key >> 5
+    key += key << 10
+    key ^ key >> 16
+}
+
+@overflow(wrap)
+fn add_hashes(left: u32, right: u32) -> u32 { left + right }

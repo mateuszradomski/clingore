@@ -1,0 +1,282 @@
+/// Solving a ground program: from the statements to one answer after the other.
+namespace clok.solve
+
+pub struct Options {
+    pub settings: Settings = Settings {}
+    pub program: ProgramOptions = ProgramOptions {}
+    pub enumeration: EnumerationOptions = EnumerationOptions {}
+    /// Costs of answers must not exceed this, by priority. May be shorter than there are priorities.
+    pub bound: Vec<i64>
+    /// Stop at the first answer that is at least this good.
+    pub bound_to_stop: Vec<i64>
+    pub limits: SolveLimits = SolveLimits {}
+    /// How many decisions may pass without an event. 0 is no limit.
+    pub pause_steps: u32 = 0
+}
+
+pub fn Options.new() -> Options { Options { bound: [], bound_to_stop: [] } }
+
+/// What `Solving.next` can report.
+pub const EVENT_MODEL: u32 = 0
+/// The lower bound of the costs or the known consequences changed without a model.
+pub const EVENT_PROGRESS: u32 = 1
+pub const EVENT_END: u32 = 2
+/// `Options.pause_steps` is over. Call `next` to go on, or `stop`.
+pub const EVENT_PAUSE: u32 = 3
+
+pub const RESULT_UNKNOWN: u32 = 0
+pub const RESULT_SATISFIABLE: u32 = 1
+pub const RESULT_UNSATISFIABLE: u32 = 2
+
+/// One run of the solver. After `start`, call `next` until it returns `EVENT_END`, or call `stop`.
+pub struct Solving {
+    pub solver: Solver
+    pub problem: Problem
+    pub program_statistics: ProgramStatistics
+    /// Not empty if the program can not be solved at all.
+    pub failure: str
+    pub warnings: Vec<str>
+    /// Projection and consequences are about `problem.projections`, not about what is shown.
+    pub is_projection_explicit: bool
+
+    search: Search
+    limits: SolveLimits
+    pause_steps: u32
+    bound_to_stop: Vec<i64>
+    /// 0 is no limit.
+    models_max: u64
+    is_started: bool = false
+    is_over: bool = false
+    /// The solver does not know yet that the last model was taken.
+    is_model_pending: bool = false
+
+    /// Models that were reported. More than `solver.enumeration.models_len` if some only led to the optimum.
+    pub models_len: u64 = 0
+    pub optimal_len: u64 = 0
+    /// With `EVENT_PROGRESS`: consequences changed.
+    pub is_updated: bool = false
+    /// All answers were found, or proven not to exist.
+    pub is_exhausted: bool = false
+}
+
+pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving {
+    let program = load_program(ground, options.program)
+    let solver = Solver.new(options.settings)
+    let problem = Problem.new()
+    let warnings: Vec<str> = []
+    let failure = std.mem.take(mut program.failure)
+    let models_max: i64 = 0
+    if failure.is_empty() {
+        problem = program.translate_into(mut solver)
+        solver.attach_edges(problem.edges)
+        solver.prepare_objective(mut problem, options, mut warnings)
+        if !solver.has_conflict() {
+            solver.collect_domain_defaults(problem.shown)
+            let visible = visible_of(ground, problem)
+            models_max = solver.init_enumeration(options.enumeration, visible, problem.assumptions, mut warnings)
+            let _ = solver.finish_constraints()
+        } else {
+            solver.statistics = Statistics {}
+        }
+        failure = solver.failure()
+    }
+    let search = Search.new(mut solver)
+    let is_over = !failure.is_empty()
+    let is_projection_explicit = options.enumeration.is_projection_explicit(problem.has_projection)
+    Solving {
+        is_projection_explicit, solver, problem, program_statistics: program.statistics, failure, warnings, search, limits: options.limits, pause_steps: options.pause_steps
+        bound_to_stop: options.bound_to_stop.clone(), models_max: models_max.to_u64(), is_over
+    }
+}
+
+fn Solver.failure(solver: Solver) -> str {
+    if solver.has_overflow { return "Sum of weights is too large!" }
+    if solver.tester.has_unsupported { return "Extended bodies not supported - use '--trans-ext=weight'" }
+    ""
+}
+
+fn Solver.prepare_objective(mut solver: Solver, mut problem: Problem, options: Options, mut warnings: Vec<str>) {
+    let goal = options.enumeration.goal
+    if solver.has_conflict() || goal == GOAL_IGNORE { return }
+    let built = solver.build_objective(problem.objective)
+    let .Some(objective) = built else { return }
+    if !objective.set_mode(goal, options.bound) { problem.assumptions.push(LITERAL_FALSE) }
+    if goal == GOAL_ENUMERATE && options.bound.is_empty() {
+        warnings.push("opt-mode=enum: No bound given, optimize statement ignored.")
+    }
+    solver.attach_objective(move objective)
+}
+
+fn visible_of(ground: clok.program.Program, problem: Problem) -> Visible {
+    let visible = Visible {
+        literals: [], is_hidden: [], has_facts: !problem.facts.is_empty(), has_projection: problem.has_projection
+        projections: problem.projections.clone()
+    }
+    for shown in problem.shown {
+        let name = ground.text_of(ground.outputs[shown.output].name)
+        visible.literals.push(shown.literal)
+        visible.is_hidden.push(name.len() > 0 && name[0] == '_')
+    }
+    visible
+}
+
+/// Whether answers are consequences of all answer sets instead of single ones.
+pub fn Solving.has_consequences(solving: Solving) -> bool {
+    solving.solver.enumeration.options.finds_consequences() && !solving.solver.is_tentative()
+}
+
+pub fn Solving.is_optimum(solving: Solving) -> bool {
+    solving.has_costs() && (solving.is_exhausted || solving.solver.enumeration.is_optimal)
+}
+
+pub fn Solving.has_costs(solving: Solving) -> bool { solving.models_len > 0 && solving.solver.minimize.is_active }
+
+/// Whether there are costs that are not only a bound.
+pub fn Solving.has_optimization(solving: Solving) -> bool {
+    solving.solver.is_optimizing() || solving.solver.enumeration.is_optimal
+}
+
+pub fn Solving.has_lower_bound(solving: Solving) -> bool {
+    solving.has_optimization() && solving.solver.minimize.objective.lower[0] != 0
+}
+
+pub fn Solving.lower_bounds(solving: Solving) -> Vec<i64> {
+    let bounds: Vec<i64> = []
+    for i in 0..solving.solver.minimize.objective.levels_len() {
+        bounds.push(solving.solver.minimize.objective.lower[i] + solving.solver.minimize.objective.adjust[i])
+    }
+    bounds
+}
+
+/// Whether the last answer makes the literal true.
+@inline
+pub fn Solving.is_answered(solving: Solving, literal: Literal) -> bool {
+    solving.solver.enumeration.values[literal.variable()].to_u32() & literal.true_value() != 0
+}
+
+/// Whether the literal is a candidate for a consequence, but not decided.
+pub fn Solving.is_open(solving: Solving, literal: Literal) -> bool {
+    solving.solver.enumeration.values[literal.variable()].to_u32() & open_mark(literal) != 0
+}
+
+/// Whether the last answer makes the literal true for good.
+pub fn Solving.is_certain(solving: Solving, literal: Literal) -> bool {
+    if !solving.is_answered(literal) { return false }
+    let is_cautious = solving.has_consequences() && solving.solver.enumeration.options.mode != ENUMERATE_BRAVE
+    solving.solver.enumeration.is_definite || !is_cautious || !solving.is_open(literal)
+}
+
+pub fn Solving.result(solving: Solving) -> u32 {
+    if solving.models_len > 0 { return RESULT_SATISFIABLE }
+    if solving.is_exhausted { RESULT_UNSATISFIABLE } else { RESULT_UNKNOWN }
+}
+
+/// Runs until there is something to report.
+pub fn Solving.next(mut solving: Solving) -> u32 {
+    if solving.is_over { return EVENT_END }
+    if !solving.is_started && !solving.begin() { return EVENT_END }
+    if solving.is_model_pending {
+        if solving.is_enough() { return solving.stop() }
+        solving.is_model_pending = false
+        let _ = solving.solver.update_enumeration()
+    }
+    while true {
+        solving.solver.steps_until_pause = solving.pause_steps
+        let has_budget = solving.limits.conflicts > 0 && solving.limits.restarts > 0
+        let result = if has_budget {
+            solving.search.run(mut solving.solver, mut solving.limits, solving.solver.enumeration.reset_mode)
+        } else {
+            VALUE_FREE
+        }
+        if solving.solver.is_paused { return EVENT_PAUSE }
+        if solving.solver.has_overflow { solving.failure = solving.solver.failure() }
+        if result == VALUE_FREE || solving.solver.was_interrupted { return solving.finish(false) }
+        if result == VALUE_TRUE {
+            solving.take_model()
+            return EVENT_MODEL
+        }
+        let refuted = solving.solver.commit_conflict()
+        if refuted.has_more {
+            let has_news = refuted.is_updated || solving.solver.lower_bound != I64_MIN
+            solving.is_updated = refuted.is_updated
+            let _ = solving.solver.update_enumeration()
+            if has_news { return EVENT_PROGRESS }
+        } else if solving.solver.commit_complete() {
+            return solving.finish(true)
+        } else {
+            solving.solver.end_enumeration()
+            if !solving.solver.start_enumeration(solving.problem.assumptions) { return solving.finish(true) }
+        }
+    }
+    assert false
+}
+
+/// False if there is nothing to search for.
+fn Solving.begin(mut solving: Solving) -> bool {
+    solving.is_started = true
+    if solving.solver.has_conflict() {
+        solving.is_over = true
+        solving.is_exhausted = true
+        return false
+    }
+    if solving.limits.conflicts == 0 {
+        solving.is_over = true
+        return false
+    }
+    if solving.solver.start_enumeration(solving.problem.assumptions) {
+        solving.search = Search.new(mut solving.solver)
+        return true
+    }
+    let _ = solving.finish(true)
+    false
+}
+
+fn Solving.take_model(mut solving: Solving) {
+    solving.solver.commit_model()
+    solving.is_model_pending = true
+    solving.models_len += 1
+    if solving.solver.enumeration.is_optimal { solving.optimal_len += 1 }
+}
+
+/// Whether the caller wants no more answers after the last one.
+fn Solving.is_enough(solving: Solving) -> bool {
+    let is_counted = !solving.solver.is_tentative()
+    if is_counted && solving.models_max > 0 && solving.solver.enumeration.models_len >= solving.models_max { return true }
+    if solving.bound_to_stop.is_empty() || !solving.solver.is_optimizing() { return false }
+    let count = std.num.min(solving.bound_to_stop.len(), solving.solver.enumeration.costs.len())
+    for i in 0..count {
+        let cost = solving.solver.enumeration.costs[i]
+        if cost != solving.bound_to_stop[i] { return cost < solving.bound_to_stop[i] }
+    }
+    true
+}
+
+/// Ends the search where it is, between two events.
+pub fn Solving.interrupt(mut solving: Solving) {
+    if solving.is_over { return }
+    solving.is_over = true
+    solving.is_exhausted = false
+    if solving.is_started { let _ = solving.finish(false) }
+}
+
+/// Ends the search before it is complete.
+pub fn Solving.stop(mut solving: Solving) -> u32 {
+    if solving.is_over { return EVENT_END }
+    if !solving.is_started {
+        solving.is_over = true
+        return EVENT_END
+    }
+    // The last model was the only one if there was no decision.
+    solving.finish(solving.is_model_pending && solving.solver.level() == 0)
+}
+
+fn Solving.finish(mut solving: Solving, is_exhausted: bool) -> u32 {
+    solving.solver.end_enumeration()
+    if solving.models_len == 0 && !solving.solver.was_interrupted { solving.solver.replay(solving.problem.assumptions) }
+    solving.is_over = true
+    solving.is_exhausted = is_exhausted
+    if solving.models_len > 0 && solving.solver.enumeration.is_optimal && solving.optimal_len == 0 {
+        solving.optimal_len = 1
+    }
+    EVENT_END
+}

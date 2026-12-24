@@ -1,0 +1,566 @@
+/// Conflict analysis: resolves the conflict up to the first unique implication point and learns the clause.
+namespace clok.solve
+
+/// States of a variable during recursive minimization, relative to `Solver.epoch_open`.
+const EPOCH_OPEN: u32 = 0
+const EPOCH_REMOVABLE: u32 = 1
+const EPOCH_POISON: u32 = 2
+
+/// Goes back and learns a clause, or goes back a level if the backtrack level forbids that. False if search is over.
+pub fn Solver.resolve_conflict(mut solver: Solver) -> bool {
+    assert solver.has_conflict()
+    if solver.level() <= solver.root_level { return false }
+    if solver.level() == solver.backtrack_level { return solver.backtrack() }
+    let level = solver.level()
+    let target = solver.analyze_conflict()
+    solver.count_conflict(level, target)
+    if solver.limiter.is_active { solver.limiter.update(level, lbd_of(solver.learned_info)) }
+    let _ = solver.undo_until_with(target, UNDO_DEFAULT)
+    let learned = std.mem.take(mut solver.learned)
+    let created = solver.create_clause(mut learned, solver.learned_info, CLAUSE_NO_PREPARE)
+    solver.learned = move learned
+    created.is_ok()
+}
+
+fn Solver.count_conflict(mut solver: Solver, level: u32, target: u32) {
+    solver.statistics.analyzed += 1
+    let jump = (level - target).to_u64()
+    solver.statistics.jumps += 1
+    solver.statistics.jump_levels += jump
+    solver.statistics.jump_longest = std.num.max(solver.statistics.jump_longest, jump)
+    if target < solver.backtrack_level {
+        let done = (level - solver.backtrack_level).to_u64()
+        solver.statistics.bounded_jumps += 1
+        solver.statistics.bounded_levels += (solver.backtrack_level - target).to_u64()
+        solver.statistics.jump_longest_done = std.num.max(solver.statistics.jump_longest_done, done)
+        solver.statistics.bounded_longest = std.num.max(
+            solver.statistics.bounded_longest, (solver.backtrack_level - target).to_u64()
+        )
+    } else {
+        solver.statistics.jump_longest_done = solver.statistics.jump_longest
+    }
+}
+
+/// Goes back one level and flips its decision, until that works.
+pub fn Solver.backtrack(mut solver: Solver) -> bool {
+    while true {
+        if solver.level() == solver.root_level {
+            solver.set_stop_conflict()
+            return false
+        }
+        let flipped = solver.decision(solver.level()).not()
+        let _ = solver.undo_until_with(solver.level() - 1, UNDO_POP_PROJECTION)
+        solver.set_backtrack_level(solver.level(), UNDO_POP_BACKTRACK)
+        if solver.has_conflict() || !solver.force(flipped, NO_ANTECEDENT) { continue }
+        solver.add_implied(ImpliedLiteral { literal: flipped, level: solver.level(), antecedent: NO_ANTECEDENT })
+        return true
+    }
+    false
+}
+
+@inline
+fn Solver.has_level(solver: Solver, level: u32) -> bool { level > 0 && solver.levels[level - 1].is_marked }
+
+@inline
+fn Solver.set_level_mark(mut solver: Solver, level: u32, is_marked: bool) {
+    if level > 0 { solver.levels[level - 1].is_marked = is_marked }
+}
+
+/// Puts what makes `literal` true into `solver.conflict`.
+fn Solver.load_reason(mut solver: Solver, literal: Literal) {
+    let reason = std.mem.take(mut solver.conflict)
+    reason.clear()
+    solver.push_reason(solver.reason_of(literal), literal, mut reason, true)
+    solver.conflict = move reason
+}
+
+/// Adds the literals of `solver.conflict` to the clause.
+priv fn Solver.resolve_reason(mut solver: Solver, mut counts: Resolution) {
+    let level = solver.level()
+    for i in 0..solver.conflict.len() {
+        let literal = solver.conflict[i]
+        let literal_level = solver.level_of(literal)
+        if literal_level != 0 { counts.reason_len += 1 }
+        if solver.is_seen(literal.variable()) { continue }
+        assert solver.is_true(literal)
+        assert literal_level > 0
+        counts.resolvent_len += 1
+        solver.mark_seen(literal.variable())
+        if literal_level == level {
+            counts.on_level += 1
+        } else {
+            solver.learned.push(literal.not())
+            solver.set_level_mark(literal_level, true)
+        }
+    }
+}
+
+@derive(Copy)
+struct Resolution {
+    /// Literals of the conflict level that are not resolved yet.
+    on_level: u32 = 0
+    resolvent_len: u32 = 0
+    reason_len: u32 = 0
+}
+
+/// Fills `solver.learned`, whose first literal is implied on the level that comes back.
+priv fn Solver.analyze_conflict(mut solver: Solver) -> u32 {
+    let level = solver.level()
+    solver.order.undo_until(solver.assignment, solver.levels[level - 1].trail_start)
+    let counts = Resolution {}
+    let literal = LITERAL_TRUE
+    solver.learned.clear()
+    solver.learned.push(literal)
+    solver.bumped.clear()
+    let subsumed = NO_REFERENCE
+    let reason = NO_REFERENCE
+    let last = NO_REFERENCE
+    while true {
+        let resolvent_len_before = counts.resolvent_len
+        counts.reason_len = 0
+        solver.order.update_reason(solver.assignment, solver.conflict, literal)
+        solver.resolve_reason(mut counts)
+        if counts.resolvent_len != resolvent_len_before { subsumed = NO_REFERENCE }
+        if counts.reason_len != counts.resolvent_len { reason = NO_REFERENCE }
+        if solver.settings.otfs > 0 && (!reason.is_none() || !subsumed.is_none()) {
+            subsumed = solver.strengthen_reasons(subsumed, reason, literal, counts.on_level == 1)
+        }
+        assert counts.on_level > 0
+        while !solver.is_seen(solver.assignment.trail[solver.assignment.trail.len() - 1].variable()) {
+            solver.assignment.undo_last()
+        }
+        literal = solver.assignment.trail[solver.assignment.trail.len() - 1]
+        reason = solver.reason_of(literal).reference()
+        solver.clear_seen(literal.variable())
+        counts.on_level -= 1
+        if counts.on_level == 0 { break }
+        counts.resolvent_len -= 1
+        last = reason
+        solver.load_reason(literal)
+    }
+    solver.learned[0] = literal.not()
+    assert solver.level_of(literal) == level
+    let resolvent = solver.last_resolvent(subsumed, last)
+    solver.note_reason_lbd(literal)
+    solver.simplify_conflict_clause(resolvent)
+}
+
+/// A clause that the learned one may subsume.
+fn Solver.last_resolvent(solver: Solver, subsumed: Reference, last: Reference) -> Reference {
+    if !subsumed.is_none() { return clause_or_none(subsumed) }
+    if solver.settings.otfs <= 1 { return NO_REFERENCE }
+    if solver.learned.len() <= solver.conflict.len() + 1 { clause_or_none(last) } else { NO_REFERENCE }
+}
+
+@inline
+fn clause_or_none(reference: Reference) -> Reference {
+    if reference.kind() == KIND_CLAUSE { reference } else { NO_REFERENCE }
+}
+
+fn Solver.note_reason_lbd(mut solver: Solver, literal: Literal) {
+    if !solver.settings.bumps_by_lbd { return }
+    let info = info_of_constraint(solver, solver.reason_of(literal).reference())
+    if is_learnt(info) { solver.bumped.push(WeightedLiteral { literal, weight: lbd_of(info).to_i32() }) }
+}
+
+/// On-the-fly subsumption: resolving `subsumed` and `reason` over `literal` gave a clause that subsumes them, so
+/// that they can lose the literal. What is left of them, if it is still a clause.
+priv fn Solver.strengthen_reasons(
+    mut solver: Solver, subsumed: Reference, reason: Reference, literal: Literal, is_last: bool
+) -> Reference {
+    let left = clause_or_none(subsumed)
+    let right = clause_or_none(reason)
+    if !left.is_none() {
+        let result = strengthen_clause(mut solver, left, literal.not(), !is_last)
+        if !result.is_done {
+            left = NO_REFERENCE
+        } else if result.should_remove {
+            left = solver.remove_subsumed(left, 0)
+        }
+    }
+    if right.is_none() { return left }
+    let result = strengthen_clause(mut solver, right, literal, !is_last)
+    if !result.is_done {
+        right = NO_REFERENCE
+    } else if result.should_remove && solver.remove_subsumed(right, 0).is_none() {
+        if solver.reason_of(literal).reference() == right { solver.set_reason(literal, NO_ANTECEDENT) }
+        right = NO_REFERENCE
+    }
+    if !left.is_none() && !right.is_none() {
+        if !is_learnt(info_of_constraint(solver, left)) { std.mem.swap(mut left, mut right) }
+        let _ = solver.remove_subsumed(left, 0)
+    }
+    right
+}
+
+/// Removes a clause that `size` other literals make redundant, where 0 is for a clause that is not one any more.
+/// The clause itself if it has to stay.
+priv fn Solver.remove_subsumed(mut solver: Solver, reference: Reference, size: u64) -> Reference {
+    let is_learned = is_learnt(info_of_constraint(solver, reference))
+    if !is_learned && size > 3 { return reference }
+    let constraints = if is_learned {
+        std.mem.take(mut solver.learnts)
+    } else {
+        std.mem.take(mut solver.constraints)
+    }
+    let count = constraints.len()
+    let at: u64 = 0
+    while at < count && constraints[at] != reference { at += 1 }
+    let is_found = at < count
+    if is_found {
+        constraints.copy_within(at, at + 1, count - at - 1)
+        constraints.truncate(count - 1)
+    }
+    if is_learned { solver.learnts = move constraints } else { solver.constraints = move constraints }
+    if !is_found { return reference }
+    destroy_constraint(mut solver, reference, true)
+    NO_REFERENCE
+}
+
+/// The level to go back to.
+priv fn Solver.simplify_conflict_clause(mut solver: Solver, resolvent: Reference) -> u32 {
+    let removed: Vec<Literal> = []
+    let on_asserting = solver.minimize_learned(mut removed)
+    for literal in removed { solver.clear_seen(literal.variable()) }
+    if on_asserting == 1 && solver.settings.reverse_arcs > 0 { solver.resolve_reverse_arc() }
+    if !resolvent.is_none() { solver.subsume_resolvent(resolvent) }
+    let replacement = if solver.learned.len() <= solver.level() { REPLACE_NONE } else { solver.settings.replacement }
+    let target = solver.finalize_learned(replacement)
+    solver.bump_by_lbd()
+    for literal in removed { solver.set_level_mark(solver.level_of(literal), false) }
+    target
+}
+
+fn Solver.bump_by_lbd(mut solver: Solver) {
+    if solver.bumped.is_empty() { return }
+    let lbd = lbd_of(solver.learned_info).to_i32()
+    for bumped in solver.bumped {
+        if bumped.weight >= lbd { continue }
+        let factor: f64 = if bumped.weight <= 2 { 2.0 } else { 1.0 }
+        solver.order.bump(bumped.literal.variable(), factor)
+    }
+    solver.bumped.clear()
+}
+
+/// Removes the literals that the others imply. How many are from the level to go back to.
+priv fn Solver.minimize_learned(mut solver: Solver, mut removed: Vec<Literal>) -> u32 {
+    if solver.settings.is_minimization_recursive {
+        solver.epoch_open = solver.next_epoch(solver.variables_len() + 1, 2) - 2
+    }
+    let kept: u64 = 1
+    let asserting_level: u32 = 0
+    let asserting_at: u64 = 1
+    let on_asserting: u32 = 0
+    for i in 1..solver.learned.len() {
+        let literal = solver.learned[i]
+        if solver.is_removable(literal.not()) {
+            removed.push(literal)
+            continue
+        }
+        let level = solver.level_of(literal)
+        if level > asserting_level {
+            asserting_level = level
+            asserting_at = kept
+            on_asserting = 0
+        }
+        if level == asserting_level { on_asserting += 1 }
+        solver.learned[kept] = literal
+        kept += 1
+    }
+    solver.learned.truncate(kept)
+    if asserting_at != 1 { solver.learned.swap(1, asserting_at) }
+    on_asserting
+}
+
+/// Whether minimization looks at such a reason.
+@inline
+fn Solver.is_minimized_through(solver: Solver, antecedent: Antecedent) -> bool {
+    !antecedent.is_null() && solver.settings.antecedents.to_u64() <= antecedent.tag()
+}
+
+/// Whether other literals of the learned clause imply that this one is true.
+priv fn Solver.is_removable(mut solver: Solver, literal: Literal) -> bool {
+    if solver.settings.antecedents == ANTECEDENTS_NONE { return false }
+    if !solver.is_minimized_through(solver.reason_of(literal)) { return false }
+    if !solver.settings.is_minimization_recursive { return solver.is_implied(literal) }
+    assert solver.todo.is_empty()
+    let state = EPOCH_REMOVABLE
+    solver.todo.push(literal.unflagged())
+    while true {
+        let current = solver.todo[solver.todo.len() - 1]
+        solver.todo.truncate(solver.todo.len() - 1)
+        if current.is_flagged() {
+            if current == literal { break }
+            solver.epoch[current.variable()] = solver.epoch_open + state
+            continue
+        }
+        if state == EPOCH_POISON { continue }
+        let known = solver.epoch_state(current.variable())
+        if known == EPOCH_POISON { state = known }
+        if known != EPOCH_OPEN { continue }
+        solver.todo.push(current.flagged())
+        let is_open = solver.is_minimized_through(solver.reason_of(current)) && solver.is_implied(current)
+        if !is_open { state = EPOCH_POISON }
+    }
+    state == EPOCH_REMOVABLE
+}
+
+@inline
+fn Solver.epoch_state(solver: Solver, variable: u32) -> u32 {
+    let epoch = solver.epoch[variable]
+    if epoch <= solver.epoch_open { EPOCH_OPEN } else { epoch - solver.epoch_open }
+}
+
+/// Whether a true literal is part of the learned clause, or might be implied by it: then it is on the list.
+@inline
+fn Solver.is_covered(mut solver: Solver, literal: Literal) -> bool {
+    if solver.is_seen(literal.variable()) { return true }
+    if !solver.settings.is_minimization_recursive || !solver.has_level(solver.level_of(literal)) { return false }
+    let state = solver.epoch_state(literal.variable())
+    if state == EPOCH_POISON { return false }
+    if state == EPOCH_OPEN { solver.todo.push(literal.unflagged()) }
+    true
+}
+
+/// Whether everything that made the literal true is covered.
+fn Solver.is_implied(mut solver: Solver, literal: Literal) -> bool {
+    let antecedent = solver.reason_of(literal)
+    if antecedent.tag() == TAG_BINARY { return solver.is_covered(antecedent.first()) }
+    if antecedent.tag() == TAG_TERNARY {
+        return solver.is_covered(antecedent.first()) && solver.is_covered(antecedent.second())
+    }
+    let reference = antecedent.reference()
+    if reference.kind() == KIND_CLAUSE { return is_clause_redundant(mut solver, reference.offset(), literal) }
+    if reference.kind() == KIND_LOOP { return is_loop_redundant(mut solver, reference.offset(), literal) }
+    if reference.kind() == KIND_WEIGHT { return is_weight_redundant(mut solver, antecedent, literal) }
+    let reason = std.mem.take(mut solver.scratch)
+    reason.clear()
+    solver.push_reason(antecedent, literal, mut reason, false)
+    let is_all_covered = true
+    for other in reason {
+        if !solver.is_covered(other) {
+            is_all_covered = false
+            break
+        }
+    }
+    solver.scratch = move reason
+    is_all_covered
+}
+
+/// Replaces the literal of the second highest level if a clause implies it from below.
+fn Solver.resolve_reverse_arc(mut solver: Solver) {
+    let count = solver.learned.len().to_u32()
+    let new_max = if solver.settings.reverse_arcs > 2 {
+        U32_MAX
+    } else if solver.settings.reverse_arcs > 1 {
+        count / 2
+    } else {
+        1
+    }
+    let literal = solver.learned[1]
+    solver.mark_seen(solver.learned[0].variable())
+    let antecedent = solver.reverse_arc(literal, solver.level_of(literal), new_max)
+    if !antecedent.is_null() {
+        let reason = std.mem.take(mut solver.conflict)
+        reason.clear()
+        solver.push_reason(antecedent, literal.not(), mut reason, true)
+        solver.conflict = move reason
+        solver.replace_learned(1)
+    }
+    solver.clear_seen(solver.learned[0].variable())
+}
+
+fn Solver.reverse_arc(solver: Solver, literal: Literal, level_max: u32, new_max: u32) -> Antecedent {
+    let id = literal.id()
+    if id < solver.binary.spans.len() {
+        for i in 0u32..solver.binary.len(id) {
+            let other = Literal { code: solver.binary.at(id, i) }
+            if solver.is_reverse_literal(other, level_max) { return because_one(other.not()) }
+        }
+        for i in 0u32..solver.ternary.len(id) / 2 {
+            let first = Literal { code: solver.ternary.at(id, i * 2) }
+            let second = Literal { code: solver.ternary.at(id, i * 2 + 1) }
+            if solver.is_reverse_literal(first, level_max) && solver.is_reverse_literal(second, level_max) {
+                return because_two(first.not(), second.not())
+            }
+        }
+    }
+    for i in 0u32..solver.clause_watches.len(id) {
+        let reference = Reference { code: solver.clause_watches.at(id, i) }
+        if is_reverse_reason(solver, reference.offset(), literal.not(), level_max, new_max) {
+            return because_of(reference)
+        }
+    }
+    NO_ANTECEDENT
+}
+
+/// Resolves the learned clause with `solver.conflict` over the literal at `at`.
+fn Solver.replace_learned(mut solver: Solver, at: u64) {
+    let resolved = solver.learned[at]
+    solver.order.update_reason(solver.assignment, solver.conflict, resolved)
+    for i in 0..solver.conflict.len() {
+        let literal = solver.conflict[i]
+        assert solver.is_true(literal)
+        if solver.is_seen(literal.variable()) { continue }
+        solver.set_level_mark(solver.level_of(literal), true)
+        solver.learned.push(literal.not())
+    }
+    solver.clear_seen(resolved.variable())
+    solver.set_level_mark(solver.level_of(resolved), false)
+    let last = solver.learned.len() - 1
+    solver.learned[at] = solver.learned[last]
+    solver.learned.truncate(last)
+}
+
+/// Removes or shortens the clause if it contains all of the learned one.
+fn Solver.subsume_resolvent(mut solver: Solver, resolvent: Reference) {
+    solver.conflict.clear()
+    let literals = std.mem.take(mut solver.conflict)
+    push_clause(solver, resolvent.offset(), mut literals)
+    let open = solver.learned.len()
+    solver.mark_seen(solver.learned[0].variable())
+    for literal in literals {
+        if open == 0 { break }
+        if solver.level_of(literal) > 0 && solver.is_seen(literal.variable()) { open -= 1 }
+    }
+    if open == 0 {
+        let rest = solver.remove_subsumed(resolvent, solver.learned.len())
+        if !rest.is_none() && solver.learned.len() < literals.len() {
+            for literal in literals {
+                if solver.is_seen(literal.variable()) && solver.level_of(literal) != 0 { continue }
+                if !strengthen_clause(mut solver, rest, literal, false).is_done { break }
+            }
+        }
+    }
+    solver.clear_seen(solver.learned[0].variable())
+    solver.conflict = move literals
+}
+
+@derive(Copy)
+struct Learned {
+    lbd: u32 = 1
+    variable_max: u32
+    is_tagged: bool = false
+}
+
+/// Clears the marks and computes the info of the clause. The level to go back to.
+fn Solver.finalize_learned(mut solver: Solver, replacement: u32) -> u32 {
+    let learned = Learned { variable_max: solver.learned[0].variable() }
+    let on_root = false
+    let asserting_level: u32 = 0
+    let asserting_at: u64 = 1
+    let tag = solver.tag.not()
+    for i in 1..solver.learned.len() {
+        let literal = solver.learned[i]
+        solver.clear_seen(literal.variable())
+        if literal == tag { learned.is_tagged = true }
+        learned.variable_max = std.num.max(learned.variable_max, literal.variable())
+        let level = solver.level_of(literal)
+        if level > asserting_level {
+            asserting_level = level
+            asserting_at = i
+        }
+        if !solver.has_level(level) { continue }
+        solver.set_level_mark(level, false)
+        if level > solver.root_level || !on_root { learned.lbd += 1 }
+        if level <= solver.root_level { on_root = true }
+    }
+    if asserting_at != 1 { solver.learned.swap(1, asserting_at) }
+    let mode = replacement
+    if mode == REPLACE_DYNAMIC {
+        let share = learned.lbd.to_f64() / solver.level().to_f64()
+        mode = if share > 0.66 { REPLACE_DECISION } else { REPLACE_UIP }
+    }
+    if mode == REPLACE_DECISION { learned = solver.replace_by_decisions(asserting_level) }
+    if mode == REPLACE_UIP { learned = solver.replace_by_implication_points() }
+    let info = with_score(solver.learned_info, activity_of(solver.learned_info), learned.lbd)
+    info = with_flag(info, INFO_TAGGED, learned.is_tagged)
+    solver.learned_info = with_flag(info, INFO_AUXILIARY, solver.is_auxiliary(learned.variable_max))
+    asserting_level
+}
+
+fn Solver.replace_by_decisions(mut solver: Solver, asserting_level: u32) -> Learned {
+    let learned = Learned { variable_max: solver.learned[0].variable() }
+    solver.learned.truncate(1)
+    for i in 0..asserting_level {
+        let literal = solver.decision(asserting_level - i).not()
+        solver.learned.push(literal)
+        learned.lbd += 1
+        if literal == solver.tag.not() { learned.is_tagged = true }
+        learned.variable_max = std.num.max(learned.variable_max, literal.variable())
+    }
+    learned
+}
+
+/// Replaces the literals of each level by the one that implies them all.
+fn Solver.replace_by_implication_points(mut solver: Solver) -> Learned {
+    let learned = Learned { variable_max: solver.learned[0].variable() }
+    let marked = solver.learned.len() - 1
+    for i in 1..solver.learned.len() { solver.mark_literal_seen(solver.learned[i].not()) }
+    solver.learned.truncate(1)
+    let at = solver.assignment.trail.len()
+    while marked > 0 {
+        at -= 1
+        while !solver.is_literal_seen(solver.assignment.trail[at]) { at -= 1 }
+        let literal = solver.assignment.trail[at]
+        marked -= 1
+        solver.clear_seen(literal.variable())
+        let is_only = marked == 0 || solver.reason_of(literal).is_null() || !solver.has_seen_before(at)
+        if is_only {
+            solver.learned.push(literal.not())
+            if literal.variable() == solver.tag.variable() { learned.is_tagged = true }
+            learned.variable_max = std.num.max(learned.variable_max, literal.variable())
+            continue
+        }
+        solver.load_reason(literal)
+        for i in 0..solver.conflict.len() {
+            let other = solver.conflict[i]
+            if solver.is_literal_seen(other) { continue }
+            marked += 1
+            solver.mark_literal_seen(other)
+        }
+        solver.conflict.clear()
+    }
+    learned.lbd = solver.learned.len().to_u32()
+    learned
+}
+
+/// Whether an earlier literal of the same level is marked.
+fn Solver.has_seen_before(solver: Solver, at: u64) -> bool {
+    let start = solver.level_start(solver.level_of(solver.assignment.trail[at])).to_u64()
+    let i = at
+    while i > start {
+        i -= 1
+        if solver.is_literal_seen(solver.assignment.trail[i]) { return true }
+    }
+    false
+}
+
+/// Resolves the conflict until only decisions are left, those of assumptions among them.
+pub fn Solver.resolve_to_decisions(mut solver: Solver, mut out: Vec<Literal>) {
+    assert solver.has_conflict() && !solver.has_stop_conflict()
+    let kept = solver.conflict.clone()
+    let marked: u32 = 0
+    let at = solver.assignment.trail.len()
+    while true {
+        for i in 0..solver.conflict.len() {
+            let variable = solver.conflict[i].variable()
+            if solver.is_seen(variable) { continue }
+            solver.mark_seen(variable)
+            marked += 1
+        }
+        if marked == 0 { break }
+        marked -= 1
+        at -= 1
+        while !solver.is_seen(solver.assignment.trail[at].variable()) { at -= 1 }
+        let literal = solver.assignment.trail[at]
+        solver.clear_seen(literal.variable())
+        solver.conflict.clear()
+        if !solver.reason_of(literal).is_null() {
+            solver.load_reason(literal)
+        } else if literal == solver.decision(solver.level_of(literal)) {
+            out.push(literal)
+        }
+    }
+    solver.conflict = move kept
+}

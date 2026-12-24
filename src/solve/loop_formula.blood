@@ -1,0 +1,339 @@
+/// Loop formulas: one clause for each atom of an unfounded set, which only differ in that atom.
+///
+/// A block starts with five words: the info, where the shared literals end, the size with both of the sentinels, flags,
+/// and the index of a literal that may satisfy the constraint. Then come `true`, the active atom, the other literals of
+/// the clause, `true`, and all atoms. Flagged literals of the clause are watched.
+namespace clok.solve
+
+const LOOP_INFO: u32 = 0
+const LOOP_END: u32 = 1
+const LOOP_SIZE: u32 = 2
+const LOOP_FLAGS: u32 = 3
+const LOOP_OTHER: u32 = 4
+const LOOP_LITERALS: u32 = 5
+
+/// The first literal is an atom. Only cleared once there are no others left.
+const LOOP_HAS_ATOM: u32 = 1
+/// The end moved, and the original last word is `LOOP_LAST`.
+const LOOP_SHRANK: u32 = 2
+const LOOP_LAST: u32 = 3
+
+const LOOP_TRUE: u32 = 0
+
+/// clasp counts a header of 24 bytes.
+fn loop_bytes(size: u32) -> u64 { 24 + size.to_u64() * 4 }
+
+/// `clause` begins with an atom that is replaced by each of `atoms`.
+fn Solver.new_loop(mut solver: Solver, clause: [Literal], atoms: [Literal], info: u32) -> Reference {
+    let clause_len = clause.len().to_u32()
+    let size = clause_len + atoms.len().to_u32() + 2
+    let block = solver.arena.allocate(LOOP_LITERALS + size)
+    solver.learnt_bytes += loop_bytes(size)
+    let base = block + LOOP_LITERALS
+    let reference = reference_at(KIND_LOOP, block)
+    solver.arena.words[base] = LOOP_TRUE
+    for i in 0u32..clause_len { solver.arena.words[base + 1 + i] = clause[i].unflagged().code }
+    let end = clause_len + 1
+    solver.arena.words[base + end] = LOOP_TRUE
+    solver.watch(clause[1].not(), reference, 2 << 1 | 1)
+    solver.arena.words[base + 2] = solver.arena.words[base + 2] | 1
+    let score = info
+    let scored: Vec<Literal> = []
+    for literal in clause { scored.push(literal.unflagged()) }
+    for i in 0u32..atoms.len().to_u32() {
+        score = with_bumped_activity(score)
+        solver.arena.words[base + end + 1 + i] = atoms[i].unflagged().code
+        solver.watch(atoms[i].not(), reference, 1 << 1 | 1)
+        scored[0] = atoms[i].unflagged()
+        solver.order.add_constraint(scored, TYPE_LOOP)
+    }
+    solver.arena.words[base + 1] = clause[0].code | 1
+    solver.arena.words[block + LOOP_INFO] = score
+    solver.arena.words[block + LOOP_END] = end
+    solver.arena.words[block + LOOP_SIZE] = size
+    solver.arena.words[block + LOOP_FLAGS] = LOOP_HAS_ATOM
+    solver.arena.words[block + LOOP_OTHER] = 1
+    reference
+}
+
+@inline
+fn atom_position(solver: Solver, block: u32) -> u32 { solver.arena.words[block + LOOP_FLAGS] & LOOP_HAS_ATOM }
+
+@inline
+fn loop_literal(solver: Solver, block: u32, index: u32) -> Literal {
+    solver.arena.literal(block + LOOP_LITERALS + index)
+}
+
+fn is_loop_satisfied(mut solver: Solver, block: u32) -> bool {
+    let other = solver.arena.words[block + LOOP_OTHER]
+    let atom = atom_position(solver, block)
+    if !solver.is_true(loop_literal(solver, block, other)) { return false }
+    if other != atom { return true }
+    for i in solver.arena.words[block + LOOP_END] + 1..solver.arena.words[block + LOOP_SIZE] {
+        let literal = loop_literal(solver, block, i)
+        if solver.is_true(literal) { continue }
+        let at = block + LOOP_LITERALS + atom
+        solver.arena.words[at] = literal.unflagged().code | solver.arena.words[at] & 1
+        return false
+    }
+    true
+}
+
+fn propagate_loop(mut solver: Solver, reference: Reference, literal: Literal, mut data: u32) -> Reaction {
+    let block = reference.offset()
+    if is_loop_satisfied(mut solver, block) { return Reaction { is_ok: true } }
+    let base = block + LOOP_LITERALS
+    let index = data >> 1
+    let atom = atom_position(solver, block)
+    let is_atom = index == atom
+    if is_atom {
+        let falsified = literal.not()
+        let watched = solver.arena.literal(base + index)
+        if watched != falsified && solver.is_false(watched) { return Reaction { is_ok: true } }
+        if !watched.is_flagged() {
+            solver.arena.words[base + index] = falsified.code
+            return Reaction { is_ok: true }
+        }
+        solver.arena.words[base + index] = falsified.code | 1
+    }
+    let at = index
+    let bounds: u32 = 0
+    let goes_up = data & 1 != 0
+    while true {
+        at = if goes_up { at + 1 } else { at - 1 }
+        while solver.is_false(solver.arena.literal(base + at)) {
+            at = if goes_up { at + 1 } else { at - 1 }
+        }
+        let candidate = solver.arena.literal(base + at)
+        if !candidate.is_sentinel() {
+            if candidate.is_flagged() {
+                solver.arena.words[block + LOOP_OTHER] = at
+                continue
+            }
+            solver.arena.words[base + index] = solver.arena.words[base + index] & 0xFFFF_FFFE
+            solver.arena.words[base + at] = candidate.code | 1
+            if at != atom { solver.watch(candidate.not(), reference, at << 1 | (if goes_up { 1 } else { 0 })) }
+            return Reaction { is_ok: true, keeps_watch: is_atom }
+        }
+        bounds += 1
+        if bounds == 2 { break }
+        at = index
+        goes_up = !goes_up
+        data = data ^ 1
+    }
+    Reaction { is_ok: force_loop(mut solver, reference) }
+}
+
+/// Everything but one literal is false. If that is the atom, all atoms are implied.
+fn force_loop(mut solver: Solver, reference: Reference) -> bool {
+    let block = reference.offset()
+    let other = solver.arena.words[block + LOOP_OTHER]
+    if !solver.force(loop_literal(solver, block, other), because_of(reference)) { return false }
+    if other != atom_position(solver, block) { return true }
+    for i in solver.arena.words[block + LOOP_END] + 1..solver.arena.words[block + LOOP_SIZE] {
+        if !solver.force(loop_literal(solver, block, i), because_of(reference)) { return false }
+    }
+    true
+}
+
+/// The first position of a literal that belongs to a reason.
+fn loop_reason_start(solver: Solver, block: u32) -> u32 {
+    if solver.arena.words[block + LOOP_OTHER] == atom_position(solver, block) { 2 } else { 1 }
+}
+
+fn push_loop_reason(mut solver: Solver, block: u32, literal: Literal, mut out: Vec<Literal>, is_conflict: bool) {
+    let at = loop_reason_start(solver, block)
+    while true {
+        let other = loop_literal(solver, block, at)
+        if other.is_sentinel() { break }
+        if other != literal { out.push(other.not()) }
+        at += 1
+    }
+    if is_conflict {
+        let info = solver.arena.words[block + LOOP_INFO]
+        solver.arena.words[block + LOOP_INFO] = solver.updated_info(info, literal, out)
+    }
+}
+
+fn is_loop_redundant(mut solver: Solver, block: u32, literal: Literal) -> bool {
+    if !solver.settings.keeps_activity {
+        solver.arena.words[block + LOOP_INFO] = with_bumped_activity(solver.arena.words[block + LOOP_INFO])
+    }
+    let at = loop_reason_start(solver, block)
+    while true {
+        let other = loop_literal(solver, block, at)
+        if other.is_sentinel() { break }
+        if other != literal && !solver.is_covered(other.not()) { return false }
+        at += 1
+    }
+    true
+}
+
+fn is_loop_locked(solver: Solver, reference: Reference) -> bool {
+    let block = reference.offset()
+    let position = solver.arena.words[block + LOOP_OTHER]
+    let other = loop_literal(solver, block, position)
+    if !solver.is_true(other) { return false }
+    if position != atom_position(solver, block) { return solver.reason_of(other).reference() == reference }
+    for i in solver.arena.words[block + LOOP_END] + 1..solver.arena.words[block + LOOP_SIZE] {
+        let atom = loop_literal(solver, block, i)
+        if solver.is_true(atom) && solver.reason_of(atom).reference() == reference { return true }
+    }
+    false
+}
+
+fn detach_loop(mut solver: Solver, reference: Reference) {
+    let block = reference.offset()
+    let at = 1 + atom_position(solver, block)
+    while true {
+        let literal = loop_literal(solver, block, at)
+        if literal.is_sentinel() { break }
+        if literal.is_flagged() {
+            solver.unwatch(literal.not(), reference)
+            solver.arena.words[block + LOOP_LITERALS + at] = literal.unflagged().code
+        }
+        at += 1
+    }
+    for i in solver.arena.words[block + LOOP_END] + 1..solver.arena.words[block + LOOP_SIZE] {
+        solver.unwatch(loop_literal(solver, block, i).not(), reference)
+    }
+}
+
+fn free_loop(mut solver: Solver, reference: Reference) {
+    let block = reference.offset()
+    let size = solver.arena.words[block + LOOP_SIZE]
+    if solver.arena.words[block + LOOP_FLAGS] & LOOP_SHRANK != 0 {
+        while solver.arena.words[block + LOOP_LITERALS + size] != LOOP_LAST { size += 1 }
+        size += 1
+    }
+    solver.learnt_bytes -= std.num.min(loop_bytes(size), solver.learnt_bytes)
+    solver.arena.release(block, LOOP_LITERALS + size)
+}
+
+/// On level 0. Whether the constraint can go; it is detached then.
+fn simplify_loop(mut solver: Solver, reference: Reference) -> bool {
+    let block = reference.offset()
+    let atom = atom_position(solver, block)
+    let is_satisfied = is_loop_satisfied(mut solver, block)
+    if !is_satisfied && solver.arena.words[block + LOOP_OTHER] != atom {
+        solver.arena.words[block + LOOP_OTHER] = atom
+        is_satisfied = atom != 0 && is_loop_satisfied(mut solver, block)
+    }
+    if is_satisfied || !simplify_loop_clause(mut solver, reference) {
+        detach_loop(mut solver, reference)
+        return true
+    }
+    simplify_loop_atoms(mut solver, reference)
+    solver.arena.words[block + LOOP_OTHER] = atom_position(solver, block) + 1
+    let end = solver.arena.words[block + LOOP_END]
+    if end - 1 > 3 { return false }
+    for i in 1u32..end {
+        if solver.is_auxiliary(loop_literal(solver, block, i).variable()) { return false }
+    }
+    replace_loop(mut solver, reference)
+    true
+}
+
+/// Removes the false literals of the clause. False if one is true.
+fn simplify_loop_clause(mut solver: Solver, reference: Reference) -> bool {
+    let block = reference.offset()
+    let base = block + LOOP_LITERALS
+    let at: u32 = 1
+    while solver.is_free(loop_literal(solver, block, at)) { at += 1 }
+    let first = loop_literal(solver, block, at)
+    if first.is_sentinel() { return true }
+    if first == loop_literal(solver, block, atom_position(solver, block)) {
+        solver.arena.words[block + LOOP_FLAGS] = solver.arena.words[block + LOOP_FLAGS] & (U32_MAX ^ LOOP_HAS_ATOM)
+    }
+    let kept = at
+    while true {
+        let literal = loop_literal(solver, block, at)
+        if literal.is_sentinel() { break }
+        if solver.is_true(literal) { return false }
+        if solver.is_free(literal) {
+            if literal.is_flagged() {
+                let watch = solver.find_watch(literal.not(), reference)
+                if watch != 0 {
+                    solver.other_watches.words[watch] = kept << 1 | solver.other_watches.words[watch] & 1
+                }
+            }
+            solver.arena.words[base + kept] = literal.code
+            kept += 1
+        }
+        at += 1
+    }
+    solver.arena.words[base + kept] = LOOP_TRUE
+    solver.arena.words[block + LOOP_END] = kept
+    compact_loop_atoms(mut solver, reference, at + 1, kept + 1)
+    true
+}
+
+/// Moves the atoms down behind the new end.
+fn compact_loop_atoms(mut solver: Solver, reference: Reference, from: u32, to: u32) {
+    let block = reference.offset()
+    if from == to { return }
+    let base = block + LOOP_LITERALS
+    let size = solver.arena.words[block + LOOP_SIZE]
+    let kept = to
+    for i in from..size {
+        solver.arena.words[base + kept] = solver.arena.words[base + i]
+        kept += 1
+    }
+    shrink_loop(mut solver, block, kept)
+}
+
+fn shrink_loop(mut solver: Solver, block: u32, size: u32) {
+    let old_size = solver.arena.words[block + LOOP_SIZE]
+    assert size < old_size
+    if solver.arena.words[block + LOOP_FLAGS] & LOOP_SHRANK == 0 {
+        solver.arena.words[block + LOOP_LITERALS + old_size - 1] = LOOP_LAST
+        solver.arena.words[block + LOOP_FLAGS] = solver.arena.words[block + LOOP_FLAGS] | LOOP_SHRANK
+    }
+    solver.arena.words[block + LOOP_SIZE] = size
+}
+
+/// Removes atoms that are false, or all if the constraint has none any more. A single one becomes part of the clause.
+fn simplify_loop_atoms(mut solver: Solver, reference: Reference) {
+    let block = reference.offset()
+    let base = block + LOOP_LITERALS
+    let start = solver.arena.words[block + LOOP_END] + 1
+    let size = solver.arena.words[block + LOOP_SIZE]
+    let kept = start
+    for i in start..size {
+        let literal = loop_literal(solver, block, i)
+        if solver.is_free(literal) && atom_position(solver, block) != 0 {
+            solver.arena.words[base + kept] = literal.code
+            kept += 1
+        } else {
+            solver.unwatch(literal.not(), reference)
+        }
+    }
+    let is_clause = kept == start + 1
+    if is_clause {
+        kept -= 1
+        let atom = loop_literal(solver, block, kept)
+        assert atom == loop_literal(solver, block, 1)
+        if !loop_literal(solver, block, 1).is_flagged() { solver.unwatch(atom.not(), reference) }
+        solver.arena.words[block + LOOP_FLAGS] = solver.arena.words[block + LOOP_FLAGS] & (U32_MAX ^ LOOP_HAS_ATOM)
+    }
+    if kept != size { shrink_loop(mut solver, block, kept) }
+}
+
+/// Replaces the constraint with implications.
+fn replace_loop(mut solver: Solver, reference: Reference) {
+    detach_loop(mut solver, reference)
+    let block = reference.offset()
+    let end = solver.arena.words[block + LOOP_END]
+    let clause: Vec<Literal> = []
+    let has_atom = atom_position(solver, block) != 0
+    let first = end + 1
+    let last = if has_atom { solver.arena.words[block + LOOP_SIZE] } else { end + 2 }
+    for i in first..last {
+        clause.clear()
+        for k in 1u32..end { clause.push(loop_literal(solver, block, k).unflagged()) }
+        if has_atom { clause[0] = loop_literal(solver, block, i) }
+        let created = solver.create_clause(mut clause, info_of(TYPE_LOOP), CLAUSE_NO_ADD)
+        if !created.is_ok() { break }
+        assert created.reference.is_none()
+    }
+}

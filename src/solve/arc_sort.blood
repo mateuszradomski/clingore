@@ -1,0 +1,68 @@
+/// Edges in the order that `std::sort` of GNU's C++ library leaves them in. Which of two parallel edges comes first is
+/// visible in the order of answer sets.
+namespace clok.solve
+
+const INSERTION_LEN: u64 = 16
+
+/// An unfinished range, and how many more times it can be split.
+@derive(Copy)
+struct SortRange {
+    start: u64
+    end: u64
+    depth: u32
+}
+
+fn sort_arcs(mut arcs: Vec<Arc>, by_head: bool) {
+    let count = arcs.len()
+    if count < 2 { return }
+    let pending: Vec<SortRange> = [SortRange { start: 0, end: count, depth: (63 - count.leading_zeros().to_u32()) * 2 }]
+    while !pending.is_empty() {
+        let range = pending[pending.len() - 1]
+        pending.truncate(pending.len() - 1)
+        while range.end - range.start > INSERTION_LEN && range.depth > 0 {
+            range.depth -= 1
+            let cut = partition(mut arcs, range.start, range.end, by_head)
+            pending.push(SortRange { start: cut, end: range.end, depth: range.depth })
+            range.end = cut
+        }
+    }
+    for i in 1..count {
+        let arc = arcs[i]
+        let at = i
+        while at > 0 && arc.key(by_head) < arcs[at - 1].key(by_head) {
+            arcs[at] = arcs[at - 1]
+            at -= 1
+        }
+        arcs[at] = arc
+    }
+}
+
+/// Splits around the median of three.
+fn partition(mut arcs: Vec<Arc>, start: u64, end: u64, by_head: bool) -> u64 {
+    assert end - start > 3
+    arcs.swap(start, median(arcs, start + 1, start + (end - start) / 2, end - 1, by_head))
+    let pivot = arcs[start].key(by_head)
+    let low = start + 1
+    let high = end
+    while true {
+        while arcs[low].key(by_head) < pivot { low += 1 }
+        high -= 1
+        while pivot < arcs[high].key(by_head) { high -= 1 }
+        if low >= high { return low }
+        arcs.swap(low, high)
+        low += 1
+    }
+    assert false
+}
+
+fn median(arcs: Vec<Arc>, a: u64, b: u64, c: u64, by_head: bool) -> u64 {
+    let first = arcs[a].key(by_head)
+    let second = arcs[b].key(by_head)
+    let third = arcs[c].key(by_head)
+    if first < second {
+        if second < third { return b }
+        return if first < third { c } else { a }
+    }
+    if first < third { return a }
+    if second < third { c } else { b }
+}

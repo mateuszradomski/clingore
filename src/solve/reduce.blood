@@ -1,0 +1,238 @@
+/// Simplification on level 0, and forgetting learned constraints.
+namespace clok.solve
+
+/// Removes what is true for good. False if there is a conflict on level 0.
+pub fn Solver.simplify(mut solver: Solver) -> bool {
+    if solver.level() != 0 { return true }
+    if solver.has_conflict() { return false }
+    if solver.simplified_len == solver.trail_len() { return true }
+    let before = solver.simplified_len
+    if solver.queue_len() > 0 && !solver.propagate() { return false }
+    solver.simplified_len = solver.trail_len()
+    for i in before..solver.simplified_len {
+        let literal = solver.assignment.trail[i]
+        for id in [literal.id(), literal.not().id()] {
+            solver.clause_watches.release(id)
+            solver.other_watches.release(id)
+        }
+    }
+    for i in before..solver.simplified_len { solver.remove_implications(solver.assignment.trail[i]) }
+    let constraints = std.mem.take(mut solver.constraints)
+    solver.simplify_constraints(mut constraints)
+    assert solver.constraints.is_empty()
+    solver.constraints = move constraints
+    let learnts = std.mem.take(mut solver.learnts)
+    solver.simplify_constraints(mut learnts)
+    assert solver.learnts.is_empty()
+    solver.learnts = move learnts
+    if solver.has_propagators && solver.tester.is_active { simplify_testers(mut solver) }
+    if solver.enumeration.is_active { simplify_enumeration(mut solver) }
+    solver.order.simplify(solver.assignment, before)
+    true
+}
+
+fn Solver.simplify_constraints(mut solver: Solver, mut references: Vec<Reference>) {
+    let kept: u64 = 0
+    for i in 0..references.len() {
+        let reference = references[i]
+        if simplify_constraint(mut solver, reference) {
+            destroy_constraint(mut solver, reference, false)
+        } else {
+            references[kept] = reference
+            kept += 1
+        }
+    }
+    references.truncate(kept)
+}
+
+/// The literal is true for good, so implications of it are facts and those of its complement never matter.
+fn Solver.remove_implications(mut solver: Solver, literal: Literal) {
+    let id = literal.id()
+    let complement = literal.not().id()
+    if id >= solver.binary.spans.len() { return }
+    for i in 0u32..solver.binary.len(complement) {
+        let other = Literal { code: solver.binary.at(complement, i) }
+        solver.binary_count[other.code & 1] = solver.binary_count[other.code & 1] - 1
+        solver.remove_binary(other.not(), literal)
+    }
+    for i in 0u32..solver.ternary.len(complement) / 2 {
+        let first = Literal { code: solver.ternary.at(complement, i * 2) }
+        let second = Literal { code: solver.ternary.at(complement, i * 2 + 1) }
+        solver.ternary_count[first.code & 1] = solver.ternary_count[first.code & 1] - 1
+        solver.remove_ternary(first.not(), literal)
+        solver.remove_ternary(second.not(), literal)
+    }
+    for i in 0u32..solver.ternary.len(id) / 2 {
+        let first = Literal { code: solver.ternary.at(id, i * 2) }
+        let second = Literal { code: solver.ternary.at(id, i * 2 + 1) }
+        solver.ternary_count[first.code & 1] = solver.ternary_count[first.code & 1] - 1
+        solver.remove_ternary(first.not(), literal.not())
+        solver.remove_ternary(second.not(), literal.not())
+        if solver.is_free(first) && solver.is_free(second) {
+            let _ = solver.add_implication([first, second], first.is_flagged())
+        }
+    }
+    for list in [id, complement] {
+        solver.binary.release(list)
+        solver.ternary.release(list)
+    }
+}
+
+/// The last one takes the place of the removed one.
+fn Solver.remove_binary(mut solver: Solver, literal: Literal, implied: Literal) {
+    let span = solver.binary.spans[literal.id()]
+    let end = span.start + span.len
+    let at = span.start
+    while at < end && solver.binary.words[at] >> 1 != implied.code >> 1 { at += 1 }
+    if at == end { return }
+    solver.binary.words[at] = solver.binary.words[end - 1]
+    solver.binary.truncate(literal.id(), span.len - 1)
+}
+
+fn Solver.remove_ternary(mut solver: Solver, literal: Literal, implied: Literal) {
+    let span = solver.ternary.spans[literal.id()]
+    let end = span.start + span.len
+    let at = span.start
+    let code = implied.code >> 1
+    while at < end && solver.ternary.words[at] >> 1 != code && solver.ternary.words[at + 1] >> 1 != code { at += 2 }
+    if at == end { return }
+    solver.ternary.words[at] = solver.ternary.words[end - 2]
+    solver.ternary.words[at + 1] = solver.ternary.words[end - 1]
+    solver.ternary.truncate(literal.id(), span.len - 2)
+}
+
+/// Which learned constraints to keep.
+@derive(Copy)
+pub struct ReduceStrategy {
+    pub algorithm: u32
+    pub score: u32
+    pub glue: u32
+    pub protected_lbd: u32
+}
+
+fn score_by_lbd(info: u32) -> u32 { LBD_MAX + 1 - lbd_of(info) }
+
+fn score_by_both(info: u32) -> u32 { (activity_of(info) + 1) * score_by_lbd(info) }
+
+fn score_of(info: u32, kind: u32) -> u32 {
+    if kind == REDUCE_BY_ACTIVITY { return activity_of(info) }
+    if kind == REDUCE_BY_LBD { return score_by_lbd(info) }
+    score_by_both(info)
+}
+
+fn compare_scores(left: u32, right: u32, kind: u32) -> Ordering {
+    if kind != REDUCE_BY_BOTH {
+        let result = score_of(left, kind).cmp(score_of(right, kind))
+        if result != .Equal { return result }
+    }
+    score_by_both(left).cmp(score_by_both(right))
+}
+
+/// Removes up to `fraction` of the learned constraints, the least useful first. How many are too good to go.
+pub fn Solver.reduce_learnts(mut solver: Solver, fraction: f32, strategy: ReduceStrategy) -> u32 {
+    let count = solver.learnts.len().to_u32()
+    let remove_max = (count.to_f32() * std.num.max(0.0f32, fraction)).to_u32()
+    let limit: f64 = -1.0
+    if remove_max > 0 && remove_max < count {
+        if strategy.algorithm == REDUCE_LINEAR {
+            limit = solver.linear_limit(strategy.score)
+        } else if strategy.algorithm == REDUCE_SORT {
+            solver.sort_learnts(strategy.score)
+        } else {
+            return solver.remove_worst(remove_max, strategy)
+        }
+    }
+    let pinned = solver.remove_unless_pinned(remove_max, limit, strategy)
+    solver.statistics.deleted += (count - solver.learnts.len().to_u32()).to_u64()
+    pinned
+}
+
+/// Whoever has a higher score than this stays.
+fn Solver.linear_limit(solver: Solver, kind: u32) -> f64 {
+    let sum: u64 = 0
+    for reference in solver.learnts { sum += score_of(info_of_constraint(solver, reference), kind).to_u64() }
+    let average = sum.to_f64() / solver.learnts.len().to_f64()
+    let score_max = score_of(with_score(0, ACTIVITY_MAX, 1), kind).to_f64()
+    let limit = average * 1.5
+    if limit > score_max { (score_max + average) / 2.0 } else { limit }
+}
+
+/// In order, until `remove_max` are gone. A negative `limit` is none.
+fn Solver.remove_unless_pinned(
+    mut solver: Solver, remove_max: u32, limit: f64, strategy: ReduceStrategy
+) -> u32 {
+    let pinned: u32 = 0
+    let open = remove_max
+    let kept: u64 = 0
+    for i in 0..solver.learnts.len() {
+        let reference = solver.learnts[i]
+        let info = info_of_constraint(solver, reference)
+        let is_glue = lbd_of(info) <= strategy.glue
+        if limit >= 0.0 && score_of(info, strategy.score).to_f64() > limit { is_glue = true }
+        if is_glue { pinned += 1 }
+        let stays = open == 0 || is_glue || is_protected(info, strategy) || is_constraint_locked(solver, reference)
+        if stays {
+            solver.arena.words[info_at(reference)] = with_reduced_score(info)
+            solver.learnts[kept] = reference
+            kept += 1
+        } else {
+            open -= 1
+            destroy_constraint(mut solver, reference, true)
+        }
+    }
+    solver.learnts.truncate(kept)
+    pinned
+}
+
+fn is_protected(info: u32, strategy: ReduceStrategy) -> bool {
+    is_bumped(info) && lbd_of(info) <= strategy.protected_lbd
+}
+
+@derive(Copy)
+struct ScoredLearnt {
+    index: u32
+    info: u32
+}
+
+fn Solver.sort_learnts(mut solver: Solver, kind: u32) {
+    let scored: Vec<ScoredLearnt> = []
+    for i in 0u32..solver.learnts.len().to_u32() {
+        scored.push(ScoredLearnt { index: i, info: info_of_constraint(solver, solver.learnts[i]) })
+    }
+    scored.sort_by { left, right => compare_scores(left.info, right.info, kind) }
+    let sorted: Vec<Reference> = []
+    for learnt in scored { sorted.push(solver.learnts[learnt.index]) }
+    solver.learnts = move sorted
+}
+
+/// Removes the worst that may go and keeps the order of the rest. clasp uses a heap, so ties can differ.
+fn Solver.remove_worst(mut solver: Solver, remove_max: u32, strategy: ReduceStrategy) -> u32 {
+    let pinned: u32 = 0
+    let candidates: Vec<ScoredLearnt> = []
+    for i in 0u32..solver.learnts.len().to_u32() {
+        let reference = solver.learnts[i]
+        let info = info_of_constraint(solver, reference)
+        let is_glue = lbd_of(info) <= strategy.glue
+        if is_glue { pinned += 1 }
+        if is_glue || is_protected(info, strategy) || is_constraint_locked(solver, reference) { continue }
+        candidates.push(ScoredLearnt { index: i, info })
+    }
+    candidates.sort_by { left, right => compare_scores(left.info, right.info, strategy.score) }
+    candidates.truncate(remove_max.to_u64())
+    for candidate in candidates {
+        destroy_constraint(mut solver, solver.learnts[candidate.index], true)
+        solver.learnts[candidate.index] = NO_REFERENCE
+    }
+    solver.statistics.deleted += candidates.len()
+    let kept: u64 = 0
+    for i in 0..solver.learnts.len() {
+        let reference = solver.learnts[i]
+        if reference.is_none() { continue }
+        let at = info_at(reference)
+        solver.arena.words[at] = with_reduced_score(solver.arena.words[at])
+        solver.learnts[kept] = reference
+        kept += 1
+    }
+    solver.learnts.truncate(kept)
+    pinned
+}

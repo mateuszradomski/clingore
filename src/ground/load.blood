@@ -214,6 +214,14 @@ priv fn Context.include_builtin(mut context: Context, mut program: InputProgram,
     program.has_incmode = true
 }
 
+/// The text of the only file, if it is a program that is ground already, in the `aspif` format.
+pub fn Session.ground_input(session: Session) -> Option<Vec<u8>> {
+    if session.loader.files.len() != 1 { return .None }
+    let text = session.loader.files[0].text
+    if text.len() < 5 || !text.view_of()[0..4].starts_with(std.bytes.of_str("asp ")) { return .None }
+    if text[4] < '0' || text[4] > '9' { .None } else { .Some(text.clone()) }
+}
+
 /// Reads all files. False if one has a script, which ends everything at once.
 pub fn Loader.read(
     mut loader: Loader

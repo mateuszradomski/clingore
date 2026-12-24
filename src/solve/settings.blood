@@ -1,0 +1,248 @@
+/// What clasp calls the configuration of a solver: strategies that cost or save time, but never change an answer.
+namespace clok.solve
+
+pub const SCHEDULE_GEOMETRIC: u32 = 0
+pub const SCHEDULE_ARITHMETIC: u32 = 1
+pub const SCHEDULE_LUBY: u32 = 2
+
+/// A sequence of limits: `base` and how it grows, and after how many limits it starts anew with a longer sequence.
+@derive(Copy)
+pub struct Schedule {
+    pub kind: u32
+    /// 0 turns it off.
+    pub base: u32
+    pub grow: f64 = 0.0
+    pub len: u32 = 0
+    pub index: u32 = 0
+}
+
+pub const SCHEDULE_NONE: Schedule = Schedule { kind: SCHEDULE_GEOMETRIC, base: 0, grow: 1.5 }
+pub const SCHEDULE_UNSET: Schedule = Schedule { kind: SCHEDULE_ARITHMETIC, base: 0, grow: 1.5 }
+
+pub fn luby(base: u32, limit: u32) -> Schedule {
+    let len: u32 = 0
+    if limit > 0 {
+        let power: u32 = 1
+        while power < limit { power *= 2 }
+        len = std.num.max(2, (power - 1) * 2)
+    }
+    Schedule { kind: SCHEDULE_LUBY, base, len }
+}
+
+pub fn geometric(base: u32, grow: f64, limit: u32) -> Schedule {
+    Schedule { kind: SCHEDULE_GEOMETRIC, base, grow: rounded_to_f32(std.num.max(1.0, grow)), len: limit }
+}
+
+pub fn arithmetic(base: u32, step: f64, limit: u32) -> Schedule {
+    Schedule { kind: SCHEDULE_ARITHMETIC, base, grow: rounded_to_f32(std.num.max(0.0, step)), len: limit }
+}
+
+/// clasp keeps such numbers in single precision, and the difference shows after a few steps.
+fn rounded_to_f32(number: f64) -> f64 { number.to_f32().to_f64() }
+
+fn luby_at(index: u32) -> u32 {
+    let i = index + 1
+    while i & (i + 1) != 0 { i -= (1 << (31 - i.leading_zeros())) - 1 }
+    (i + 1) >> 1
+}
+
+pub fn Schedule.current(schedule: Schedule) -> u64 {
+    if schedule.base == 0 { return U64_MAX }
+    if schedule.kind == SCHEDULE_GEOMETRIC {
+        return (power(schedule.grow, schedule.index) * schedule.base.to_f64()).to_u64()
+    }
+    if schedule.kind == SCHEDULE_ARITHMETIC {
+        return (schedule.grow * schedule.index.to_f64() + schedule.base.to_f64()).to_u64()
+    }
+    luby_at(schedule.index).to_u64() * schedule.base.to_u64()
+}
+
+fn power(base: f64, exponent: u32) -> f64 { std.f64.pow(base, exponent.to_f64()) }
+
+pub fn Schedule.next(mut schedule: Schedule) -> u64 {
+    schedule.index += 1
+    if schedule.index != schedule.len { return schedule.current() }
+    schedule.len += 1
+    if schedule.kind == SCHEDULE_LUBY { schedule.len *= 2 }
+    schedule.index = 0
+    schedule.current()
+}
+
+pub fn Schedule.advance_to(mut schedule: Schedule, target: u32) {
+    if schedule.len == 0 || target < schedule.len {
+        schedule.index = target
+        return
+    }
+    let rest = target
+    while rest >= schedule.len {
+        rest -= schedule.len
+        schedule.len += 1
+        if schedule.kind == SCHEDULE_LUBY { schedule.len *= 2 }
+    }
+    schedule.index = rest
+}
+
+/// Which antecedents conflict clause minimization looks at.
+pub const ANTECEDENTS_ALL: u32 = 0
+pub const ANTECEDENTS_SHORT: u32 = 1
+pub const ANTECEDENTS_BINARY: u32 = 2
+pub const ANTECEDENTS_NONE: u32 = 3
+
+/// What a model does to the restart schedule.
+pub const RESTARTS_CONTINUE: u32 = 0
+pub const RESTARTS_REPEAT: u32 = 1
+pub const RESTARTS_DISABLE: u32 = 2
+
+pub const LBD_FIXED: u32 = 0
+pub const LBD_LESS: u32 = 1
+pub const LBD_GLUCOSE: u32 = 2
+pub const LBD_PSEUDO: u32 = 3
+
+pub const REPLACE_NONE: u32 = 0
+pub const REPLACE_DECISION: u32 = 1
+pub const REPLACE_UIP: u32 = 2
+pub const REPLACE_DYNAMIC: u32 = 3
+
+pub const WATCH_RANDOM: u32 = 0
+pub const WATCH_FIRST: u32 = 1
+pub const WATCH_LEAST: u32 = 2
+
+pub const SIGN_ATOM: u32 = 0
+pub const SIGN_POSITIVE: u32 = 1
+pub const SIGN_NEGATIVE: u32 = 2
+pub const SIGN_RANDOM: u32 = 3
+
+/// `ORDER_NONE` takes the first free variable.
+pub const ORDER_NONE: u32 = 0
+pub const ORDER_VSIDS: u32 = 1
+pub const ORDER_DOMAIN: u32 = 2
+
+pub const SCORE_MIN: u32 = 1
+pub const SCORE_SET: u32 = 2
+pub const SCORE_MULTISET: u32 = 3
+
+pub const OTHER_NONE: u32 = 1
+pub const OTHER_LOOP: u32 = 2
+pub const OTHER_ALL: u32 = 3
+
+/// What to do with the reason of an unfounded set.
+pub const LOOPS_COMMON: u32 = 0
+pub const LOOPS_DISTINCT: u32 = 1
+pub const LOOPS_SHARED: u32 = 2
+pub const LOOPS_ONLY_REASON: u32 = 3
+
+pub const REDUCE_LINEAR: u32 = 0
+pub const REDUCE_STABLE: u32 = 1
+pub const REDUCE_SORT: u32 = 2
+pub const REDUCE_HEAP: u32 = 3
+
+pub const REDUCE_BY_ACTIVITY: u32 = 0
+pub const REDUCE_BY_LBD: u32 = 1
+pub const REDUCE_BY_BOTH: u32 = 2
+
+pub const ESTIMATE_DYNAMIC: u32 = 0
+pub const ESTIMATE_COMPLEXITY: u32 = 1
+pub const ESTIMATE_CONSTRAINTS: u32 = 2
+pub const ESTIMATE_VARIABLES: u32 = 3
+
+/// `HeuParams` of clasp: how the domain heuristic treats atoms that no `#heuristic` names.
+@derive(Copy)
+pub struct DomainDefaults {
+    pub modifier: u32 = 0
+    pub preference: u32 = 0
+}
+
+pub const OPTIMIZE_LINEAR: u32 = 0
+pub const OPTIMIZE_HIERARCHIC: u32 = 1
+pub const OPTIMIZE_INCREASING: u32 = 2
+pub const OPTIMIZE_DECREASING: u32 = 3
+
+/// Restarts that depend on how good recent conflict clauses are.
+@derive(Copy)
+pub struct DynamicRestarts {
+    pub is_enabled: bool = false
+    pub window: u32 = 100
+    pub factor: f64 = 0.7
+    /// Above this average LBD, levels count instead; 0 turns that off.
+    pub lbd_limit: u32 = 0
+}
+
+/// The default is what clasp calls `tweety`.
+@derive(Copy)
+pub struct Settings {
+    pub seed: u32 = 1
+
+    pub order: u32 = ORDER_VSIDS
+    pub decay: u32 = 92
+    pub score: u32 = SCORE_MIN
+    pub score_other: u32 = OTHER_ALL
+    pub uses_moms: bool = true
+    pub domain: DomainDefaults = DomainDefaults {}
+
+    pub sign: u32 = SIGN_ATOM
+    pub is_sign_fixed: bool = false
+    pub save_progress: u32 = 160
+    pub watches: u32 = WATCH_LEAST
+
+    pub antecedents: u32 = ANTECEDENTS_ALL
+    pub is_minimization_recursive: bool = true
+    /// Clauses that made a literal redundant do not become more active.
+    pub keeps_activity: bool = false
+    /// Variables that good clauses imply become more active.
+    pub bumps_by_lbd: bool = false
+    pub reverse_arcs: u32 = 0
+    pub otfs: u32 = 2
+    pub update_lbd: u32 = LBD_LESS
+    /// Learned clauses longer than this only show their first literals to propagation; 0 is never.
+    pub contraction: u32 = 0
+    pub replacement: u32 = REPLACE_NONE
+    pub loops: u32 = LOOPS_SHARED
+    /// `#edge` also excludes edges that would close a cycle, not only those that did.
+    pub acyclicity_propagates_backward: bool = true
+
+    pub restarts: Schedule = Schedule { kind: SCHEDULE_LUBY, base: 60 }
+    pub dynamic_restarts: DynamicRestarts = DynamicRestarts {}
+    pub are_restarts_local: bool = true
+    pub counter_restarts: u32 = 0
+    pub counter_bump: u32 = 9973
+    pub restarts_on_model: u32 = RESTARTS_CONTINUE
+    /// Search starts at level 0 after a model.
+    pub does_model_restart: bool = false
+
+    pub reduce_algorithm: u32 = REDUCE_LINEAR
+    pub reduce_percent: u32 = 50
+    pub reduce_score: u32 = REDUCE_BY_ACTIVITY
+    pub reduce_on_restart_percent: u32 = 0
+    pub reduce_estimate: u32 = ESTIMATE_COMPLEXITY
+    pub glue: u32 = 2
+    pub does_glue_count: bool = false
+    pub protected_lbd: u32 = 0
+    pub reduce_conflicts: Schedule = Schedule { kind: SCHEDULE_ARITHMETIC, base: 2000, grow: 100.0, len: 20 }
+    pub reduce_growth: Schedule = SCHEDULE_NONE
+    pub learnt_first_fraction: f64 = 0.3333333432674408
+    pub learnt_first_min: u32 = 10
+    pub learnt_first_max: u32 = 0xFFFF_FFFF
+    pub learnt_factor_max: f64 = 3.0
+    pub learnt_grow: f64 = 0.0
+    pub learnt_max: u32 = 2_000_000
+
+    pub random_probability: f64 = 0.0
+    pub optimize: u32 = OPTIMIZE_LINEAR
+    pub optimizes_by_cores: bool = false
+    pub sign_from_objective: bool = false
+    pub sign_from_model: bool = false
+}
+
+/// What clasp calls `tester`, for the solvers of components with head cycles.
+fn tester_settings() -> Settings {
+    Settings {
+        decay: 0, score_other: OTHER_NONE, save_progress: 20, watches: WATCH_RANDOM, reverse_arcs: 2
+        contraction: 600, loops: LOOPS_COMMON
+        dynamic_restarts: DynamicRestarts { is_enabled: true, window: 100, factor: 0.7 }, are_restarts_local: false
+        counter_restarts: 7, counter_bump: 1023
+        reduce_algorithm: REDUCE_STABLE, reduce_score: REDUCE_BY_BOTH, reduce_estimate: ESTIMATE_DYNAMIC
+        reduce_conflicts: arithmetic(4000, 600.0, 0), reduce_growth: SCHEDULE_UNSET
+        learnt_first_fraction: 0.05000000074505806, learnt_first_min: 1000, learnt_first_max: 14000
+        learnt_grow: 1.100000023841858, learnt_max: 200_000
+    }
+}

@@ -1,0 +1,127 @@
+/// What all kinds of constraints have in common, by the kind of the reference.
+namespace clok.solve
+
+pub fn propagate_constraint(mut solver: Solver, reference: Reference, literal: Literal, mut data: u32) -> Reaction {
+    match reference.kind() {
+        KIND_LOOP => propagate_loop(mut solver, reference, literal, mut data)
+        KIND_WEIGHT => propagate_weight(mut solver, reference, literal, mut data)
+        KIND_MINIMIZE => propagate_minimize(mut solver, literal, data)
+        KIND_CORES => propagate_cores(mut solver, literal, data)
+        KIND_ENUMERATION => propagate_enumeration(mut solver, data)
+        KIND_UNFOUNDED => propagate_unfounded_watch(mut solver, literal, data)
+        KIND_ACYCLICITY => propagate_acyclicity_watch(mut solver, data)
+        KIND_DOMAIN => {
+            propagate_domain(mut solver, data)
+            Reaction { is_ok: true }
+        }
+        _ => assert false
+    }
+}
+
+/// Appends what makes `literal` true, or would if there were no conflict.
+pub fn Solver.push_reason(
+    mut solver: Solver, antecedent: Antecedent, literal: Literal, mut out: Vec<Literal>, is_conflict: bool
+) {
+    let tag = antecedent.tag()
+    if tag != TAG_GENERIC {
+        out.push(antecedent.first())
+        if tag == TAG_TERNARY { out.push(antecedent.second()) }
+        return
+    }
+    let reference = antecedent.reference()
+    match reference.kind() {
+        KIND_CLAUSE => push_clause_reason(mut solver, reference.offset(), literal, mut out, is_conflict)
+        KIND_LOOP => push_loop_reason(mut solver, reference.offset(), literal, mut out, is_conflict)
+        KIND_WEIGHT => push_weight_reason(solver, antecedent, mut out)
+        KIND_MINIMIZE => push_minimize_reason(solver, antecedent, literal, mut out)
+        KIND_CORES => push_cores_reason(solver, antecedent, literal, mut out)
+        KIND_ENUMERATION => push_enumeration_reason(solver, literal, mut out)
+        KIND_UNFOUNDED => push_unfounded_reason(solver, literal, mut out)
+        KIND_ACYCLICITY => push_acyclicity_reason(solver, literal, mut out)
+        _ => assert false
+    }
+}
+
+/// The current level is about to go away.
+fn undo_constraint(mut solver: Solver, reference: Reference) {
+    match reference.kind() {
+        KIND_CLAUSE => undo_clause(mut solver, reference)
+        KIND_WEIGHT => undo_weight(mut solver, reference)
+        KIND_MINIMIZE => undo_minimize(mut solver)
+        KIND_CORES => undo_cores(mut solver)
+        KIND_UNFOUNDED => undo_unfounded(mut solver)
+        KIND_DOMAIN => undo_domain(mut solver)
+        _ => assert false
+    }
+}
+
+/// Gives the memory back. `should_detach` also removes the watches, which the caller did otherwise.
+pub fn destroy_constraint(mut solver: Solver, reference: Reference, should_detach: bool) {
+    match reference.kind() {
+        KIND_CLAUSE => {
+            if should_detach { detach_clause(mut solver, reference) }
+            free_clause(mut solver, reference)
+        }
+        KIND_LOOP => {
+            if should_detach { detach_loop(mut solver, reference) }
+            free_loop(mut solver, reference)
+        }
+        KIND_WEIGHT => {
+            if should_detach { detach_weight(mut solver, reference) }
+            free_weight(mut solver, reference)
+        }
+        _ => assert false
+    }
+}
+
+/// On level 0. Whether the constraint can go; it is detached then.
+fn simplify_constraint(mut solver: Solver, reference: Reference) -> bool {
+    match reference.kind() {
+        KIND_CLAUSE => simplify_clause(mut solver, reference)
+        KIND_LOOP => simplify_loop(mut solver, reference)
+        KIND_WEIGHT => simplify_weight(mut solver, reference)
+        _ => false
+    }
+}
+
+/// Whether it is the reason for something.
+fn is_constraint_locked(solver: Solver, reference: Reference) -> bool {
+    match reference.kind() {
+        KIND_CLAUSE => is_clause_locked(solver, reference)
+        KIND_LOOP => is_loop_locked(solver, reference)
+        _ => true
+    }
+}
+
+/// Where the info of a clause or loop formula is in the arena.
+@inline
+fn info_at(reference: Reference) -> u32 {
+    reference.offset() + (if reference.kind() == KIND_CLAUSE { CLAUSE_INFO } else { LOOP_INFO })
+}
+
+fn info_of_constraint(solver: Solver, reference: Reference) -> u32 {
+    if reference.kind() != KIND_CLAUSE && reference.kind() != KIND_LOOP { return info_of(TYPE_STATIC) }
+    solver.arena.words[info_at(reference)]
+}
+
+fn constraint_complexity(solver: Solver, reference: Reference) -> u32 {
+    if reference.kind() == KIND_WEIGHT { weight_complexity(solver, reference) } else { 1 }
+}
+
+/// Propagators that run when unit propagation has nothing left to do, up to `stop`.
+fn Solver.propagate_others(mut solver: Solver, stop: Reference) -> bool {
+    if !solver.has_propagators { return true }
+    if solver.is_interrupted() {
+        solver.set_stop_conflict()
+        return false
+    }
+    if stop.kind() == KIND_UNFOUNDED { return true }
+    if solver.unfounded.is_active && !propagate_unfounded(mut solver, stop) { return false }
+    if stop.kind() == KIND_ACYCLICITY || !solver.acyclicity.is_active { return true }
+    propagate_acyclicity(mut solver)
+}
+
+fn reset_propagators(mut solver: Solver) {
+    if solver.unfounded.is_active { reset_unfounded(mut solver) }
+    if solver.acyclicity.is_active { reset_acyclicity(mut solver) }
+}

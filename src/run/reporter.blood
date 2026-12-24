@@ -1,0 +1,451 @@
+/// What `clok run` prints. The format is that of clingo 5.8.0, to the byte.
+/// A port of the output of clasp, Copyright (c) 2009-2024 Benjamin Kaufmann, MIT License.
+namespace clok.run
+
+pub const FORMAT_TEXT: u32 = 0
+pub const FORMAT_COMPETITION: u32 = 1
+pub const FORMAT_JSON: u32 = 2
+pub const FORMAT_NONE: u32 = 3
+
+pub const PRINT_ALL: u32 = 0
+pub const PRINT_LAST: u32 = 1
+pub const PRINT_NONE: u32 = 2
+
+pub struct ReportOptions {
+    pub format: u32 = FORMAT_TEXT
+    pub verbosity: u32 = 1
+    pub models: u32 = PRINT_ALL
+    pub costs: u32 = PRINT_ALL
+    pub calls: u32 = PRINT_NONE
+    pub statistics: u32 = 0
+    pub separator: u8 = ' '
+    /// Around the name of each atom.
+    pub atom_prefix: str = ""
+    pub atom_suffix: str = ""
+}
+
+pub struct Reporter {
+    pub options: ReportOptions
+    pub out: std.bytes.Bytes
+    pub start_ns: u64 = 0
+    /// Since the start.
+    pub now_ns: u64 = 0
+    pub model_ns: u64 = 0
+    /// The last model was not printed yet, because a better one could have followed.
+    is_last_pending: bool = false
+    /// The values of the last model changed without a new one.
+    is_updated: bool = false
+    is_solving: bool = false
+    json: JsonState
+}
+
+/// Why the search ended early.
+pub const STOPPED_NOT: u32 = 0
+pub const STOPPED_BY_SIGNAL: u32 = 1
+pub const STOPPED_BY_TIME: u32 = 2
+
+@derive(Copy)
+pub struct CallSummary {
+    /// From 0.
+    pub call: u32 = 0
+    pub result: u32 = 0
+    pub is_exhausted: bool = false
+    pub stopped: u32 = STOPPED_NOT
+    pub models_len: u64 = 0
+    pub optimal_len: u64 = 0
+    pub total_ns: u64 = 0
+    pub solve_ns: u64 = 0
+    pub first_model_ns: u64 = 0
+    /// Since the last model.
+    pub proof_ns: u64 = 0
+    pub processor_ns: u64 = 0
+}
+
+/// The result is that of the later call.
+pub fn CallSummary.add(mut total: CallSummary, later: CallSummary) {
+    total.call = later.call
+    total.result = later.result
+    total.is_exhausted = later.is_exhausted
+    total.stopped = later.stopped
+    total.models_len += later.models_len
+    // clasp adds these up, but then reports those of the last call.
+    total.optimal_len = later.optimal_len
+    total.total_ns += later.total_ns
+    total.solve_ns += later.solve_ns
+    total.first_model_ns += later.first_model_ns
+    total.proof_ns += later.proof_ns
+    total.processor_ns += later.processor_ns
+}
+
+pub fn Reporter.new(options: ReportOptions) -> Reporter {
+    let kept = options.clone()
+    if kept.format == FORMAT_COMPETITION && kept.atom_prefix.is_empty() && kept.atom_suffix.is_empty() {
+        kept.atom_suffix = "."
+    }
+    if kept.format == FORMAT_JSON { kept.verbosity = std.num.min(kept.verbosity, 1) }
+    Reporter { options: kept, out: std.bytes.Bytes.new(), json: JsonState {} }
+}
+
+fn Reporter.comment(mut reporter: Reporter, verbosity: u32) -> bool {
+    if reporter.options.verbosity < verbosity { return false }
+    reporter.push_comment_prefix()
+    true
+}
+
+fn Reporter.push_comment_prefix(mut reporter: Reporter) {
+    if reporter.options.format == FORMAT_COMPETITION { reporter.out.push_str("% ") }
+}
+
+pub fn seconds(ns: u64) -> f64 { ns.to_f64() / 1.0e9 }
+
+fn Reporter.push_seconds(mut reporter: Reporter, ns: u64, decimals: u32) {
+    push_fixed(mut reporter.out, seconds(ns), decimals)
+    reporter.out.push_byte('s')
+}
+
+/// Before anything is read.
+pub fn Reporter.begin(mut reporter: Reporter, solver_name: str, version: str, inputs: Vec<str>) {
+    if reporter.options.format == FORMAT_NONE { return }
+    if reporter.options.format == FORMAT_JSON { return reporter.begin_json(solver_name, version, inputs) }
+    if !reporter.comment(1) { return }
+    reporter.out.push_str("$solver_name version $version\n")
+    reporter.push_comment_prefix()
+    reporter.out.push_str("Reading from ${shortened(inputs[0])}${if inputs.len() > 1 { " ..." } else { "" }}\n")
+}
+
+fn shortened(path: str) -> str {
+    if path.len() < 40 { return path.clone() }
+    let start = path.len() - 38
+    while !path.is_char_boundary(start) { start += 1 }
+    "...${path[start..path.len()]}"
+}
+
+const ROW: str = "------------------------------------------------------------------------------------------|"
+const FINAL_ROW: str = "====================================== Accumulation ======================================|"
+
+pub fn Reporter.begin_call(mut reporter: Reporter, call: u32) {
+    reporter.is_last_pending = false
+    reporter.is_updated = false
+    reporter.is_solving = false
+    if reporter.options.format == FORMAT_NONE { return }
+    if reporter.options.format == FORMAT_JSON { return reporter.begin_json_call() }
+    if reporter.options.calls == PRINT_NONE { return }
+    if reporter.comment(1) { reporter.out.push_str("$ROW\n") }
+    if reporter.comment(2) { reporter.out.push_str("Call         : ${call + 1}\n") }
+}
+
+/// `Reading` or `Preprocessing`, with the time that it took.
+pub fn Reporter.phase(mut reporter: Reporter, name: str, duration_ns: u64) {
+    if reporter.options.format >= FORMAT_JSON || !reporter.comment(2) { return }
+    let start = reporter.out.len()
+    reporter.out.push_str(name)
+    pad_right(mut reporter.out, start, 13)
+    reporter.out.push_str(": ")
+    reporter.push_seconds(duration_ns, 3)
+    reporter.out.push_byte('\n')
+}
+
+pub fn Reporter.begin_search(mut reporter: Reporter) {
+    reporter.is_solving = true
+    if reporter.options.format >= FORMAT_JSON || !reporter.comment(1) { return }
+    reporter.out.push_str("Solving...\n")
+}
+
+/// A new answer.
+pub fn Reporter.model(mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program) {
+    if reporter.options.format == FORMAT_NONE { return }
+    let has_consequences = solving.has_consequences()
+    let is_best = (solving.solver.enumeration.is_optimal && !has_consequences) || solving.solver.enumeration.is_definite
+    let has_costs = has_consequences || solving.has_costs()
+    let level = if is_best { PRINT_LAST } else { PRINT_ALL }
+    reporter.model_ns = reporter.now_ns
+    reporter.is_updated = false
+    if reporter.options.models <= level || (has_costs && reporter.options.costs <= level) {
+        reporter.push_model(solving, ground, level)
+    }
+    let waits = reporter.options.models == PRINT_LAST || (reporter.options.costs == PRINT_LAST && has_costs)
+    reporter.is_last_pending = !is_best && waits
+}
+
+fn Reporter.push_model(mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program, level: u32) {
+    let shows_atoms = reporter.options.models <= level
+    let shows_costs = reporter.options.costs <= level
+    if reporter.options.format == FORMAT_JSON {
+        return reporter.push_json_model(solving, ground, shows_atoms, shows_costs)
+    }
+    if !shows_atoms && !shows_costs { return }
+    if reporter.comment(1) {
+        reporter.out.push_str(if reporter.is_updated { "Update: " } else { "Answer: " })
+        reporter.out.push_u64(solving.solver.enumeration.models_len)
+        reporter.out.push_str(" (Time: ")
+        reporter.push_seconds(reporter.model_ns, 3)
+        reporter.out.push_str(")\n")
+    }
+    if shows_atoms { reporter.push_atoms(solving, ground) }
+    if shows_costs { reporter.push_quality(solving) }
+}
+
+fn Reporter.push_atoms(mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program) {
+    if reporter.options.format == FORMAT_COMPETITION { reporter.out.push_str("ANSWER\n") }
+    let is_first = true
+    for output in solving.problem.facts { reporter.push_atom(ground, output, mut is_first) }
+    // What is certain comes before what is not.
+    let is_split = solving.is_split()
+    for shown in solving.problem.shown {
+        if !solving.is_answered(shown.literal) { continue }
+        if is_split && !solving.is_certain(shown.literal) { continue }
+        reporter.push_atom(ground, shown.output, mut is_first)
+    }
+    if is_split {
+        for shown in solving.problem.shown {
+            if !solving.is_answered(shown.literal) || solving.is_certain(shown.literal) { continue }
+            reporter.push_atom(ground, shown.output, mut is_first)
+        }
+    }
+    reporter.out.push_byte('\n')
+}
+
+fn clok.solve.Solving.is_split(solving: clok.solve.Solving) -> bool {
+    solving.has_consequences() && solving.solver.enumeration.options.mode != clok.solve.ENUMERATE_BRAVE
+        && !solving.solver.enumeration.is_definite
+}
+
+@inline
+fn Reporter.push_atom(mut reporter: Reporter, ground: clok.program.Program, output: u32, mut is_first: bool) {
+    if !is_first { reporter.out.push_byte(reporter.options.separator) }
+    is_first = false
+    reporter.out.push_str(reporter.options.atom_prefix)
+    reporter.out.push_bytes(ground.text_of(ground.outputs[output].name))
+    reporter.out.push_str(reporter.options.atom_suffix)
+}
+
+/// Costs, and how many consequences there are.
+fn Reporter.push_quality(mut reporter: Reporter, solving: clok.solve.Solving) {
+    if solving.has_consequences() {
+        let count = count_consequences(solving)
+        reporter.push_comment_prefix()
+        reporter.out.push_str("Consequences: [${count.certain};${count.certain + count.open}]\n")
+    }
+    if !solving.has_costs() { return }
+    let prefix = if reporter.options.format == FORMAT_COMPETITION { "COST " } else { "Optimization: " }
+    reporter.out.push_str(prefix)
+    let separator = reporter.options.separator
+    for i in 0..solving.solver.enumeration.costs.len() {
+        if i > 0 {
+            reporter.out.push_byte(separator)
+            if separator == '\n' { reporter.out.push_str(prefix) }
+        }
+        reporter.out.push_i64(solving.solver.enumeration.costs[i])
+    }
+    reporter.out.push_byte('\n')
+}
+
+@derive(Copy)
+struct ConsequenceCount {
+    certain: u64 = 0
+    open: u64 = 0
+}
+
+fn ConsequenceCount.count(mut count: ConsequenceCount, solving: clok.solve.Solving, literal: clok.solve.Literal) {
+    if solving.is_certain(literal) { count.certain += 1 }
+    if solving.is_open(literal) && !solving.solver.enumeration.is_definite { count.open += 1 }
+}
+
+fn count_consequences(solving: clok.solve.Solving) -> ConsequenceCount {
+    let count = ConsequenceCount {}
+    if solving.is_projection_explicit {
+        for literal in solving.problem.projections { count.count(solving, literal) }
+        return count
+    }
+    count.certain = solving.problem.facts.len()
+    for shown in solving.problem.shown { count.count(solving, shown.literal) }
+    count
+}
+
+/// The search went on without a model, but knows more about the optimum or the consequences.
+pub fn Reporter.progress(mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program, is_updated: bool) {
+    if reporter.options.format == FORMAT_NONE { return }
+    reporter.is_updated = reporter.is_updated || is_updated
+    if reporter.options.costs != PRINT_ALL { return }
+    let has_bound = solving.solver.is_optimizing() && solving.solver.lower_bound != clok.solve.I64_MIN
+    if reporter.options.format == FORMAT_JSON {
+        if has_bound { reporter.push_json_bound(solving) }
+        return
+    }
+    if has_bound { reporter.push_bound(solving) }
+    if solving.models_len > 0 && is_updated { reporter.push_quality(solving) }
+}
+
+fn Reporter.push_bound(mut reporter: Reporter, solving: clok.solve.Solving) {
+    reporter.push_comment_prefix()
+    reporter.out.push_str("Progression : ")
+    let level = solving.solver.lower_level
+    let lower = solving.solver.lower_bound
+    if solving.models_len > 0 {
+        for i in 0..level { reporter.out.push_str("${solving.solver.enumeration.costs[i]} ") }
+        let upper = solving.solver.enumeration.costs[level]
+        reporter.out.push_byte('[')
+        let start = reporter.out.len()
+        reporter.out.push_i64(lower)
+        pad_left(mut reporter.out, start, digits_len(upper))
+        reporter.out.push_str(";$upper] (Error: ")
+        // What C prints for zero divided by a negative number.
+        if upper == lower && lower < 0 { reporter.out.push_byte('-') }
+        let error = (upper - lower).to_f64() / lower.to_f64()
+        push_general(mut reporter.out, if error < 0.0 { -error } else { error })
+        reporter.out.push_byte(' ')
+    } else {
+        reporter.out.push_byte('[')
+        let start = reporter.out.len()
+        reporter.out.push_i64(lower)
+        pad_left(mut reporter.out, start, 6)
+        reporter.out.push_str(";inf] (")
+    }
+    reporter.out.push_str("Time: ")
+    reporter.push_seconds(reporter.now_ns, 3)
+    reporter.out.push_str(")\n")
+}
+
+fn digits_len(value: i64) -> u64 {
+    let count: u64 = 1
+    let rest = value
+    while rest > 9 {
+        rest /= 10
+        count += 1
+    }
+    count
+}
+
+pub fn Reporter.end_call(
+    mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program, summary: CallSummary
+) {
+    if reporter.options.format == FORMAT_NONE { return }
+    let is_text = reporter.options.format != FORMAT_JSON
+    if is_text && reporter.comment(if reporter.options.calls != PRINT_NONE { 1 } else { 2 }) {
+        reporter.out.push_str("$ROW\n")
+    }
+    if solving.models_len > 0 && reporter.is_last_pending {
+        reporter.is_updated = false
+        reporter.push_model(solving, ground, PRINT_LAST)
+    } else if reporter.options.models == PRINT_ALL && reporter.is_updated && !solving.solver.enumeration.is_definite {
+        reporter.push_model(solving, ground, PRINT_ALL)
+    }
+    if reporter.options.calls == PRINT_ALL {
+        reporter.push_summary(solving, summary, false)
+        if reporter.options.statistics > 0 { reporter.push_statistics(solving, false) }
+    }
+    if !is_text { reporter.end_json_call() }
+}
+
+/// After the last call. `last` is what it did, and `total` all of them.
+pub fn Reporter.end(mut reporter: Reporter, solving: clok.solve.Solving, last: CallSummary, total: CallSummary) {
+    if reporter.options.format == FORMAT_NONE { return }
+    if reporter.options.calls == PRINT_LAST {
+        reporter.push_summary(solving, last, false)
+        if reporter.options.statistics > 0 { reporter.push_statistics(solving, false) }
+    }
+    reporter.push_summary(solving, total, true)
+    if reporter.options.statistics > 0 { reporter.push_statistics(solving, true) }
+    if reporter.options.format == FORMAT_JSON { reporter.end_json() }
+}
+
+fn Reporter.push_summary(mut reporter: Reporter, solving: clok.solve.Solving, summary: CallSummary, is_final: bool) {
+    if reporter.options.format == FORMAT_JSON { return reporter.push_json_summary(solving, summary, is_final) }
+    if is_final && reporter.options.calls != PRINT_NONE && reporter.comment(1) { reporter.out.push_str("$FINAL_ROW\n") }
+    let result = result_text(reporter.options.format, solving, summary)
+    if !result.is_empty() { reporter.out.push_str("$result\n") }
+    if reporter.options.verbosity == 0 && reporter.options.statistics == 0 { return }
+    reporter.push_comment_prefix()
+    reporter.out.push_byte('\n')
+    if summary.stopped != STOPPED_NOT {
+        reporter.push_key(if summary.stopped == STOPPED_BY_TIME { "TIME LIMIT" } else { "INTERRUPTED" })
+        reporter.out.push_str("1\n")
+    }
+    let more = if summary.is_exhausted { "" } else { "+" }
+    reporter.push_key("Models")
+    reporter.out.push_str("${summary.models_len}$more\n")
+    if summary.result == clok.solve.RESULT_SATISFIABLE { reporter.push_answer_summary(solving, summary, more) }
+    if solving.has_lower_bound() && !solving.is_optimum() { reporter.push_bounds(solving) }
+    if is_final {
+        reporter.push_key("Calls")
+        reporter.out.push_str("${summary.call + 1}\n")
+    }
+    reporter.push_times(summary)
+}
+
+fn result_text(format: u32, solving: clok.solve.Solving, summary: CallSummary) -> str {
+    let is_competition = format == FORMAT_COMPETITION
+    if summary.result == clok.solve.RESULT_UNSATISFIABLE {
+        return if is_competition { "INCONSISTENT" } else { "UNSATISFIABLE" }
+    }
+    if summary.result != clok.solve.RESULT_SATISFIABLE { return "UNKNOWN" }
+    if solving.is_optimum() { return if is_competition { "OPTIMUM" } else { "OPTIMUM FOUND" } }
+    if is_competition { "" } else { "SATISFIABLE" }
+}
+
+/// `key` and a colon, all below each other.
+fn Reporter.push_key(mut reporter: Reporter, key: str) {
+    reporter.push_comment_prefix()
+    let start = reporter.out.len()
+    reporter.out.push_str(key)
+    pad_right(mut reporter.out, start, if reporter.options.format == FORMAT_COMPETITION { 15 } else { 13 })
+    reporter.out.push_str(": ")
+}
+
+fn Reporter.push_answer_summary(mut reporter: Reporter, solving: clok.solve.Solving, summary: CallSummary, more: str) {
+    let has_consequences = solving.has_consequences()
+    if has_consequences {
+        let is_brave = solving.solver.enumeration.options.mode == clok.solve.ENUMERATE_BRAVE
+        reporter.push_key(if is_brave { "  Brave" } else { "  Cautious" })
+        reporter.out.push_str(if summary.is_exhausted { "yes\n" } else { "unknown\n" })
+    }
+    if solving.has_costs() {
+        reporter.push_key("  Optimum")
+        reporter.out.push_str(if solving.is_optimum() { "yes\n" } else { "unknown\n" })
+    }
+    if solving.has_optimization() {
+        if summary.optimal_len > 1 {
+            reporter.push_key("  Optimal")
+            reporter.out.push_str("${summary.optimal_len}\n")
+        }
+        reporter.push_key("Optimization")
+        for i in 0..solving.solver.enumeration.costs.len() {
+            if i > 0 { reporter.out.push_byte(' ') }
+            reporter.out.push_i64(solving.solver.enumeration.costs[i])
+        }
+        reporter.out.push_byte('\n')
+    }
+    if !has_consequences { return }
+    reporter.push_key("Consequences")
+    reporter.out.push_str("${count_consequences(solving).certain}$more\n")
+}
+
+fn Reporter.push_bounds(mut reporter: Reporter, solving: clok.solve.Solving) {
+    reporter.push_key("Bounds")
+    let lower = solving.lower_bounds()
+    for i in 0..lower.len() {
+        if i > 0 { reporter.out.push_byte(' ') }
+        if !solving.has_costs() {
+            reporter.out.push_str("[${lower[i]};*]")
+            continue
+        }
+        let upper = solving.solver.enumeration.costs[i]
+        reporter.out.push_str(if lower[i] == upper { "$upper" } else { "[${lower[i]};$upper]" })
+    }
+    reporter.out.push_byte('\n')
+}
+
+fn Reporter.push_times(mut reporter: Reporter, summary: CallSummary) {
+    reporter.push_key("Time")
+    reporter.push_seconds(summary.total_ns, 3)
+    reporter.out.push_str(" (Solving: ")
+    reporter.push_seconds(summary.solve_ns, 2)
+    reporter.out.push_str(" 1st Model: ")
+    reporter.push_seconds(summary.first_model_ns, 2)
+    reporter.out.push_str(" Unsat: ")
+    reporter.push_seconds(summary.proof_ns, 2)
+    reporter.out.push_str(")\n")
+    reporter.push_key("CPU Time")
+    reporter.push_seconds(summary.processor_ns, 3)
+    reporter.out.push_byte('\n')
+}

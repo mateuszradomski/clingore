@@ -5,6 +5,6 @@ Package {
     src: "."
     entry: "clok.main"
     // What `src/wasm/exports.blood` exports.
-    ffi: Ffi { symbols: ["clok_format", "clok_lint"] }
+    ffi: Ffi { symbols: ["clok_format", "clok_lint", "clock"] }
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

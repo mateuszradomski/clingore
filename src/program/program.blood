@@ -168,7 +168,7 @@ pub struct Program {
     pub theory_terms: Vec<TheoryTerm>
     pub theory_elements: Vec<TheoryElement>
     pub theory_atoms: Vec<TheoryAtom>
-    /// Empty if nobody is interested in the order.
+    /// All statements in the order in which they were made.
     pub sequence: Vec<Statement>
 }
 

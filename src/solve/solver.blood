@@ -1,0 +1,633 @@
+/// All state of one solver, and what changes it a literal or a level at a time.
+namespace clok.solve
+
+@derive(Copy)
+pub struct Level {
+    pub trail_start: u32
+    /// Conflict analysis counts it.
+    pub is_marked: bool = false
+    pub is_frozen: bool = false
+}
+
+/// A literal that is implied on a lower level than the one where that was noticed, because the solver cannot go back
+/// to that level now. It has to be assigned again after each jump until then.
+@derive(Copy)
+pub struct ImpliedLiteral {
+    pub literal: Literal
+    pub level: u32
+    pub antecedent: Antecedent
+}
+
+@derive(Copy)
+pub struct Statistics {
+    pub choices: u64 = 0
+    pub conflicts: u64 = 0
+    pub analyzed: u64 = 0
+    pub restarts: u64 = 0
+    pub last_restart: u64 = 0
+    pub domain_choices: u64 = 0
+    pub models: u64 = 0
+    pub model_levels: u64 = 0
+    pub stability_tests: u64 = 0
+    pub partial_tests: u64 = 0
+    pub deleted: u64 = 0
+    /// By the type of the constraint: conflict, loop, other.
+    pub learnt: [u64; 3] = [0, 0, 0]
+    pub learnt_literals: [u64; 3] = [0, 0, 0]
+    pub learnt_binary: u64 = 0
+    pub learnt_ternary: u64 = 0
+    pub jumps: u64 = 0
+    pub jump_levels: u64 = 0
+    pub jump_longest: u64 = 0
+    pub jump_longest_done: u64 = 0
+    pub bounded_jumps: u64 = 0
+    pub bounded_levels: u64 = 0
+    pub bounded_longest: u64 = 0
+    /// How often assumptions were made, and how many.
+    pub assumed: u64 = 0
+    pub assumed_literals: u64 = 0
+}
+
+/// What preprocessing knows about a variable, as in `VarInfo` of clasp.
+pub const VARIABLE_MARK_POSITIVE: u32 = 1
+pub const VARIABLE_MARK_NEGATIVE: u32 = 2
+pub const VARIABLE_INPUT: u32 = 4
+pub const VARIABLE_BODY: u32 = 8
+pub const VARIABLE_EQUIVALENT: u32 = 16
+pub const VARIABLE_NEGATED: u32 = 32
+pub const VARIABLE_FROZEN: u32 = 64
+pub const VARIABLE_OUTPUT: u32 = 128
+
+pub struct Solver {
+    pub settings: Settings
+    pub random: u32 = 1
+    pub statistics: Statistics = Statistics {}
+
+    /// By variable, `VARIABLE_*`. Auxiliary variables of the solver have a higher number and no entry.
+    pub variables: Vec<u8>
+    pub frozen_count: u32 = 0
+    /// Set between the end of the setup and the next step.
+    pub is_setup_done: bool = false
+    /// Statistics of the problem when that is done.
+    pub setup_variables: u32 = 0
+    pub setup_binary: u32 = 0
+    pub setup_ternary: u32 = 0
+    pub setup_constraints: u32 = 0
+    pub setup_complexity: u32 = 0
+    /// A sum of weights does not fit. The answers would be wrong.
+    pub has_overflow: bool = false
+
+    pub assignment: Assignment
+    pub levels: Vec<Level>
+    /// By level, from 0 for level 1: constraints that want to know when it is undone. May be longer than `levels`.
+    pub undo: Vec<Vec<Reference>>
+    /// Search never undoes the levels up to this one.
+    pub root_level: u32 = 0
+    /// Enumeration has covered everything above this level, so a conflict goes back a level at a time from here.
+    pub backtrack_level: u32 = 0
+    pub backtrack_mode: u32 = 0
+    /// How many levels the jump under way has left.
+    jump: u32 = 0
+    pub implied: Vec<ImpliedLiteral>
+    implied_level: u32 = 0
+    implied_front: u32 = 0
+
+    pub arena: Arena
+    pub constraints: Vec<Reference>
+    pub learnts: Vec<Reference>
+    pub learnt_bytes: u64 = 0
+
+    /// By literal id: what a true literal implies. `ternary` holds pairs of which one has to be true. A flagged
+    /// literal comes from a learned clause.
+    pub binary: Lists
+    pub ternary: Lists
+    /// Problem clauses and learned ones.
+    pub binary_count: [u32; 2] = [0, 0]
+    pub ternary_count: [u32; 2] = [0, 0]
+    /// By literal id: clauses to look at when the literal becomes true.
+    pub clause_watches: Lists
+    /// By literal id: pairs of any other constraint and a number of its choice.
+    pub other_watches: Lists
+
+    pub conflict: Vec<Literal>
+    /// The clause that conflict analysis builds.
+    pub learned: Vec<Literal>
+    pub learned_info: u32
+    scratch: Vec<Literal>
+    bumped: Vec<WeightedLiteral>
+    /// By variable or level, for visiting each once.
+    epoch: Vec<u32>
+    epoch_open: u32 = 0
+    todo: Vec<Literal>
+    /// By level: conflicts since it was entered, for local restarts.
+    conflict_stamps: Vec<u32>
+    /// Clauses that contain its complement go away with it.
+    pub tag: Literal = LITERAL_TRUE
+    /// True during one step of an incremental program.
+    pub step: Literal = LITERAL_TRUE
+    simplified_len: u32 = 0
+    /// How much of the trail was there at the end of the setup.
+    pub top_level_len: u32 = 0
+    /// The search ended because someone asked for that.
+    pub was_interrupted: bool = false
+    /// Decisions until `search` returns with `is_paused`. 0 is never.
+    steps_until_pause: u32 = 0
+    is_paused: bool = false
+    /// What the other propagators are allowed to do yet.
+    has_propagators: bool = false
+
+    pub order: Order
+    pub limiter: Limiter
+    pub minimize: Minimize
+    pub cores: Cores
+    pub unfounded: Unfounded
+    pub acyclicity: Acyclicity
+    pub enumeration: Enumeration
+    pub tester: Tester
+    pub preprocessor: Preprocessor
+    pub model: Vec<u8>
+    pub lower_bound: i64 = I64_MIN
+    pub lower_level: u32 = 0
+}
+
+pub fn Solver.new(settings: Settings) -> Solver {
+    let solver = Solver {
+        settings, random: settings.seed, variables: [], assignment: Assignment.new(), levels: [], undo: [], implied: []
+        arena: Arena.new(), constraints: [], learnts: [], binary: Lists.new(), ternary: Lists.new()
+        clause_watches: Lists.new(), other_watches: Lists.new()
+        conflict: [], learned: [], learned_info: info_of(TYPE_CONFLICT), scratch: [], bumped: [], epoch: [], todo: []
+        conflict_stamps: [], order: Order.new(settings), limiter: Limiter {}, model: []
+        minimize: Minimize.new(), cores: Cores {}, unfounded: Unfounded.new(), acyclicity: Acyclicity.new()
+        enumeration: Enumeration.new(), tester: Tester.new(), preprocessor: Preprocessor.new()
+    }
+    let sentinel = solver.add_variable(VARIABLE_FROZEN)
+    assert sentinel == 0
+    solver.frozen_count = 0
+    solver.assignment.resize(1)
+    solver.assignment.assigned[0] = SEEN_BOTH | VALUE_TRUE
+    solver
+}
+
+/// The generator of clasp. A number below 2^15.
+@overflow(wrap)
+pub fn Solver.next_random(mut solver: Solver) -> u32 {
+    solver.random = solver.random * 214013 + 2531011
+    solver.random >> 16 & 0x7FFF
+}
+
+/// From 0 up to 1.
+pub fn Solver.random_fraction(mut solver: Solver) -> f64 { solver.next_random().to_f64() / 32768.0 }
+
+pub fn Solver.random_below(mut solver: Solver, limit: u32) -> u32 {
+    (solver.random_fraction() * limit.to_f64()).to_u32()
+}
+
+// Pass 1: variables.
+
+/// Only during the setup. The variable is not part of the assignment before `start_constraints`.
+pub fn Solver.add_variable(mut solver: Solver, flags: u32) -> u32 {
+    let variable = solver.variables.len().to_u32()
+    assert variable < VARIABLES_MAX
+    solver.variables.push(flags.to_u8())
+    variable
+}
+
+@inline
+pub fn Solver.problem_variables(solver: Solver) -> u32 { (solver.variables.len() - 1).to_u32() }
+
+/// Without variable 0.
+@inline
+pub fn Solver.variables_len(solver: Solver) -> u32 { solver.assignment.variables_len() - 1 }
+
+@inline
+pub fn Solver.is_auxiliary(solver: Solver, variable: u32) -> bool { variable >= solver.variables.len() }
+
+@inline
+pub fn Solver.has_variable(solver: Solver, variable: u32) -> bool { variable < solver.assignment.variables_len() }
+
+@inline
+pub fn Solver.flags_of(solver: Solver, variable: u32) -> u32 {
+    if variable < solver.variables.len() { solver.variables[variable].to_u32() } else { 0 }
+}
+
+pub fn Solver.set_flag(mut solver: Solver, variable: u32, flag: u32, is_set: bool) {
+    let flags = solver.variables[variable].to_u32()
+    solver.variables[variable] = (if is_set { flags | flag } else { flags & (0xFF ^ flag) }).to_u8()
+}
+
+/// Preprocessing must not eliminate a frozen variable, and complexity estimates look at them.
+pub fn Solver.set_frozen(mut solver: Solver, variable: u32, is_frozen: bool) {
+    if variable == 0 { return }
+    if (solver.flags_of(variable) & VARIABLE_FROZEN != 0) == is_frozen { return }
+    solver.set_flag(variable, VARIABLE_FROZEN, is_frozen)
+    if is_frozen { solver.frozen_count += 1 } else { solver.frozen_count -= 1 }
+}
+
+// Pass 2: the assignment.
+
+@inline
+pub fn Solver.value(solver: Solver, variable: u32) -> u32 { solver.assignment.assigned[variable] & 3 }
+
+@inline
+pub fn Solver.is_true(solver: Solver, literal: Literal) -> bool {
+    solver.assignment.value(literal.variable()) == literal.true_value()
+}
+
+@inline
+pub fn Solver.is_false(solver: Solver, literal: Literal) -> bool {
+    solver.assignment.value(literal.variable()) == literal.false_value()
+}
+
+@inline
+pub fn Solver.is_free(solver: Solver, literal: Literal) -> bool {
+    solver.assignment.value(literal.variable()) == VALUE_FREE
+}
+
+@inline
+pub fn Solver.level_of(solver: Solver, literal: Literal) -> u32 { solver.assignment.level(literal.variable()) }
+
+/// Its value if that is decided for good.
+pub fn Solver.top_value(solver: Solver, variable: u32) -> u32 {
+    if solver.assignment.level(variable) == 0 { solver.value(variable) } else { VALUE_FREE }
+}
+
+@inline
+pub fn Solver.reason_of(solver: Solver, literal: Literal) -> Antecedent {
+    solver.assignment.reasons[literal.variable()]
+}
+
+@inline
+pub fn Solver.set_reason(mut solver: Solver, literal: Literal, antecedent: Antecedent) {
+    solver.assignment.reasons[literal.variable()] = antecedent
+}
+
+@inline
+pub fn Solver.trail_len(solver: Solver) -> u32 { solver.assignment.trail.len().to_u32() }
+
+@inline
+pub fn Solver.queue_len(solver: Solver) -> u32 { solver.trail_len() - solver.assignment.front }
+
+/// Without variable 0, which is never on the trail.
+@inline
+pub fn Solver.free_len(solver: Solver) -> u32 {
+    solver.assignment.variables_len() - (solver.trail_len() + solver.assignment.eliminated_count) - 1
+}
+
+/// Whether conflict analysis has seen the variable with either sign.
+@inline
+pub fn Solver.is_seen(solver: Solver, variable: u32) -> bool {
+    solver.assignment.assigned[variable] & SEEN_BOTH != 0
+}
+
+@inline
+pub fn Solver.is_literal_seen(solver: Solver, literal: Literal) -> bool {
+    solver.assignment.assigned[literal.variable()] & literal.true_value() << 2 != 0
+}
+
+@inline
+pub fn Solver.mark_seen(mut solver: Solver, variable: u32) {
+    solver.assignment.assigned[variable] = solver.assignment.assigned[variable] | SEEN_BOTH
+}
+
+@inline
+pub fn Solver.mark_literal_seen(mut solver: Solver, literal: Literal) {
+    let variable = literal.variable()
+    solver.assignment.assigned[variable] = solver.assignment.assigned[variable] | literal.true_value() << 2
+}
+
+@inline
+pub fn Solver.clear_seen(mut solver: Solver, variable: u32) {
+    solver.assignment.assigned[variable] = solver.assignment.assigned[variable] & (U32_MAX ^ SEEN_BOTH)
+}
+
+// Pass 3: levels.
+
+@inline
+pub fn Solver.level(solver: Solver) -> u32 { solver.levels.len().to_u32() }
+
+/// The first position on the trail of a level from 1.
+@inline
+pub fn Solver.level_start(solver: Solver, level: u32) -> u32 { solver.levels[level - 1].trail_start }
+
+@inline
+pub fn Solver.decision(solver: Solver, level: u32) -> Literal {
+    solver.assignment.trail[solver.levels[level - 1].trail_start]
+}
+
+@inline
+pub fn Solver.has_conflict(solver: Solver) -> bool { solver.conflict.len() > 0 }
+
+/// Whether search is over rather than in a conflict that analysis could resolve.
+@inline
+pub fn Solver.has_stop_conflict(solver: Solver) -> bool {
+    solver.has_conflict() && solver.conflict[0] == LITERAL_FALSE
+}
+
+/// How far the jump that is under way goes back.
+@inline
+pub fn Solver.jump_target(solver: Solver) -> u32 { solver.level() - solver.jump }
+
+pub fn Solver.add_undo(mut solver: Solver, level: u32, reference: Reference) {
+    assert level > 0
+    assert level <= solver.level()
+    while solver.undo.len() < level { solver.undo.push([]) }
+    solver.undo[level - 1].push(reference)
+}
+
+pub fn Solver.remove_undo(mut solver: Solver, level: u32, reference: Reference) -> bool {
+    assert level > 0
+    if solver.undo.len() < level { return false }
+    let count = solver.undo[level - 1].len()
+    for i in 0..count {
+        if solver.undo[level - 1][i] != reference { continue }
+        solver.undo[level - 1][i] = solver.undo[level - 1][count - 1]
+        solver.undo[level - 1].truncate(count - 1)
+        return true
+    }
+    false
+}
+
+/// Whether there was no conflict. The literal is true afterwards or was false before.
+@inline
+pub fn Solver.force(mut solver: Solver, literal: Literal, antecedent: Antecedent) -> bool {
+    let level = solver.levels.len().to_u32()
+    if solver.assignment.assign(literal, level, antecedent) { return true }
+    solver.set_conflict(literal, antecedent)
+    false
+}
+
+@inline
+pub fn Solver.force_fact(mut solver: Solver, literal: Literal) -> bool {
+    solver.force_at(literal, 0, because_one(LITERAL_TRUE))
+}
+
+/// The literal is implied by what is true on `level`.
+pub fn Solver.force_at(mut solver: Solver, literal: Literal, level: u32, antecedent: Antecedent) -> bool {
+    if level == solver.level() { return solver.force(literal, antecedent) }
+    if solver.is_true(literal) {
+        if solver.level_of(literal) <= level { return true }
+        for i in 0..solver.implied.len() {
+            if solver.implied[i].literal != literal { continue }
+            if solver.implied[i].level > level {
+                solver.implied[i] = ImpliedLiteral { literal, level, antecedent }
+                solver.set_reason(literal, antecedent)
+            }
+            return true
+        }
+    }
+    if solver.undo_until(level) != level {
+        solver.add_implied(ImpliedLiteral { literal, level, antecedent })
+    }
+    if solver.is_true(literal) {
+        solver.set_reason(literal, antecedent)
+        return true
+    }
+    solver.force(literal, antecedent)
+}
+
+fn Solver.add_implied(mut solver: Solver, implied: ImpliedLiteral) {
+    solver.implied_level = std.num.max(solver.implied_level, solver.level())
+    solver.implied.push(implied)
+}
+
+fn Solver.assign_implied(mut solver: Solver) {
+    let is_ok = !solver.has_conflict()
+    let level = solver.level()
+    let kept = solver.implied_front
+    let count = solver.implied.len().to_u32()
+    for i in solver.implied_front..count {
+        let implied = solver.implied[i]
+        if implied.level > level { continue }
+        is_ok = is_ok && solver.force(implied.literal, implied.antecedent)
+        if implied.level < level || implied.antecedent.is_null() {
+            solver.implied[kept] = implied
+            kept += 1
+        }
+    }
+    solver.implied.truncate(kept.to_u64())
+    solver.implied_level = if kept > 0 { level } else { 0 }
+    if solver.implied_level <= solver.root_level { solver.implied_front = kept }
+}
+
+/// The literal is a decision. False if it is false already.
+pub fn Solver.assume(mut solver: Solver, literal: Literal) -> bool {
+    if !solver.is_free(literal) { return solver.is_true(literal) }
+    solver.statistics.choices += 1
+    solver.levels.push(Level { trail_start: solver.trail_len() })
+    solver.assignment.put(literal, solver.level(), NO_ANTECEDENT)
+    true
+}
+
+pub fn Solver.set_conflict(mut solver: Solver, literal: Literal, antecedent: Antecedent) {
+    solver.statistics.conflicts += 1
+    solver.conflict.push(literal.not())
+    if antecedent.is_null() { return }
+    let conflict = std.mem.take(mut solver.conflict)
+    solver.push_reason(antecedent, literal, mut conflict, true)
+    solver.conflict = move conflict
+}
+
+/// Ends the search until `clear_stop_conflict`.
+pub fn Solver.set_stop_conflict(mut solver: Solver) {
+    if !solver.has_conflict() {
+        solver.conflict.push(LITERAL_FALSE)
+        solver.conflict.push(Literal { code: solver.root_level })
+        solver.conflict.push(Literal { code: solver.backtrack_level })
+        solver.conflict.push(Literal { code: solver.assignment.front })
+    }
+    solver.push_root_level(solver.level())
+}
+
+pub fn Solver.clear_stop_conflict(mut solver: Solver) {
+    if !solver.has_stop_conflict() { return }
+    solver.root_level = solver.conflict[1].code
+    solver.backtrack_level = solver.conflict[2].code
+    solver.assignment.front = solver.conflict[3].code
+    solver.conflict.clear()
+}
+
+pub fn Solver.push_root_level(mut solver: Solver, count: u32) {
+    solver.root_level = std.num.min(solver.level(), solver.root_level + count)
+    solver.backtrack_level = std.num.max(solver.backtrack_level, solver.root_level)
+}
+
+/// What a caller of `undo_until_with` may do to the backtrack level.
+pub const UNDO_DEFAULT: u32 = 0
+pub const UNDO_POP_BACKTRACK: u32 = 1
+pub const UNDO_POP_PROJECTION: u32 = 2
+pub const UNDO_SAVE_PHASES: u32 = 4
+
+pub fn Solver.set_backtrack_level(mut solver: Solver, level: u32, mode: u32) {
+    if mode < solver.backtrack_mode { return }
+    solver.backtrack_level = std.num.max(std.num.min(level, solver.level()), solver.root_level)
+    solver.backtrack_mode = std.num.max(mode & 3, UNDO_POP_BACKTRACK)
+}
+
+/// Goes back to `level`, but not below the backtrack level unless `mode` allows that. The level that was reached.
+pub fn Solver.undo_until_with(mut solver: Solver, level: u32, mode: u32) -> u32 {
+    assert solver.backtrack_level >= solver.root_level
+    if level < solver.backtrack_level && mode >= solver.backtrack_mode {
+        solver.backtrack_level = std.num.max(solver.root_level, level)
+    }
+    let reached = solver.undo_levels(level, mode & UNDO_SAVE_PHASES != 0)
+    if reached < solver.implied_level && solver.implied_front != solver.implied.len() { solver.assign_implied() }
+    reached
+}
+
+/// As above, but literals that are implied on a lower level are lost until the next `undo_until_with`.
+pub fn Solver.undo_until(mut solver: Solver, level: u32) -> u32 { solver.undo_levels(level, false) }
+
+fn Solver.undo_levels(mut solver: Solver, level: u32, forces_save: bool) -> u32 {
+    let target = std.num.max(level, solver.backtrack_level)
+    if target >= solver.level() { return solver.level() }
+    solver.jump = solver.level() - target
+    let limit = solver.settings.save_progress
+    let should_save = forces_save || (limit > 0 && limit <= solver.jump)
+    let is_clean = !solver.has_conflict() && !solver.levels[solver.levels.len() - 1].is_frozen
+    solver.conflict.clear()
+    solver.order.undo_until(solver.assignment, solver.levels[target].trail_start)
+    solver.undo_level(should_save && is_clean)
+    solver.jump -= 1
+    while solver.jump > 0 {
+        solver.undo_level(should_save)
+        solver.jump -= 1
+    }
+    target
+}
+
+fn Solver.undo_level(mut solver: Solver, should_save: bool) {
+    let level = solver.level()
+    solver.assignment.undo_trail(solver.levels[level - 1].trail_start, should_save)
+    if solver.undo.len() >= level && solver.undo[level - 1].len() > 0 {
+        let references = std.mem.take(mut solver.undo[level - 1])
+        for reference in references { undo_constraint(mut solver, reference) }
+        references.clear()
+        solver.undo[level - 1] = move references
+    }
+    solver.levels.truncate(level.to_u64() - 1)
+}
+
+// Pass 4: assumptions.
+
+/// The literal becomes part of the root level. False if that is a conflict.
+pub fn Solver.push_root(mut solver: Solver, literal: Literal) -> bool {
+    if solver.has_conflict() { return false }
+    if solver.level() != solver.root_level { let _ = solver.pop_root_level(0) }
+    if solver.queue_len() > 0 && !solver.propagate() { return false }
+    if !solver.is_free(literal) { return solver.is_true(literal) }
+    let _ = solver.assume(literal)
+    solver.statistics.choices -= 1
+    solver.push_root_level(1)
+    solver.propagate()
+}
+
+/// `solver.step` comes first if it is needed.
+pub fn Solver.push_roots(mut solver: Solver, literals: [Literal]) -> bool {
+    if !solver.pop_root_level(0) { return false }
+    if !solver.simplify() { return false }
+    if !solver.propagate() { return false }
+    solver.statistics.assumed += 1
+    solver.statistics.assumed_literals += literals.len()
+    for literal in literals {
+        if !solver.push_root(literal) { return false }
+    }
+    solver.learned_info = with_activity(solver.learned_info, 1)
+    true
+}
+
+/// clasp looks for the assumptions that are to blame at the end, which shows in the number of conflicts.
+pub fn Solver.replay(mut solver: Solver, assumptions: [Literal]) {
+    let _ = solver.pop_root_level(solver.root_level)
+    for literal in assumptions {
+        if solver.is_true(literal) { continue }
+        if !solver.push_root(literal) { break }
+    }
+    let _ = solver.pop_root_level(solver.root_level)
+}
+
+pub fn Solver.pop_root_level(mut solver: Solver, count: u32) -> bool {
+    solver.clear_stop_conflict()
+    if count > 0 { solver.learned_info = with_activity(solver.learned_info, 1) }
+    solver.root_level -= std.num.min(count, solver.root_level)
+    solver.backtrack_level = solver.root_level
+    solver.backtrack_mode = 0
+    solver.implied_front = 0
+    let was_tag_true = solver.is_true(solver.tag)
+    let _ = solver.undo_until_with(solver.root_level, UNDO_POP_PROJECTION)
+    if was_tag_true && !solver.is_true(solver.tag) { solver.remove_conditional() }
+    !solver.has_conflict()
+}
+
+pub fn Solver.clear_assumptions(mut solver: Solver) -> bool {
+    solver.pop_root_level(solver.root_level) && solver.simplify()
+}
+
+/// Removes the learned clauses that depend on `solver.tag`.
+fn Solver.remove_conditional(mut solver: Solver) {
+    if solver.tag.is_sentinel() { return }
+    let kept: u64 = 0
+    for i in 0..solver.learnts.len() {
+        let reference = solver.learnts[i]
+        if is_tagged(mut solver, reference) {
+            destroy_constraint(mut solver, reference, true)
+        } else {
+            solver.learnts[kept] = reference
+            kept += 1
+        }
+    }
+    solver.learnts.truncate(kept)
+}
+
+/// Makes the learned clauses that depend on `solver.tag` hold without it.
+pub fn Solver.strengthen_conditional(mut solver: Solver) {
+    if solver.tag.is_sentinel() { return }
+    let literal = solver.tag.not()
+    let kept: u64 = 0
+    for i in 0..solver.learnts.len() {
+        let reference = solver.learnts[i]
+        if is_tagged(mut solver, reference) && strengthen_clause(mut solver, reference, literal, true).should_remove {
+            destroy_constraint(mut solver, reference, false)
+        } else {
+            solver.learnts[kept] = reference
+            kept += 1
+        }
+    }
+    solver.learnts.truncate(kept)
+}
+
+fn is_tagged(mut solver: Solver, reference: Reference) -> bool {
+    reference.kind() == KIND_CLAUSE && solver.arena.words[reference.offset() + CLAUSE_INFO] & INFO_TAGGED != 0
+}
+
+// Pass 5: watches.
+
+@inline
+pub fn Solver.watch(mut solver: Solver, literal: Literal, reference: Reference, data: u32) {
+    solver.other_watches.push_pair(literal.id(), reference.code, data)
+}
+
+pub fn Solver.unwatch(mut solver: Solver, literal: Literal, reference: Reference) {
+    if literal.id() >= solver.other_watches.spans.len() { return }
+    let _ = solver.other_watches.remove_record(literal.id(), reference.code, 2)
+}
+
+/// The index in `other_watches.words` of the number that belongs to the watch, or 0.
+pub fn Solver.find_watch(solver: Solver, literal: Literal, reference: Reference) -> u32 {
+    if literal.id() >= solver.other_watches.spans.len() { return 0 }
+    let span = solver.other_watches.spans[literal.id()]
+    let at = span.start
+    while at < span.start + span.len {
+        if solver.other_watches.words[at] == reference.code { return at + 1 }
+        at += 2
+    }
+    0
+}
+
+/// How many clauses and constraints look at the literal.
+pub fn Solver.watches_len(solver: Solver, literal: Literal) -> u32 {
+    let id = literal.id()
+    if id >= solver.clause_watches.spans.len() { return 0 }
+    let count = solver.clause_watches.len(id) + solver.other_watches.len(id) / 2
+    if id < solver.binary.spans.len() { count += solver.binary.len(id) + solver.ternary.len(id) / 2 }
+    count
+}

@@ -87,8 +87,8 @@ pub fn GroundOptions.set_shown(mut options: GroundOptions, value: str) -> bool {
     true
 }
 
-/// A session that has read the program that the options ask for.
-pub fn Session.open(options: GroundOptions) -> (Session, Failure) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+/// A session that is ready to read the files that the options ask for.
+pub fn Session.open(options: GroundOptions) -> Session needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let session = Session.new(options.message_limit, OutputOptions {
         is_text: options.format is .Text, keeps_facts: options.keeps_facts, preserves_facts: options.preserves_facts
     })
@@ -104,6 +104,5 @@ pub fn Session.open(options: GroundOptions) -> (Session, Failure) needs { std.sy
     }
     for path in options.paths { session.loader.add_file(mut session.grounder.context, path) }
     if options.paths.is_empty() { session.loader.add_file(mut session.grounder.context, "-") }
-    let failure = session.read()
-    (session, failure)
+    session
 }

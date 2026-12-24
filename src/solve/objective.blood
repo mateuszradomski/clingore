@@ -1,0 +1,357 @@
+/// What to minimize, and the best values so far.
+namespace clok.solve
+
+pub const GOAL_IGNORE: u32 = 0
+pub const GOAL_FIND: u32 = 1
+/// Only models within the given bound.
+pub const GOAL_ENUMERATE: u32 = 2
+/// First an optimal model, then all of them.
+pub const GOAL_FIND_ALL: u32 = 3
+
+const NO_BOUND: i64 = I64_MAX
+
+/// The weight of a literal on one level. More important levels come first.
+@derive(Copy)
+struct LevelWeight {
+    level: u32
+    weight: i32
+    /// The next entry is about the same literal.
+    has_next: bool = false
+}
+
+pub struct Objective {
+    pub mode: u32 = GOAL_FIND
+    /// Ends with `LITERAL_TRUE`. With one level a literal comes with its weight, otherwise with an index in `weights`.
+    literals: Vec<WeightedLiteral>
+    weights: Vec<LevelWeight>
+    pub priorities: Vec<i32>
+    /// By level: what is part of every sum.
+    pub adjust: Vec<i64>
+    lower: Vec<i64>
+    /// The best sums so far are in the first list if `generation` is even.
+    upper: [Vec<i64>; 2]
+    generation: u32 = 0
+    /// The generation that is optimal, or 0.
+    optimal_generation: u32 = 0
+}
+
+@inline
+pub fn Objective.levels_len(objective: Objective) -> u32 { objective.adjust.len().to_u32() }
+
+pub fn Objective.new() -> Objective {
+    Objective { literals: [], weights: [], priorities: [], adjust: [], lower: [], upper: [[], []] }
+}
+
+/// Whether models still have to be better than the last one.
+pub fn Objective.is_optimizing(objective: Objective) -> bool {
+    if objective.optimal_generation != 0 { return objective.should_improve() }
+    objective.mode != GOAL_ENUMERATE
+}
+
+fn Objective.should_improve(objective: Objective) -> bool {
+    objective.mode != GOAL_ENUMERATE && objective.generation != objective.optimal_generation
+}
+
+@inline
+fn Objective.upper_at(objective: Objective, level: u32) -> i64 { objective.upper[objective.generation & 1][level] }
+
+/// The sum of the last model, without `adjust`.
+pub fn Objective.sum_at(objective: Objective, level: u32) -> i64 {
+    if objective.mode == GOAL_ENUMERATE { objective.upper[1][level] } else { objective.upper_at(level) }
+}
+
+/// The level of the most important weight of the literal.
+@inline
+fn Objective.level_at(objective: Objective, index: u32) -> u32 {
+    if objective.weights.is_empty() { 0 } else { objective.weights[objective.literals[index].weight.to_u32()].level }
+}
+
+fn Objective.weight_at(objective: Objective, item: WeightedLiteral, level: u32) -> i32 {
+    if objective.weights.is_empty() { return if level == 0 { item.weight } else { 0 } }
+    let at = item.weight.to_u32()
+    while true {
+        if objective.weights[at].level == level { return objective.weights[at].weight }
+        if !objective.weights[at].has_next { return 0 }
+        at += 1
+    }
+    0
+}
+
+@inline
+fn Objective.add_to(objective: Objective, mut sums: Vec<i64>, item: WeightedLiteral) {
+    if objective.weights.is_empty() {
+        sums[0] += item.weight.to_i64()
+        return
+    }
+    let at = item.weight.to_u32()
+    while true {
+        let entry = objective.weights[at]
+        sums[entry.level] += entry.weight.to_i64()
+        if !entry.has_next { return }
+        at += 1
+    }
+}
+
+/// `active_level` goes down to the first level that changed.
+@inline
+fn Objective.subtract_from(objective: Objective, mut sums: Vec<i64>, item: WeightedLiteral, mut active_level: u32) {
+    if objective.weights.is_empty() {
+        sums[0] -= item.weight.to_i64()
+        return
+    }
+    let at = item.weight.to_u32()
+    active_level = std.num.min(active_level, objective.weights[at].level)
+    while true {
+        let entry = objective.weights[at]
+        sums[entry.level] -= entry.weight.to_i64()
+        if !entry.has_next { return }
+        at += 1
+    }
+}
+
+/// Whether the sums exceed the bound once the literal is added. They are equal below `active_level`, which goes up.
+@inline
+fn Objective.exceeds(objective: Objective, sums: Vec<i64>, item: WeightedLiteral, bound: Vec<i64>, mut active_level: u32) -> bool {
+    if objective.weights.is_empty() { return sums[0] + item.weight.to_i64() > bound[0] }
+    let at = item.weight.to_u32()
+    while active_level != objective.weights[at].level && sums[active_level] == bound[active_level] { active_level += 1 }
+    for level in active_level..objective.levels_len() {
+        let sum = sums[level]
+        if level == objective.weights[at].level {
+            sum += objective.weights[at].weight.to_i64()
+            if objective.weights[at].has_next { at += 1 }
+        }
+        if sum != bound[level] { return sum > bound[level] }
+    }
+    false
+}
+
+fn Objective.reset_bounds(mut objective: Objective) {
+    objective.generation = 0
+    objective.optimal_generation = 0
+    let count = objective.adjust.len()
+    objective.lower = Vec.filled(count, 0)
+    objective.upper[0] = Vec.filled(count, NO_BOUND)
+    objective.upper[1] = Vec.filled(count, NO_BOUND)
+    if objective.weights.is_empty() { return }
+    // Negative weights on less important levels make a sum smaller.
+    for item in objective.literals {
+        if item.literal.is_sentinel() { break }
+        let at = item.weight.to_u32()
+        while objective.weights[at].has_next {
+            at += 1
+            let entry = objective.weights[at]
+            if entry.weight < 0 { objective.lower[entry.level] += entry.weight.to_i64() }
+        }
+    }
+}
+
+/// False if nothing can be within the bound.
+pub fn Objective.set_mode(mut objective: Objective, mode: u32, bound: Vec<i64>) -> bool {
+    objective.mode = mode
+    if bound.is_empty() { return true }
+    objective.generation = 0
+    objective.optimal_generation = 0
+    let is_open = false
+    for level in 0..objective.levels_len() {
+        if level >= bound.len() {
+            objective.upper[0][level] = NO_BOUND
+            continue
+        }
+        let adjust = objective.adjust[level]
+        let limit = if adjust >= 0 || NO_BOUND + adjust >= bound[level] {
+            saturating_difference(bound[level], adjust)
+        } else {
+            NO_BOUND
+        }
+        let slack = limit.to_f64() - objective.lower[level].to_f64()
+        if slack < 0.0 && !is_open { return false }
+        objective.upper[0][level] = limit
+        is_open = is_open || slack > 0.0
+    }
+    true
+}
+
+fn saturating_difference(left: i64, right: i64) -> i64 {
+    if right > 0 && left < I64_MIN + right { return I64_MIN }
+    if right < 0 && left > I64_MAX + right { return I64_MAX }
+    left - right
+}
+
+/// The sums of a model that is better than all others.
+fn Objective.set_optimum(mut objective: Objective, sums: Vec<i64>) {
+    if objective.optimal_generation != 0 { return }
+    let next = 1 - (objective.generation & 1)
+    objective.upper[next] = sums.clone()
+    if objective.mode != GOAL_ENUMERATE { objective.generation += 1 }
+}
+
+fn Objective.raise_lower(mut objective: Objective, level: u32, low: i64) -> i64 {
+    objective.lower[level] = std.num.max(objective.lower[level], low)
+    objective.lower[level]
+}
+
+// Building it from the statements of the program.
+
+/// `weight` is an index of the merged weights at the end.
+@derive(Copy)
+struct ObjectiveItem {
+    literal: Literal
+    level: i32
+    weight: i32
+}
+
+/// Sorts and merges the literals. `None` if there is nothing to minimize or a conflict.
+pub fn Solver.build_objective(mut solver: Solver, items: Vec<ObjectiveLiteral>) -> Option<Objective> {
+    if solver.has_conflict() { return .None }
+    solver.start_constraints()
+    if items.is_empty() || !solver.propagate() { return .None }
+    let objective = Objective.new()
+    let merged = solver.merge_priorities(items, mut objective)
+    if solver.has_overflow { return .None }
+    let weights: Vec<LevelWeight> = []
+    if objective.priorities.len() > 1 { merge_levels(mut merged, mut objective, mut weights) }
+    if objective.priorities.is_empty() {
+        objective.priorities.push(0)
+        objective.adjust.push(0)
+    }
+    if weights.is_empty() {
+        merged.sort_by { left, right => right.weight.cmp(left.weight) }
+    } else {
+        merged.sort_by { left, right => compare_weights(weights, left.weight, right.weight) }
+    }
+    let last: u64 = 0
+    let index: i32 = 0
+    for i in 0..merged.len() {
+        let item = merged[i]
+        solver.set_frozen(item.literal.variable(), true)
+        if weights.is_empty() {
+            objective.literals.push(WeightedLiteral { literal: item.literal, weight: item.weight })
+            continue
+        }
+        if i == 0 || compare_weights(weights, merged[last].weight, item.weight) == .Less {
+            last = i
+            index = objective.weights.len().to_i32()
+            let at = item.weight.to_u32()
+            objective.weights.push(weights[at])
+            while weights[at].has_next {
+                at += 1
+                objective.weights.push(weights[at])
+            }
+        }
+        objective.literals.push(WeightedLiteral { literal: item.literal, weight: index })
+    }
+    objective.literals.push(WeightedLiteral { literal: LITERAL_TRUE, weight: objective.weights.len().to_i32() })
+    if objective.priorities.len() > 1 {
+        objective.weights.push(LevelWeight { level: objective.levels_len() - 1, weight: 0 })
+    }
+    objective.reset_bounds()
+    .Some(move objective)
+}
+
+fn compare_by_priority(left: ObjectiveLiteral, right: ObjectiveLiteral) -> Ordering {
+    if left.priority != right.priority { return right.priority.cmp(left.priority) }
+    if left.literal.variable() != right.literal.variable() { return left.literal.id().cmp(right.literal.id()) }
+    right.weight.cmp(left.weight)
+}
+
+fn compare_by_literal(left: ObjectiveItem, right: ObjectiveItem) -> Ordering {
+    if left.literal.variable() != right.literal.variable() { return left.literal.id().cmp(right.literal.id()) }
+    if left.level != right.level { return left.level.cmp(right.level) }
+    right.weight.cmp(left.weight)
+}
+
+/// One entry for each variable and priority, with a positive weight.
+fn Solver.merge_priorities(mut solver: Solver, items: Vec<ObjectiveLiteral>, mut objective: Objective) -> Vec<ObjectiveItem> {
+    let sorted = items.clone()
+    sorted.sort_by(compare_by_priority)
+    let merged: Vec<ObjectiveItem> = []
+    let at: u64 = 0
+    while at < sorted.len() {
+        let priority = sorted[at].priority
+        let level = objective.priorities.len().to_i32()
+        let adjust: i64 = 0
+        while at < sorted.len() && sorted[at].priority == priority {
+            let literal = sorted[at].literal
+            let weight = sorted[at].weight.to_i64()
+            at += 1
+            while at < sorted.len() && sorted[at].priority == priority && sorted[at].literal.variable() == literal.variable() {
+                let other = sorted[at].weight.to_i64()
+                if sorted[at].literal == literal {
+                    weight += other
+                } else {
+                    weight -= other
+                    adjust += other
+                }
+                at += 1
+            }
+            if weight < 0 {
+                adjust += weight
+                literal = literal.not()
+                weight = -weight
+            }
+            if weight > 0 && solver.is_free(literal) {
+                if weight > std.i32.MAX.to_i64() {
+                    solver.has_overflow = true
+                    return merged
+                }
+                merged.push(ObjectiveItem { literal, level, weight: weight.to_i32() })
+            } else if solver.is_true(literal) {
+                adjust += weight
+            }
+        }
+        objective.priorities.push(priority)
+        objective.adjust.push(adjust)
+    }
+    merged
+}
+
+/// One entry for each variable, with the literal that its most important level has.
+fn merge_levels(mut items: Vec<ObjectiveItem>, mut objective: Objective, mut weights: Vec<LevelWeight>) {
+    items.sort_by(compare_by_literal)
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at < items.len() {
+        let first = items[at]
+        let index = weights.len().to_i32()
+        weights.push(LevelWeight { level: first.level.to_u32(), weight: first.weight })
+        at += 1
+        while at < items.len() && items[at].literal.variable() == first.literal.variable() {
+            let next = items[at]
+            assert next.level > first.level
+            weights[weights.len() - 1].has_next = true
+            let weight = next.weight
+            if next.literal != first.literal {
+                objective.adjust[next.level.to_u32()] += weight.to_i64()
+                weight = -weight
+            }
+            weights.push(LevelWeight { level: next.level.to_u32(), weight })
+            at += 1
+        }
+        items[kept] = ObjectiveItem { literal: first.literal, level: first.level, weight: index }
+        kept += 1
+    }
+    items.truncate(kept)
+}
+
+/// Heavier literals come first.
+fn compare_weights(weights: Vec<LevelWeight>, left: i32, right: i32) -> Ordering {
+    if is_heavier(weights, left, right) { return .Less }
+    if is_heavier(weights, right, left) { .Greater } else { .Equal }
+}
+
+fn is_heavier(weights: Vec<LevelWeight>, left: i32, right: i32) -> bool {
+    let i = left.to_u32()
+    let j = right.to_u32()
+    while true {
+        if weights[i].level != weights[j].level {
+            return if weights[i].level < weights[j].level { weights[i].weight > 0 } else { weights[j].weight < 0 }
+        }
+        if weights[i].weight != weights[j].weight { return weights[i].weight > weights[j].weight }
+        if !weights[i].has_next { return weights[j].has_next && weights[j + 1].weight < 0 }
+        i += 1
+        if !weights[j].has_next { return weights[i].weight > 0 }
+        j += 1
+    }
+    assert false
+}

@@ -1,0 +1,114 @@
+/// Restarts that depend on the search: when recent conflict clauses are worse than usual.
+namespace clok.solve
+
+const LIMIT_BY_LBD: u32 = 0
+const LIMIT_BY_LEVEL: u32 = 1
+const LIMITER_ADJUST: u32 = 16000
+
+pub struct Limiter {
+    pub is_active: bool = false
+    /// The last samples in a ring, and their average.
+    samples: Vec<u32> = []
+    position: u32 = 0
+    is_full: bool = false
+    average: f64 = 0.0
+    /// Averages since the start.
+    lbd_average: f64 = 0.0
+    level_average: f64 = 0.0
+    count: u64 = 0
+    /// Conflicts since the last restart.
+    run_len: u32 = 0
+    limit: u32 = 0
+    restarts: u32 = 0
+    adjust_samples: u32 = 0
+    factor: f32 = 0.0
+    kind: u32 = LIMIT_BY_LBD
+    lbd_limit: u32 = 0
+}
+
+pub fn Limiter.new(settings: DynamicRestarts) -> Limiter {
+    let limit = if settings.lbd_limit == U32_MAX { U32_MAX } else { LIMITER_ADJUST }
+    Limiter {
+        samples: Vec.filled(settings.window.to_u64(), 0), limit, factor: settings.factor.to_f32()
+        lbd_limit: settings.lbd_limit
+    }
+}
+
+fn cumulative(average: f64, sample: u32, count: u64) -> f64 {
+    (sample.to_f64() + average * count.to_f64()) / (count + 1).to_f64()
+}
+
+pub fn Limiter.update(mut limiter: Limiter, level: u32, lbd: u32) {
+    limiter.adjust_samples += 1
+    limiter.level_average = cumulative(limiter.level_average, level, limiter.count)
+    limiter.lbd_average = cumulative(limiter.lbd_average, lbd, limiter.count)
+    limiter.count += 1
+    limiter.run_len += 1
+    let sample = if limiter.kind == LIMIT_BY_LBD { lbd } else { level }
+    let oldest = limiter.samples[limiter.position]
+    limiter.samples[limiter.position] = sample
+    limiter.average = if limiter.is_full {
+        limiter.average + (sample.to_f64() - oldest.to_f64()) / limiter.samples.len().to_f64()
+    } else {
+        cumulative(limiter.average, sample, limiter.position.to_u64())
+    }
+    limiter.position += 1
+    if limiter.position == limiter.samples.len() {
+        limiter.position = 0
+        limiter.is_full = true
+    }
+}
+
+fn Limiter.global_average(limiter: Limiter) -> f64 {
+    if limiter.kind == LIMIT_BY_LBD { limiter.lbd_average } else { limiter.level_average }
+}
+
+pub fn Limiter.is_reached(limiter: Limiter) -> bool {
+    if !limiter.is_active || limiter.run_len < limiter.samples.len() { return false }
+    limiter.average * limiter.factor.to_f64() > limiter.global_average()
+}
+
+fn Limiter.reset_run(mut limiter: Limiter) {
+    limiter.run_len = 0
+    limiter.average = 0.0
+    limiter.position = 0
+    limiter.is_full = false
+}
+
+pub fn Limiter.reset_adjust(mut limiter: Limiter, factor: f32, kind: u32, limit: u32) {
+    limiter.limit = limit
+    limiter.restarts = 0
+    limiter.adjust_samples = 0
+    limiter.factor = factor
+    limiter.kind = kind
+}
+
+/// How many conflicts there may be before the next restart in any case.
+pub fn Limiter.restart(mut limiter: Limiter, factor_min: f32) -> u32 {
+    limiter.restarts += 1
+    if limiter.limit != U32_MAX && limiter.adjust_samples >= limiter.limit {
+        let is_lbd_high = limiter.lbd_limit > 0 && limiter.lbd_average > limiter.lbd_limit.to_f64()
+        let kind = if is_lbd_high { LIMIT_BY_LEVEL } else { LIMIT_BY_LBD }
+        let factor = limiter.factor
+        let limit = limiter.limit
+        if kind == limiter.kind {
+            let run_average = limiter.adjust_samples.to_f64() / limiter.restarts.to_f64()
+            if run_average >= 16000.0 {
+                factor = factor + 0.1f32
+                limit = 16000
+            } else if limiter.run_len >= limiter.limit {
+                factor = factor + 0.05f32
+                limit = std.num.max(16000, limit - 10000)
+            } else if run_average >= 4000.0 {
+                factor = factor + 0.05f32
+            } else if run_average >= 1000.0 {
+                limit += 10000
+            } else if factor > factor_min {
+                factor = factor - 0.05f32
+            }
+        }
+        limiter.reset_adjust(factor, kind, limit)
+    }
+    limiter.reset_run()
+    limiter.limit
+}

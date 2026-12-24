@@ -1,0 +1,228 @@
+/// `--outf=2`.
+namespace clok.run
+
+struct JsonState {
+    /// What has to come before the next value.
+    needs_comma: bool = false
+    /// `{` or `[`.
+    open: Vec<u8> = []
+}
+
+fn Reporter.json_indent(mut reporter: Reporter) {
+    if reporter.json.needs_comma { reporter.out.push_str(",\n") }
+    // clasp always writes at least one space here, except for the outermost object.
+    for _ in 0..reporter.json.open.len() * 2 { reporter.out.push_byte(' ') }
+}
+
+fn Reporter.push_json_key(mut reporter: Reporter, key: str) {
+    reporter.json_indent()
+    if key.is_empty() { return }
+    reporter.out.push_str("\"$key\": ")
+}
+
+fn Reporter.open_json(mut reporter: Reporter, key: str, bracket: u8, starts_line: bool) {
+    reporter.push_json_key(key)
+    reporter.json.open.push(bracket)
+    reporter.out.push_byte(bracket)
+    reporter.out.push_byte('\n')
+    reporter.json.needs_comma = false
+    if starts_line { reporter.json_indent() }
+}
+
+fn Reporter.close_json(mut reporter: Reporter) {
+    let last = reporter.json.open.len() - 1
+    let bracket = reporter.json.open[last]
+    reporter.json.open.truncate(last)
+    reporter.json.needs_comma = false
+    reporter.out.push_byte('\n')
+    reporter.json_indent()
+    reporter.out.push_byte(if bracket == '{' { '}' } else { ']' })
+    reporter.json.needs_comma = true
+}
+
+fn Reporter.close_json_until(mut reporter: Reporter, depth: u64) {
+    while reporter.json.open.len() > depth { reporter.close_json() }
+}
+
+fn Reporter.push_json_text(mut reporter: Reporter, text: [u8]) {
+    reporter.out.push_byte('"')
+    for byte in text {
+        let escape: u8 = match byte {
+            8 => 'b'
+            12 => 'f'
+            '\n' => 'n'
+            '\r' => 'r'
+            '\t' => 't'
+            '"' => '"'
+            '\\' => '\\'
+            _ => 0
+        }
+        if escape != 0 { reporter.out.push_byte('\\') }
+        reporter.out.push_byte(if escape != 0 { escape } else { byte })
+    }
+    reporter.out.push_byte('"')
+}
+
+fn Reporter.json_text(mut reporter: Reporter, key: str, text: str) {
+    reporter.push_json_key(key)
+    let bytes = std.bytes.of_str(text)
+    reporter.push_json_text(bytes)
+    reporter.json.needs_comma = true
+}
+
+fn Reporter.json_count(mut reporter: Reporter, key: str, value: u64) {
+    reporter.push_json_key(key)
+    reporter.out.push_u64(value)
+    reporter.json.needs_comma = true
+}
+
+fn Reporter.json_number(mut reporter: Reporter, key: str, value: f64) {
+    reporter.push_json_key(key)
+    push_fixed(mut reporter.out, value, 3)
+    reporter.json.needs_comma = true
+}
+
+fn Reporter.begin_json(mut reporter: Reporter, solver_name: str, version: str, inputs: Vec<str>) {
+    reporter.open_json("", '{', false)
+    reporter.json_text("Solver", "$solver_name version $version")
+    reporter.open_json("Input", '[', true)
+    for i in 0..inputs.len() {
+        if i > 0 { reporter.out.push_byte(',') }
+        let bytes = std.bytes.of_str(inputs[i])
+        reporter.push_json_text(bytes)
+    }
+    reporter.close_json()
+    reporter.open_json("Call", '[', false)
+}
+
+fn Reporter.begin_json_call(mut reporter: Reporter) {
+    reporter.close_json_until(2)
+    reporter.open_json("", '{', false)
+    reporter.json_number("Start", seconds(reporter.now_ns))
+}
+
+fn Reporter.end_json_call(mut reporter: Reporter) {
+    reporter.close_json_until(3)
+    reporter.json_number("Stop", seconds(reporter.now_ns))
+    if reporter.options.calls != PRINT_LAST { reporter.close_json() }
+}
+
+fn Reporter.end_json(mut reporter: Reporter) {
+    reporter.close_json_until(0)
+    reporter.out.push_byte('\n')
+    reporter.json.needs_comma = false
+}
+
+fn Reporter.open_witness(mut reporter: Reporter, time_ns: u64) {
+    let depth = reporter.json.open.len()
+    if reporter.json.open[depth - 1] != '[' { reporter.open_json("Witnesses", '[', false) }
+    reporter.open_json("", '{', false)
+    reporter.json_number("Time", seconds(time_ns))
+}
+
+fn Reporter.push_json_model(
+    mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program, shows_atoms: bool
+    shows_costs: bool
+) {
+    let has_consequences = solving.has_consequences()
+    let has_quality = shows_costs && (has_consequences || solving.has_costs())
+    if !shows_atoms && !has_quality { return }
+    reporter.open_witness(reporter.model_ns)
+    if shows_atoms { reporter.push_json_atoms(solving, ground) }
+    if has_quality && has_consequences { reporter.json_consequences(solving) }
+    if has_quality && solving.has_costs() { reporter.json_sums("Costs", solving.solver.enumeration.costs) }
+    reporter.close_json()
+}
+
+fn Reporter.push_json_atoms(mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program) {
+    reporter.open_json("Value", '[', true)
+    let is_first = true
+    for output in solving.problem.facts { reporter.push_json_atom(ground, output, mut is_first) }
+    let is_split = solving.is_split()
+    for pass in 0..2u32 {
+        if pass == 1 && !is_split { break }
+        for shown in solving.problem.shown {
+            if !solving.is_answered(shown.literal) { continue }
+            if is_split && solving.is_certain(shown.literal) != (pass == 0) { continue }
+            reporter.push_json_atom(ground, shown.output, mut is_first)
+        }
+    }
+    reporter.close_json()
+}
+
+fn Reporter.push_json_atom(mut reporter: Reporter, ground: clok.program.Program, output: u32, mut is_first: bool) {
+    if !is_first { reporter.out.push_str(", ") }
+    is_first = false
+    reporter.push_json_text(ground.text_of(ground.outputs[output].name))
+}
+
+fn Reporter.json_consequences(mut reporter: Reporter, solving: clok.solve.Solving) {
+    let count = count_consequences(solving)
+    reporter.open_json("Consequences", '{', false)
+    reporter.json_count("True", count.certain)
+    reporter.json_count("Open", count.open)
+    reporter.close_json()
+}
+
+fn Reporter.json_sums(mut reporter: Reporter, key: str, sums: Vec<i64>) {
+    reporter.open_json(key, '[', true)
+    for i in 0..sums.len() {
+        if i > 0 { reporter.out.push_str(", ") }
+        reporter.out.push_i64(sums[i])
+    }
+    reporter.close_json()
+}
+
+fn Reporter.push_json_bound(mut reporter: Reporter, solving: clok.solve.Solving) {
+    reporter.open_witness(reporter.now_ns)
+    let sums: Vec<i64> = []
+    if solving.models_len > 0 {
+        for i in 0..solving.solver.lower_level { sums.push(solving.solver.enumeration.costs[i]) }
+    }
+    sums.push(solving.solver.lower_bound)
+    reporter.json_sums("Lower", sums)
+    reporter.close_json()
+}
+
+fn Reporter.push_json_summary(
+    mut reporter: Reporter, solving: clok.solve.Solving, summary: CallSummary, is_final: bool
+) {
+    reporter.close_json_until(if is_final { 1 } else { 3 })
+    reporter.json_text("Result", result_text(FORMAT_TEXT, solving, summary))
+    if reporter.options.verbosity == 0 { return }
+    if summary.stopped != STOPPED_NOT {
+        reporter.json_count(if summary.stopped == STOPPED_BY_TIME { "TIME LIMIT" } else { "INTERRUPTED" }, 1)
+    }
+    reporter.open_json("Models", '{', false)
+    reporter.json_count("Number", summary.models_len)
+    reporter.json_text("More", if summary.is_exhausted { "no" } else { "yes" })
+    if summary.result == clok.solve.RESULT_SATISFIABLE { reporter.push_json_answer_summary(solving, summary) }
+    reporter.close_json()
+    if solving.has_lower_bound() && !solving.is_optimum() {
+        reporter.open_json("Bounds", '{', false)
+        reporter.json_sums("Lower", solving.lower_bounds())
+        reporter.json_sums("Upper", if solving.has_costs() { solving.solver.enumeration.costs.clone() } else { [] })
+        reporter.close_json()
+    }
+    if is_final { reporter.json_count("Calls", summary.call.to_u64() + 1) }
+    reporter.open_json("Time", '{', false)
+    reporter.json_number("Total", seconds(summary.total_ns))
+    reporter.json_number("Solve", seconds(summary.solve_ns))
+    reporter.json_number("Model", seconds(summary.first_model_ns))
+    reporter.json_number("Unsat", seconds(summary.proof_ns))
+    reporter.json_number("CPU", seconds(summary.processor_ns))
+    reporter.close_json()
+}
+
+fn Reporter.push_json_answer_summary(mut reporter: Reporter, solving: clok.solve.Solving, summary: CallSummary) {
+    if solving.has_consequences() {
+        let is_brave = solving.solver.enumeration.options.mode == clok.solve.ENUMERATE_BRAVE
+        let key = if is_brave { "Brave" } else { "Cautious" }
+        reporter.json_text(key, if summary.is_exhausted { "yes" } else { "unknown" })
+        reporter.json_consequences(solving)
+    }
+    if !solving.has_optimization() { return }
+    reporter.json_text("Optimum", if solving.is_optimum() { "yes" } else { "unknown" })
+    reporter.json_count("Optimal", summary.optimal_len)
+    reporter.json_sums("Costs", solving.solver.enumeration.costs)
+}

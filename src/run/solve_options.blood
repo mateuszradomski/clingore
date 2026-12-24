@@ -1,0 +1,186 @@
+/// The options of clasp that configure how to solve. Each function returns whether the value is valid.
+/// A port of the options of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
+namespace clok.run
+
+fn RunOptions.apply(mut options: RunOptions, option: u64, value: str) -> bool {
+    let group = OPTIONS[option].group
+    let name = OPTIONS[option].name
+    if group == GROUP_PROGRAM { return apply_program_option(name, value, mut options.solve.program) }
+    if group == GROUP_SOLVING { return apply_solving_option(name, value, mut options.solve) }
+    if group == GROUP_HEURISTIC { return apply_heuristic_option(name, value, mut options.solve.settings) }
+    if group == GROUP_LOOKBACK { return apply_lookback_option(name, value, mut options.solve.settings) }
+    if group == GROUP_RESTART { return apply_restart_option(name, value, mut options.solve.settings) }
+    if group == GROUP_DELETION { return apply_deletion_option(name, value, mut options.solve.settings) }
+    if group == GROUP_GROUND { return options.apply_ground_option(name, value) }
+    if group == GROUP_CONFIGURATION { return true }
+    if group == GROUP_IGNORED || group == GROUP_UNSUPPORTED { return true }
+    assert group == GROUP_APPLICATION
+    options.apply_application_option(name, value)
+}
+
+fn apply_flag(value: str, mut flag: bool) -> bool {
+    flag = is_on(value)
+    flag || is_off(value)
+}
+
+const EQUIVALENCE_PASSES_MAX: u32 = (1 << 26) - 1
+
+fn apply_program_option(name: str, value: str, mut program: clok.solve.ProgramOptions) -> bool {
+    let cursor = cursor_of(value)
+    match name {
+        "trans-ext" => {
+            program.translation = cursor.next_name("no,all,choice,card,weight,scc,?,integ,dynamic")
+            cursor.is_done()
+        }
+        "eq" => {
+            program.equivalence_passes = std.num.min(cursor.next_u32(), EQUIVALENCE_PASSES_MAX)
+            cursor.is_done()
+        }
+        "backprop" => apply_flag(value, mut program.propagates_back)
+        "supp-models" => apply_flag(value, mut program.is_supported_models)
+        "no-ufs-check" => apply_flag(value, mut program.ignores_components)
+        "eq-dfs" => apply_flag(value, mut program.is_depth_first)
+        "no-gamma" => {
+            let is_off = false
+            let is_valid = apply_flag(value, mut is_off)
+            program.has_gamma = !is_off
+            is_valid
+        }
+        _ => {
+            assert false
+        }
+    }
+}
+
+fn apply_solving_option(name: str, value: str, mut solve: clok.solve.Options) -> bool {
+    let cursor = cursor_of(value)
+    match name {
+        "solve-limit" => {
+            if value == "no" || value == "off" || value == "false" { return true }
+            solve.limits.conflicts = limit_of(cursor.next_u32())
+            solve.limits.restarts = limit_of(cursor.next_u32_or(clok.solve.U32_MAX))
+            cursor.is_done()
+        }
+        "enum-mode" => {
+            solve.enumeration.mode = cursor.next_name("auto,bt,record,domRec,brave,cautious,query")
+            cursor.is_done()
+        }
+        "project" => apply_projection(value, mut solve.enumeration)
+        "models" => {
+            let number = std.num.parse_i64(value) ?? clok.solve.I64_MIN
+            solve.enumeration.models_max = std.num.max(number, -1)
+            number >= std.i32.MIN.to_i64() && number <= std.i32.MAX.to_i64()
+        }
+        "opt-mode" => {
+            solve.enumeration.goal = cursor.next_name("ignore,opt,enum,optN")
+            solve.bound = cursor.next_i64s()
+            cursor.is_done()
+        }
+        "opt-stop" => {
+            if value != "0" && is_off(value) { return true }
+            solve.bound_to_stop = cursor.next_i64s()
+            cursor.is_done()
+        }
+        _ => {
+            assert false
+        }
+    }
+}
+
+fn limit_of(number: u32) -> u64 { if number == clok.solve.U32_MAX { clok.solve.U64_MAX } else { number.to_u64() } }
+
+fn apply_projection(value: str, mut enumeration: clok.solve.EnumerationOptions) -> bool {
+    let cursor = cursor_of(value)
+    enumeration.projected_atoms = clok.solve.PROJECT_AUTO
+    enumeration.projection = 0
+    if cursor.is_off() { return true }
+    if cursor.peek() < '9' {
+        enumeration.projection = cursor.next_u32_up_to(7)
+    } else {
+        enumeration.projected_atoms = cursor.next_name("auto,show,project")
+        enumeration.projection = (std.num.min(cursor.next_u32_or(0), 4) << 1) | clok.solve.PROJECT_SIMPLE
+    }
+    cursor.is_done() && enumeration.projection <= 7
+}
+
+fn apply_heuristic_option(name: str, value: str, mut settings: clok.solve.Settings) -> bool {
+    let cursor = cursor_of(value)
+    match name {
+        "opt-strategy" => return apply_strategy(value, mut settings)
+        "opt-heuristic" => {
+            let set = if cursor.is_off() { 0 } else { cursor.next_set("sign,model") }
+            settings.sign_from_objective = set & 1 != 0
+            settings.sign_from_model = set & 2 != 0
+            return cursor.is_off() || cursor.is_done()
+        }
+        "restart-on-model" => return apply_flag(value, mut settings.does_model_restart)
+        "heuristic" => return apply_order(value, mut settings)
+        "init-moms" => return apply_flag(value, mut settings.uses_moms)
+        "sign-fix" => return apply_flag(value, mut settings.is_sign_fixed)
+        "dom-mod" => return apply_domain_defaults(value, mut settings.domain)
+        "score-res" => {
+            settings.score = std.num.max(cursor.next_name("auto,min,set,multiset"), clok.solve.SCORE_MIN)
+        }
+        "score-other" => {
+            settings.score_other = std.num.max(cursor.next_name("auto,no,loop,all"), clok.solve.OTHER_NONE)
+        }
+        "sign-def" => { settings.sign = cursor.next_name("asp,pos,neg,rnd") }
+        "save-progress" => { settings.save_progress = std.num.min(cursor.next_u32(), 0xFFFF) }
+        "init-watches" => { settings.watches = cursor.next_name("rnd,first,least") }
+        "acyc-prop" => { settings.acyclicity_propagates_backward = cursor.next_u32_up_to(1) == 1 }
+        "seed" => { settings.seed = cursor.next_u32() }
+        "rand-freq" => {
+            if cursor.is_off() {
+                settings.random_probability = 0.0
+                return true
+            }
+            settings.random_probability = cursor.next_f64().to_f32().to_f64()
+            if settings.random_probability < 0.0 || settings.random_probability > 1.0 { return false }
+        }
+        _ => { assert false }
+    }
+    cursor.is_done()
+}
+
+/// Core-guided optimization is not implemented: it finds the same optimum in another way.
+fn apply_strategy(value: str, mut settings: clok.solve.Settings) -> bool {
+    let cursor = cursor_of(value)
+    settings.optimize = clok.solve.OPTIMIZE_LINEAR
+    let number = std.num.parse_i64(value) ?? -1
+    if number >= 0 {
+        if number < 4 { settings.optimize = number.to_u32() }
+        return number < 20
+    }
+    let kind = cursor.next_name("bb,usc")
+    if !cursor.is_valid || kind == 1 { return cursor.is_valid }
+    if cursor.has_more() && cursor.peek() < 'A' { settings.optimize = cursor.next_u32_up_to(3) }
+    else { settings.optimize = cursor.next_name_or("lin,hier,inc,dec", clok.solve.OPTIMIZE_LINEAR) }
+    cursor.is_done()
+}
+
+/// Heuristics other than VSIDS are replaced by it: they only change the order of the search.
+fn apply_order(value: str, mut settings: clok.solve.Settings) -> bool {
+    let cursor = cursor_of(value)
+    let kind = cursor.next_name("berkmin,vmtf,vsids,domain,none,unit,auto")
+    let parameter = std.num.min(cursor.next_u32_or(0), 0xFFFF)
+    settings.order = clok.solve.ORDER_VSIDS
+    settings.decay = 0
+    if kind == 2 || kind == 3 { settings.decay = parameter }
+    if kind == 3 { settings.order = clok.solve.ORDER_DOMAIN }
+    if kind == 4 { settings.order = clok.solve.ORDER_NONE }
+    cursor.is_done() && (kind < 4 || parameter == 0)
+}
+
+fn apply_domain_defaults(value: str, mut domain: clok.solve.DomainDefaults) -> bool {
+    domain = clok.solve.DomainDefaults {}
+    let cursor = cursor_of(value)
+    if cursor.is_off() { return true }
+    if cursor.peek() >= 'A' {
+        domain.modifier = cursor.next_name("level,pos,true,neg,false,init,factor") + 1
+    } else {
+        domain.modifier = cursor.next_u32_up_to(7)
+        if domain.modifier == 0 { return false }
+    }
+    domain.preference = cursor.next_set("scc,hcc,disj,opt,show")
+    cursor.is_done()
+}
