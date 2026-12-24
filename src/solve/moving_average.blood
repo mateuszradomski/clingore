@@ -1,0 +1,82 @@
+/// Averages of the last samples, for restarts that depend on how the search goes.
+namespace clok.solve
+
+/// The mean of the window, or of all samples if that is 0.
+pub const AVERAGE_SIMPLE: u32 = 0
+/// Older samples count less and less. The odd kinds derive from the window how fast, the even ones from its logarithm.
+pub const AVERAGE_EXPONENTIAL: u32 = 1
+pub const AVERAGE_EXPONENTIAL_LOG: u32 = 2
+/// Like the last two, but exponential from the first sample on.
+pub const AVERAGE_SMOOTH: u32 = 3
+pub const AVERAGE_SMOOTH_LOG: u32 = 4
+
+struct MovingAverage {
+    value: f64 = 0.0
+    kind: u32 = AVERAGE_SIMPLE
+    window: u32 = 0
+    /// The last samples in a ring, if their mean is wanted.
+    samples: Vec<u32>
+    position: u32 = 0
+    is_full: bool = false
+    /// How many samples there were, if all count.
+    count: u64 = 0
+    alpha: f64 = 0.0
+}
+
+fn MovingAverage.new(kind: u32, window: u32) -> MovingAverage {
+    assert kind <= AVERAGE_SMOOTH_LOG
+    assert window > 0 || kind == AVERAGE_SIMPLE
+    let alpha: f64 = 0.0
+    let samples: Vec<u32> = []
+    if kind == AVERAGE_SIMPLE {
+        samples = Vec.filled(window.to_u64(), 0)
+    } else if kind & 1 != 0 {
+        alpha = 2.0 / (window.to_f64() + 1.0)
+    } else {
+        alpha = 1.0 / (1u32 << (31 - window.leading_zeros())).to_f64()
+    }
+    MovingAverage { kind, window, samples, alpha }
+}
+
+fn cumulative(average: f64, sample: u32, count: u64) -> f64 {
+    (sample.to_f64() + average * count.to_f64()) / (count + 1).to_f64()
+}
+
+fn exponential(average: f64, sample: u32, alpha: f64) -> f64 { average + alpha * (sample.to_f64() - average) }
+
+fn MovingAverage.push(mut average: MovingAverage, sample: u32) {
+    if average.window == 0 {
+        average.value = cumulative(average.value, sample, average.count)
+        average.count += 1
+        return
+    }
+    average.value = average.next_value(sample)
+    if average.kind == AVERAGE_SIMPLE { average.samples[average.position] = sample }
+    average.position += 1
+    if average.position == average.window {
+        average.position = 0
+        average.is_full = true
+    }
+}
+
+fn MovingAverage.next_value(average: MovingAverage, sample: u32) -> f64 {
+    if !average.is_full && average.kind < AVERAGE_SMOOTH {
+        return cumulative(average.value, sample, average.position.to_u64())
+    }
+    if average.kind == AVERAGE_SIMPLE {
+        let oldest = average.samples[average.position]
+        return average.value + (sample.to_f64() - oldest.to_f64()) / average.window.to_f64()
+    }
+    let alpha = average.alpha
+    if !average.is_full && average.position < 32 {
+        alpha = std.num.max(alpha, 1.0 / (1u32 << average.position).to_f64())
+    }
+    exponential(average.value, sample, alpha)
+}
+
+fn MovingAverage.clear(mut average: MovingAverage) {
+    average.value = 0.0
+    average.position = 0
+    average.count = 0
+    average.is_full = false
+}

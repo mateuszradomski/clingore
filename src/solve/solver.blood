@@ -25,6 +25,7 @@ pub struct Statistics {
     pub analyzed: u64 = 0
     pub restarts: u64 = 0
     pub last_restart: u64 = 0
+    pub blocked_restarts: u64 = 0
     pub domain_choices: u64 = 0
     pub models: u64 = 0
     pub model_levels: u64 = 0
@@ -138,6 +139,7 @@ pub struct Solver {
 
     pub order: Order
     pub limiter: Limiter
+    pub blocker: RestartBlocker
     pub minimize: Minimize
     pub cores: Cores
     pub unfounded: Unfounded
@@ -145,9 +147,9 @@ pub struct Solver {
     pub enumeration: Enumeration
     pub tester: Tester
     pub preprocessor: Preprocessor
+    pub removed: RemovedClauses
     pub model: Vec<u8>
     pub lower_bound: i64 = I64_MIN
-    pub removed: RemovedClauses
     pub lower_level: u32 = 0
 }
 
@@ -157,13 +159,14 @@ pub fn Solver.new(settings: Settings) -> Solver {
         arena: Arena.new(), constraints: [], learnts: [], binary: Lists.new(), ternary: Lists.new()
         clause_watches: Lists.new(), other_watches: Lists.new()
         conflict: [], learned: [], learned_info: info_of(TYPE_CONFLICT), scratch: [], bumped: [], epoch: [], todo: []
-        conflict_stamps: [], order: Order.new(settings), limiter: Limiter {}, model: []
+        conflict_stamps: [], order: Order.new(settings), limiter: Limiter.new(settings.dynamic_restarts)
+        blocker: RestartBlocker.new(BlockedRestarts {}, 0), model: []
         minimize: Minimize.new(), cores: Cores {}, unfounded: Unfounded.new(), acyclicity: Acyclicity.new()
         enumeration: Enumeration.new(), tester: Tester.new(), preprocessor: Preprocessor.new()
+        removed: RemovedClauses.new()
     }
     let sentinel = solver.add_variable(VARIABLE_FROZEN)
     assert sentinel == 0
-        removed: RemovedClauses.new()
     solver.frozen_count = 0
     solver.assignment.resize(1)
     solver.assignment.assigned[0] = SEEN_BOTH | VALUE_TRUE

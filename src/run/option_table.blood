@@ -98,7 +98,7 @@ pub const OPTIONS: [OptionSpec; 108] = [
     OptionSpec { name: "reset-restarts", argument: "<arg>", group: GROUP_RESTART, help: "Update restart seq. on model {no|repeat|disable}" },
     OptionSpec { name: "local-restarts", is_negatable: true, group: GROUP_RESTART, help: "Use Ryvchin et al.'s local restarts" },
     OptionSpec { name: "counter-restarts", argument: "<arg>", group: GROUP_RESTART, help: "Use counter implication restarts <rate>[,<bump>]" },
-    OptionSpec { name: "block-restarts", argument: "<arg>", group: GROUP_IGNORED, help: "Use glucose-style blocking restarts" },
+    OptionSpec { name: "block-restarts", argument: "<arg>", group: GROUP_RESTART, help: "Use glucose-style blocking restarts" },
     OptionSpec { name: "shuffle", argument: "<n1>,<n2>", is_negatable: true, group: GROUP_IGNORED, help: "Shuffle problem after <n1>+(<n2>*i) restarts" },
     OptionSpec { name: "deletion", alias: 'd', argument: "<arg>", is_negatable: true, group: GROUP_DELETION, help: "Configure deletion algorithm {basic|sort|ipSort|ipHeap}[,<n>][,<sc>]" },
     OptionSpec { name: "del-grow", argument: "<arg>", is_negatable: true, group: GROUP_DELETION, help: "Configure size-based deletion policy <f>[,<g>][,<sched>]" },

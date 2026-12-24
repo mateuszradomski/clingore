@@ -79,13 +79,27 @@ fn Solver.should_pause(mut solver: Solver) -> bool {
 /// `VALUE_TRUE` if search can go on.
 fn Solver.resolve_conflicts(mut solver: Solver, mut limits: SearchLimits) -> u32 {
     let count: u32 = 1
-    while solver.resolve_conflict() && !solver.propagate() { count += 1 }
+    while true {
+        if solver.blocker.is_active { solver.update_blocker(mut limits) }
+        if !solver.resolve_conflict() || solver.propagate() { break }
+        count += 1
+    }
     limits.used += count.to_u64()
     if limits.is_restart_local { solver.stamp_level(count) }
     if solver.has_conflict() || (solver.level() == 0 && !solver.simplify()) { return VALUE_FALSE }
     if solver.free_len() == 0 { return VALUE_TRUE }
     if limits.used >= limits.conflicts || solver.is_restart_reached(limits) { return VALUE_FREE }
     if solver.is_reduce_reached(limits) { VALUE_FREE } else { VALUE_TRUE }
+}
+
+fn Solver.update_blocker(mut solver: Solver, mut limits: SearchLimits) {
+    if !solver.blocker.update(solver.trail_len()) { return }
+    solver.statistics.blocked_restarts += 1
+    if solver.limiter.is_active {
+        solver.limiter.reset_run(KEEP_AFTER_BLOCK)
+    } else if limits.restart_conflicts != U64_MAX {
+        limits.restart_conflicts += solver.blocker.step.to_u64()
+    }
 }
 
 fn Solver.decide_next(mut solver: Solver, random_probability: f64) -> bool {
@@ -109,6 +123,11 @@ fn Solver.is_model(mut solver: Solver) -> bool {
 fn Solver.store_model(mut solver: Solver) {
     solver.model.clear()
     for assigned in solver.assignment.assigned { solver.model.push((assigned & 3).to_u8()) }
+    if !solver.removed.is_kept { return }
+    solver.removed.open.clear()
+    let open = std.mem.take(mut solver.removed.open)
+    solver.removed.extend_model(mut solver.model, mut open)
+    solver.removed.open = move open
 }
 
 /// What remains of a search between models.
@@ -123,11 +142,6 @@ pub struct Search {
     pinned: u32 = 0
     restarts: u32 = 0
     should_reset: bool = false
-    if !solver.removed.is_kept { return }
-    solver.removed.open.clear()
-    let open = std.mem.take(mut solver.removed.open)
-    solver.removed.extend_model(mut solver.model, mut open)
-    solver.removed.open = move open
     /// Where to go on if `Solver.is_paused`.
     paused: SearchRun = SearchRun {}
 }
@@ -193,6 +207,8 @@ pub fn Search.new(mut solver: Solver) -> Search {
     }
     if search.reduce_extra > 0 && settings.reduce_conflicts.kind != SCHEDULE_LUBY { search.adapt_reduce_schedule() }
     if settings.dynamic_restarts.is_enabled { solver.limiter = Limiter.new(settings.dynamic_restarts) }
+    let restarts_base = if settings.dynamic_restarts.is_enabled { settings.dynamic_restarts.window } else { settings.restarts.base }
+    solver.blocker = RestartBlocker.new(settings.blocked_restarts, restarts_base)
     solver.statistics.last_restart = solver.statistics.analyzed
     search
 }
@@ -262,15 +278,16 @@ pub fn Search.run(mut search: Search, mut solver: Solver, mut allowed: SolveLimi
         run.open.subtract(used)
         if result != VALUE_FREE { break }
         let is_restart = solver.is_restart_reached(run.limits)
+        let restart_len: u64 = 0
         if is_restart {
-            search.restart(mut solver, mut run.limits, mut run.restarts)
+            restart_len = search.restart(mut solver, mut run.limits, mut run.restarts)
             allowed.restarts = subtracted(allowed.restarts, 1)
             if allowed.restarts == 0 { break }
             solver.statistics.last_restart = solver.statistics.analyzed
         } else if !run.limits.is_restart_local {
             run.limits.restart_conflicts -= std.num.min(used, run.limits.restart_conflicts)
         }
-        search.forget(mut solver, is_restart, mut run)
+        search.forget(mut solver, is_restart, restart_len, mut run)
     }
     solver.limiter.is_active = false
     solver.statistics.last_restart = solver.statistics.analyzed - solver.statistics.last_restart
@@ -307,12 +324,14 @@ fn Search.set_limits(search: Search, settings: Settings, mut run: SearchRun) {
 }
 
 /// Forgets learned constraints, or allows more of them, if it is time for that.
-fn Search.forget(mut search: Search, mut solver: Solver, is_restart: bool, mut run: SearchRun) {
+fn Search.forget(
+    mut search: Search, mut solver: Solver, is_restart: bool, restart_len: u64, mut run: SearchRun
+) {
     if run.open.reduce == 0 || solver.is_reduce_reached(run.limits) {
         run.open.reduce = search.reduce(mut solver, run.limits, run.open.reduce == 0)
     }
     if run.open.grow == 0 || (is_default_schedule(run.growth) && is_restart) {
-        let step = if run.open.grow == 0 { run.growth.next() } else { run.limits.restart_conflicts }
+        let step = if run.open.grow == 0 { run.growth.next() } else { restart_len }
         if run.open.grow == 0 { run.open.grow = step }
         search.grow(solver, step, mut run.growth, mut run.open)
     }
@@ -324,7 +343,7 @@ fn start_dynamic_restarts(mut solver: Solver, is_first: bool) -> u64 {
     if is_first {
         let factor = solver.settings.dynamic_restarts.factor.to_f32()
         solver.limiter.reset_adjust(factor, LIMIT_BY_LBD, solver.limiter.limit)
-        solver.limiter.reset_run()
+        solver.limiter.reset_run(0)
     }
     solver.limiter.is_active = true
     let limit = solver.limiter.limit
@@ -342,12 +361,16 @@ fn Search.finish(
     search.should_reset = reset_mode & result != 0
 }
 
-fn Search.restart(mut search: Search, mut solver: Solver, mut limits: SearchLimits, mut restarts: Schedule) {
+/// Returns how many conflicts there were since the last restart, or will be until the next one if that is known.
+fn Search.restart(
+    mut search: Search, mut solver: Solver, mut limits: SearchLimits, mut restarts: Schedule
+) -> u64 {
     let settings = solver.settings
     search.restarts += 1
     if settings.counter_restarts > 0 && search.restarts % settings.counter_restarts == 0 {
         solver.bump_implied(settings.counter_bump)
     }
+    let run_len = solver.limiter.run_len.to_u64()
     limits.restart_conflicts = if settings.dynamic_restarts.is_enabled {
         solver.limiter.restart(settings.dynamic_restarts.factor.to_f32()).to_u64()
     } else {
@@ -360,6 +383,7 @@ fn Search.restart(mut search: Search, mut solver: Solver, mut limits: SearchLimi
         let fraction = settings.reduce_on_restart_percent.to_f32() / 100.0
         search.pinned = solver.reduce_learnts(fraction, strategy_of(settings))
     }
+    if settings.dynamic_restarts.is_enabled { run_len } else { limits.restart_conflicts }
 }
 
 fn strategy_of(settings: Settings) -> ReduceStrategy {

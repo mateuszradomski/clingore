@@ -115,7 +115,7 @@ fn Reporter.push_search_statistics(mut reporter: Reporter, s: clok.solve.Statist
     if s.restarts > 0 {
         reporter.out.push_str(" (Average: ")
         push_fixed(mut reporter.out, ratio(s.analyzed, s.restarts), 2)
-        reporter.out.push_str(" Last: ${s.last_restart} Blocked: 0)")
+        reporter.out.push_str(" Last: ${s.last_restart} Blocked: ${s.blocked_restarts})")
     }
     reporter.out.push_byte('\n')
     if s.stability_tests > 0 {

@@ -52,6 +52,11 @@ fn apply_restart_option(name: str, value: str, mut settings: clok.solve.Settings
         }
         "reset-restarts" => { settings.restarts_on_model = cursor.next_name("no,repeat,disable") }
         "local-restarts" => return apply_flag(value, mut settings.are_restarts_local)
+        "block-restarts" => {
+            settings.blocked_restarts = clok.solve.BlockedRestarts {}
+            if cursor.is_off() { return true }
+            settings.blocked_restarts = cursor.next_blocked_restarts()
+        }
         "counter-restarts" => {
             if cursor.is_off() {
                 settings.counter_restarts = 0
@@ -76,22 +81,40 @@ fn clok.solve.Settings.disable_restarts(mut settings: clok.solve.Settings) {
     settings.are_restarts_local = false
 }
 
-/// `D,100,0.7`. The averages that clasp offers besides the default ones are replaced by these.
+const AVERAGES: str = "d,e,l,es,ls"
+
+fn ValueCursor.next_blocked_restarts(mut cursor: ValueCursor) -> clok.solve.BlockedRestarts {
+    let window = cursor.next_u32()
+    let factor = cursor.next_f64_or(1.4)
+    let first = cursor.next_u32_or(10000)
+    let average = cursor.next_name_or(AVERAGES, clok.solve.AVERAGE_EXPONENTIAL)
+    let is_in_range = window > 0 && window < 1 << 23 && first < 1 << 29 && factor >= 1.0 && factor <= 5.0
+    if !is_in_range { cursor.refuse() }
+    if !cursor.is_valid { return clok.solve.BlockedRestarts {} }
+    let percent = (factor.to_f32() * 100.0f32).to_u32()
+    clok.solve.BlockedRestarts { window, percent, first, average }
+}
+
+/// `D,100,0.7`
 fn ValueCursor.next_dynamic_restarts(mut cursor: ValueCursor) -> clok.solve.DynamicRestarts {
     let _ = cursor.next_name("d")
     let window = cursor.next_u32()
     let factor = cursor.next_f64()
     if window == 0 || factor <= 0.0 { cursor.refuse() }
     let lbd_limit = cursor.next_u32_or(0)
-    let fast = cursor.next_name_or("d,e,l,es,ls", 0)
+    let fast = cursor.next_name_or(AVERAGES, clok.solve.AVERAGE_SIMPLE)
+    let kept: u32 = 0
     if fast != 0 && cursor.has_more() {
         let rest = cursor.clone()
-        let _ = rest.next_name("n,r,b,br,rb")
+        kept = std.num.min(rest.next_name("n,r,b,br,rb"), 3)
         if rest.is_valid { cursor.at = rest.at }
     }
-    let slow = cursor.next_name_or("d,e,l,es,ls", 0)
-    if slow != 0 { let _ = cursor.next_u32_or(0) }
-    clok.solve.DynamicRestarts { is_enabled: true, window, factor, lbd_limit }
+    let slow = cursor.next_name_or(AVERAGES, clok.solve.AVERAGE_SIMPLE)
+    let slow_window: u32 = 0
+    if slow != 0 { slow_window = std.num.min(cursor.next_u32_or(0), (1 << 24) - 1) }
+    clok.solve.DynamicRestarts {
+        is_enabled: true, window, factor, lbd_limit, fast_average: fast, kept, slow_average: slow, slow_window
+    }
 }
 
 fn apply_deletion_option(name: str, value: str, mut settings: clok.solve.Settings) -> bool {
