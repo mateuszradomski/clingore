@@ -1,0 +1,539 @@
+/// Preprocessing of the logic program: gives variables to bodies and atoms on the way up from the facts, finds what is
+/// equivalent, and does that again as long as it helps.
+namespace clok.solve
+
+/// The body was reached.
+const BODY_REACHED: u32 = 1
+/// The body has the atom at hand and also its complement as a goal.
+const BODY_HAS_COMPLEMENT: u32 = 2
+
+/// False on a conflict.
+fn LogicProgram.preprocess(mut program: LogicProgram) -> bool {
+    if program.options.equivalence_passes == 0 { program.preprocess_simple() } else { program.preprocess_equivalences() }
+}
+
+fn LogicProgram.preprocess_simple(mut program: LogicProgram) -> bool {
+    if !program.propagate_changed(true) { return false }
+    program.sort_supported()
+    let variable_start = program.variables.len()
+    let single: Vec<u32> = []
+    let i: u32 = 0
+    while i < program.supported.len() {
+        let body = program.supported[i]
+        i += 1
+        let equal_body = body
+        if !program.simplify_body(body, false, mut equal_body) { return false }
+        if program.bodies[body].node.literal.variable() < variable_start {
+            if program.bodies[body].len != 1 { program.assign_body_variable(body) } else { single.push(body) }
+        }
+        if !program.reach_heads(body) || !program.simplify_heads(body, true) { return false }
+    }
+    for body in single { program.assign_body_variable(body) }
+    program.propagate_changed(program.options.propagates_back)
+}
+
+fn LogicProgram.preprocess_equivalences(mut program: LogicProgram) -> bool {
+    let variables_len = program.variables.len()
+    let passes = program.options.equivalence_passes
+    program.body_known = Vec.filled(program.bodies.len(), 0)
+    program.body_flags = Vec.filled(program.bodies.len(), 0)
+    let pass: u32 = 0
+    loop {
+        pass += 1
+        if pass > 1 {
+            program.forget_variables()
+            program.variables.truncate(variables_len)
+        }
+        program.sort_supported()
+        if !program.classify() { return false }
+        let result = program.simplify_classified(pass != passes)
+        if result == VALUE_FALSE { return false }
+        if result != VALUE_FREE || pass == passes { return true }
+    }
+}
+
+fn LogicProgram.forget_variables(mut program: LogicProgram) {
+    program.atoms[0].is_upper = false
+    for i in 1..program.atoms.len() {
+        program.atoms[i].node.literal = LITERAL_NONE
+        program.atoms[i].is_upper = false
+    }
+    for i in 0..program.disjunctions.len() {
+        program.disjunctions[i].node.literal = LITERAL_NONE
+        program.disjunctions[i].is_upper = false
+    }
+    program.literal_atoms.clear()
+}
+
+/// By size and then by kind, and otherwise as they came.
+fn LogicProgram.sort_supported(mut program: LogicProgram) {
+    let supported = std.mem.take(mut program.supported)
+    let keyed: Vec<SupportedBody> = Vec.with_capacity(supported.len())
+    for body in supported {
+        let entry = program.bodies[body]
+        keyed.push(SupportedBody { body, key: entry.len.to_u64() * 4 + entry.kind.to_u64() })
+    }
+    keyed.sort_by { left, right => left.key.cmp(right.key) }
+    supported.clear()
+    for item in keyed { supported.push(item.body) }
+    program.supported = supported
+}
+
+@derive(Copy)
+struct SupportedBody {
+    body: u32
+    key: u64
+}
+
+// Pass 1: from the facts up.
+
+fn LogicProgram.classify(mut program: LogicProgram) -> bool {
+    program.follow.clear()
+    if !program.propagate_changed(true) { return false }
+    let next: u32 = 0
+    loop {
+        if !program.follow_bodies() { return false }
+        program.follow.clear()
+        while next < program.supported.len() {
+            let body = program.supported[next]
+            next += 1
+            let is_relevant = program.bodies[body].node.is_relevant()
+            if !program.is_reached(body) && is_relevant {
+                program.follow.push(body)
+                // The body stays the next one, but it is reached then.
+                next -= 1
+                break
+            }
+            if !is_relevant { program.bodies[body].node.literal = LITERAL_NONE }
+        }
+        if program.follow.is_empty() { break }
+    }
+    !program.has_conflict
+}
+
+fn LogicProgram.follow_bodies(mut program: LogicProgram) -> bool {
+    let index: u32 = 0
+    while index < program.follow.len() {
+        let body = program.follow[index]
+        if program.options.is_depth_first {
+            body = program.follow[program.follow.len() - 1]
+            program.follow.truncate(program.follow.len() - 1)
+        } else {
+            index += 1
+        }
+        program.reach_body(body)
+        if program.has_conflict { return false }
+        if !program.reach_heads(body) { return false }
+    }
+    true
+}
+
+@inline
+fn LogicProgram.is_reached(program: LogicProgram, body: u32) -> bool {
+    program.body_flags[body].to_u32() & BODY_REACHED != 0
+}
+
+fn LogicProgram.set_body_flag(mut program: LogicProgram, body: u32, flag: u32, is_set: bool) {
+    let flags = program.body_flags[body].to_u32()
+    program.body_flags[body] = (if is_set { flags | flag } else { flags & (3 ^ flag) }).to_u8()
+}
+
+/// Gives the body a variable, unless something else stands for it.
+fn LogicProgram.reach_body(mut program: LogicProgram, body: u32) {
+    program.bodies[body].node.literal = LITERAL_NONE
+    program.set_body_flag(body, BODY_REACHED, true)
+    let is_known = program.body_known[body] == program.bodies[body].len
+    let equal_body = body
+    if !program.simplify_goals(body, is_known, mut equal_body) || !program.simplify_heads(body, false) {
+        program.has_conflict = true
+        return
+    }
+    if program.is_superfluous_body(body) {
+        program.bodies[body].node.mark_removed()
+        return
+    }
+    if equal_body != body {
+        let is_ok = program.merge_reached_body(body, equal_body, true)
+        assert is_ok || program.has_conflict
+        return
+    }
+    program.assign_body_variable(body)
+    if !is_known {
+        program.bodies[body].is_dirty = true
+        return
+    }
+    let other = program.find_body_of_goal(body)
+    if other == NODE_NONE { return }
+    let is_ok = program.merge_reached_body(body, other, false)
+    assert is_ok || program.has_conflict
+}
+
+/// The body has one goal and thus its literal. Returns the body that this literal comes from, or `NODE_NONE`.
+fn LogicProgram.find_body_of_goal(program: LogicProgram, body: u32) -> u32 {
+    if program.bodies[body].len != 1 { return NODE_NONE }
+    let goal = program.goal(body, 0)
+    let variable = program.bodies[body].node.literal.variable()
+    let atom = goal.variable()
+    if program.atoms[atom].node.literal.variable() != variable { return NODE_NONE }
+    if goal.is_negative() {
+        atom = program.atom_of_literal(program.bodies[body].node.literal)
+        if atom == NODE_NONE { return NODE_NONE }
+    }
+    if program.atom_supports.len(atom) == 0 { return NODE_NONE }
+    let support = Edge { code: program.atom_supports.at(atom, 0) }
+    if !support.is_body() { return NODE_NONE }
+    let other = support.node()
+    if program.bodies[other].node.literal.variable() == program.atoms[atom].node.literal.variable() { other } else { NODE_NONE }
+}
+
+/// The first atom with this literal, or `NODE_NONE`.
+fn LogicProgram.atom_of_literal(program: LogicProgram, literal: Literal) -> u32 {
+    if literal.id() < program.literal_atoms.len() { program.literal_atoms[literal.id()] } else { NODE_NONE }
+}
+
+fn LogicProgram.set_atom_of_literal(mut program: LogicProgram, literal: Literal, atom: u32) {
+    while program.literal_atoms.len() <= literal.id() { program.literal_atoms.push(NODE_NONE) }
+    program.literal_atoms[literal.id()] = atom
+}
+
+fn LogicProgram.merge_reached_body(mut program: LogicProgram, body: u32, other: u32, has_equal_goals: bool) -> bool {
+    let root = program.merge_equal_bodies(body, other, has_equal_goals, false)
+    if root == NODE_NONE { return false }
+    if root != body && !program.is_reached(root) {
+        program.clear_heads(body)
+        program.bodies[body].node.mark_removed()
+    }
+    true
+}
+
+/// Whether nothing needs the body.
+fn LogicProgram.is_superfluous_body(program: LogicProgram, body: u32) -> bool {
+    let entry = program.bodies[body]
+    if !entry.node.is_relevant() { return true }
+    if program.body_heads.len(body) > 0 || entry.is_frozen { return false }
+    if entry.node.value == VALUE_FREE || program.bound_of(body) <= 0 { return true }
+    if entry.len != 1 { return false }
+    // A constraint on one goal is part of the value of its atom.
+    let goal = program.goal(body, 0)
+    let expected = entry.node.value ^ (if goal.is_negative() { 1 } else { 0 })
+    let value = program.atoms[goal.variable()].node.value
+    value != VALUE_FREE && value & VALUE_TRUE == expected & VALUE_TRUE
+}
+
+fn LogicProgram.reach_heads(mut program: LogicProgram, body: u32) -> bool {
+    let is_ok = !program.has_conflict
+    let is_dirty = false
+    let i: u32 = 0
+    while i < program.body_heads.len(body) && is_ok {
+        let edge = program.head_edge(body, i)
+        i += 1
+        let node = program.head(edge).node
+        if node.is_relevant() && node.value != VALUE_FALSE { is_ok = program.reach_head_from(body, edge) }
+        let after = program.head(edge).node
+        if (after.is_equivalent && after.id != NODE_NONE) || after.value == VALUE_FALSE { is_dirty = true }
+    }
+    if is_dirty { program.bodies[program.bodies[body].node.id].is_heads_dirty = true }
+    is_ok
+}
+
+fn LogicProgram.reach_head_from(mut program: LogicProgram, body: u32, edge: Edge) -> bool {
+    // If the body was merged, this is what stands for it.
+    let support = edge_to_body(program.bodies[body].node.id, edge.kind())
+    let is_ok = true
+    if program.bodies[body].node.value == VALUE_TRUE && edge.is_atom() {
+        program.atoms[edge.node()].node.ignores_component = true
+        if edge.is_normal() { is_ok = program.assign_and_propagate(edge.node(), VALUE_TRUE, support) }
+    }
+    if !program.head(edge).is_upper {
+        // Even after a conflict, as clasp does.
+        is_ok = if edge.is_atom() {
+            program.reach_atom(edge.node(), support)
+        } else {
+            program.reach_disjunction(edge.node(), support)
+        }
+    } else if program.supports_len(edge) > 0 && program.support(edge, 0).is_normal() {
+        let source = program.support(edge, 0)
+        assert source.is_body()
+        let variable = program.bodies[source.node()].node.literal.variable()
+        if variable == program.bodies[body].node.literal.variable() { program.set_dirty(edge, true) }
+    }
+    program.push_support(edge, support)
+    is_ok
+}
+
+fn LogicProgram.prepare_reached_head(mut program: LogicProgram, head: Edge, support: Edge) {
+    let literals_len: u32 = 0
+    let is_ok = program.simplify_supports(head, false, mut literals_len)
+    assert is_ok || program.has_conflict
+    program.assign_head_variable(head, support, program.options.equivalence_passes > 0)
+    program.clear_supports(head)
+}
+
+fn LogicProgram.reach_atom(mut program: LogicProgram, atom: u32, support: Edge) -> bool {
+    program.prepare_reached_head(edge_to_atom(atom, EDGE_NORMAL), support)
+    program.atoms[atom].is_upper = true
+    program.propagate_atom_variable(atom, support)
+}
+
+fn LogicProgram.reach_disjunction(mut program: LogicProgram, disjunction: u32, support: Edge) -> bool {
+    program.prepare_reached_head(edge_to_disjunction(disjunction, EDGE_NORMAL), support)
+    program.disjunctions[disjunction].is_upper = true
+    let source = edge_to_disjunction(disjunction, EDGE_CHOICE)
+    let is_ok = true
+    let i: u32 = 0
+    while i < program.disjunctions[disjunction].atoms_len && is_ok {
+        let atom = program.disjunction_atom(disjunction, i)
+        i += 1
+        if !program.atoms[atom].node.is_relevant() { continue }
+        if !program.atoms[atom].is_upper { is_ok = program.reach_atom(atom, source) }
+        program.add_support(edge_to_atom(atom, EDGE_NORMAL), source)
+    }
+    is_ok
+}
+
+fn LogicProgram.assign_and_propagate(mut program: LogicProgram, atom: u32, value: u32, support: Edge) -> bool {
+    program.assign_atom(atom, value, support) && program.propagate_changed(false)
+}
+
+/// The atom has a literal now, or another atom with the same literal stands for it.
+fn LogicProgram.propagate_atom_variable(mut program: LogicProgram, atom: u32, source: Edge) -> bool {
+    let finds_equal = program.options.equivalence_passes > 0
+    let value = program.atoms[atom].node.value
+    let literal = program.atoms[atom].node.literal
+    let removes_all = value == VALUE_TRUE || value == VALUE_FALSE
+    let removes_negative = value != VALUE_FREE
+    if finds_equal {
+        let other = program.atom_of_literal(literal)
+        if other == NODE_NONE {
+            program.set_atom_of_literal(literal, atom)
+        } else {
+            if !program.merge_reached_atom(atom, other, literal, source) { return false }
+            removes_all = true
+            removes_negative = true
+            // The literal is gone and so is the value.
+            value = program.atoms[atom].node.value
+            program.atoms[atom].node.clear_literal(true)
+        }
+    }
+    let complement = program.atom_of_literal(literal.not())
+    if complement != NODE_NONE {
+        if !program.propagate_complement(complement, value, !removes_all) { return false }
+        if removes_all { complement = NODE_NONE }
+    }
+    program.reach_uses(atom, value, removes_all, removes_negative)
+    if removes_all { program.atom_uses.release(atom) } else if removes_negative { program.clear_negative_uses(atom) }
+    if complement != NODE_NONE { program.flag_uses(complement, false, false) }
+    true
+}
+
+fn LogicProgram.merge_reached_atom(mut program: LogicProgram, atom: u32, other: u32, literal: Literal, source: Edge) -> bool {
+    if !program.merge_equal_atoms(atom, other) { return false }
+    assert source.is_body()
+    let body = source.node()
+    let complement = program.atom_of_literal(literal.not())
+    program.set_equivalent_goal(atom, positive(atom))
+    if complement == NODE_NONE || program.bodies[body].node.literal != literal { return true }
+    if program.bodies[body].len == 1 && program.goal(body, 0).is_negative() {
+        program.set_equivalent_goal(atom, negative(complement))
+    }
+    true
+}
+
+/// `complement` is the atom that has the complement of a literal, which has `value`.
+fn LogicProgram.propagate_complement(mut program: LogicProgram, complement: u32, value: u32, flags_uses: bool) -> bool {
+    let is_changed = false
+    if value != VALUE_FREE {
+        let opposite = VALUE_FALSE | value ^ VALUE_TRUE
+        if opposite != program.atoms[complement].node.value {
+            is_changed = true
+            if !program.assign_and_propagate(complement, opposite, NO_EDGE) { return false }
+        }
+    }
+    if flags_uses { program.flag_uses(complement, true, is_changed) }
+    true
+}
+
+fn LogicProgram.flag_uses(mut program: LogicProgram, atom: u32, is_flagged: bool, makes_dirty: bool) {
+    for i in 0..program.atom_uses.len(atom) {
+        let body = (Literal { code: program.atom_uses.at(atom, i) }).variable()
+        program.set_body_flag(body, BODY_HAS_COMPLEMENT, is_flagged)
+        if makes_dirty { program.bodies[body].is_dirty = true }
+    }
+}
+
+fn LogicProgram.reach_uses(mut program: LogicProgram, atom: u32, value: u32, removes_all: bool, removes_negative: bool) {
+    let finds_equal = program.options.equivalence_passes > 0
+    for i in 0..program.atom_uses.len(atom) {
+        let use = Literal { code: program.atom_uses.at(atom, i) }
+        let body = use.variable()
+        if !program.bodies[body].node.is_relevant() { continue }
+        let was_supported = program.is_supported(body)
+        let is_supported = was_supported
+            || (value != VALUE_FALSE && !use.is_negative() && program.support_goal(body, atom))
+        let is_reached = false
+        let is_dirty = removes_all || (removes_negative && use.is_negative())
+        if finds_equal {
+            is_reached = program.is_reached(body)
+            if program.body_flags[body].to_u32() & BODY_HAS_COMPLEMENT != 0 { is_dirty = true }
+            program.body_known[body] += 1
+            if program.body_known[body] == program.bodies[body].len && !is_reached && is_supported {
+                program.follow.push(body)
+                is_reached = true
+            }
+        }
+        if !is_reached && is_supported && !was_supported { program.supported.push(body) }
+        if is_dirty {
+            program.bodies[body].is_dirty = true
+            if program.atoms[atom].node.is_equivalent { program.bodies[body].is_heads_dirty = true }
+        }
+    }
+}
+
+// Pass 2: what all variables together allow.
+
+/// `VALUE_TRUE` if done, `VALUE_FREE` if another pass may find more, `VALUE_FALSE` on a conflict.
+fn LogicProgram.simplify_classified(mut program: LogicProgram, has_more: bool) -> u32 {
+    let propagates_back = program.options.propagates_back
+    let result = VALUE_TRUE
+    if !program.propagate_changed(propagates_back) { return VALUE_FALSE }
+    program.supported.clear()
+    for body in 0..program.bodies.len().to_u32() {
+        if !program.is_reached(body) || !program.bodies[body].node.is_relevant() {
+            program.bodies[body].node.clear_literal(true)
+            program.bodies[body].node.mark_removed()
+            continue
+        }
+        let change = program.simplify_reached_body(body, has_more)
+        if change == VALUE_FALSE { return VALUE_FALSE }
+        if change != VALUE_TRUE { result = VALUE_FREE }
+    }
+    if !program.propagate_changed(propagates_back) { return VALUE_FALSE }
+    let is_strong = has_more && result == VALUE_TRUE
+    let heads_len = program.disjunctions.len().to_u32()
+    for i in 0..heads_len + program.atoms.len().to_u32() - 1 {
+        let head = if i < heads_len {
+            edge_to_disjunction(i, EDGE_NORMAL)
+        } else {
+            edge_to_atom(i - heads_len + 1, EDGE_NORMAL)
+        }
+        let change = program.simplify_reached_head(head, is_strong)
+        if change == VALUE_FALSE { return VALUE_FALSE }
+        if change != VALUE_TRUE && is_strong {
+            is_strong = false
+            result = VALUE_FREE
+        }
+    }
+    if program.propagate_changed(propagates_back) { result } else { VALUE_FALSE }
+}
+
+/// `VALUE_WEAK_TRUE` if the change may matter for others.
+fn LogicProgram.simplify_reached_body(mut program: LogicProgram, body: u32, has_more: bool) -> u32 {
+    program.body_flags[body] = 0
+    program.body_known[body] = 0
+    let had_heads = program.body_heads.len(body) > 0
+    let has_own_literal = program.has_own_literal(body)
+    let equal_body = body
+    if !program.simplify_body(body, true, mut equal_body) { return VALUE_FALSE }
+    let result = VALUE_TRUE
+    if has_more { result = program.reclassify_body(body, had_heads) }
+    let node = program.bodies[body].node
+    if node.is_relevant() && equal_body != body
+        && (has_more || program.bodies[equal_body].node.literal.variable() == node.literal.variable()) {
+        let root = program.merge_equal_bodies(body, equal_body, true, true)
+        assert root != NODE_NONE || program.has_conflict
+        if has_own_literal && node.literal.variable() != program.bodies[body].node.literal.variable() {
+            result = VALUE_WEAK_TRUE
+        }
+    }
+    if program.bodies[body].node.is_relevant() && program.reset_supported(body) { program.supported.push(body) }
+    result
+}
+
+/// Whether no atom has the literal of the body or its complement.
+fn LogicProgram.has_own_literal(program: LogicProgram, body: u32) -> bool {
+    let literal = program.bodies[body].node.literal
+    program.bodies[body].len >= 1 && program.atom_of_literal(literal) == NODE_NONE
+        && program.atom_of_literal(literal.not()) == NODE_NONE
+}
+
+fn LogicProgram.reclassify_body(mut program: LogicProgram, body: u32, had_heads: bool) -> u32 {
+    let node = program.bodies[body].node
+    if had_heads && node.value == VALUE_FALSE {
+        assert program.body_heads.len(body) == 0
+        if !node.is_relevant() { program.bodies[body].node.clear_literal(true) }
+        return VALUE_TRUE
+    }
+    if node.literal.variable() == 0 { return VALUE_TRUE }
+    if program.is_superfluous_body(body) {
+        let is_unused = program.atom_of_literal(node.literal) == NODE_NONE
+        program.bodies[body].node.clear_literal(true)
+        program.bodies[body].node.mark_removed()
+        return if is_unused { VALUE_WEAK_TRUE } else { VALUE_TRUE }
+    }
+    if node.value != VALUE_TRUE { return VALUE_TRUE }
+    program.bodies[body].is_dirty = true
+    for i in 0..program.body_heads.len(body) {
+        let edge = program.head_edge(body, i)
+        if edge.is_normal() && program.head(edge).node.literal.variable() != 0 { return VALUE_WEAK_TRUE }
+    }
+    VALUE_TRUE
+}
+
+/// As `simplify_reached_body`.
+fn LogicProgram.simplify_reached_head(mut program: LogicProgram, edge: Edge, has_more: bool) -> u32 {
+    let before = program.head(edge)
+    if !before.node.has_variable() || !before.node.is_relevant() {
+        before.node.clear_literal(false)
+        before.node.mark_removed()
+        program.set_head(edge, before)
+        program.clear_supports(edge)
+        return VALUE_TRUE
+    }
+    assert before.is_upper
+    let support = if program.supports_len(edge) > 0 { program.support(edge, 0) } else { NO_EDGE }
+    let literals_len: u32 = 0
+    if !program.simplify_supports(edge, true, mut literals_len) { return VALUE_FALSE }
+    let result = VALUE_TRUE
+    let node = program.head(edge).node
+    if node.value != before.node.value {
+        if node.value == VALUE_FALSE || (node.value == VALUE_TRUE && node.literal.variable() != 0) {
+            result = VALUE_WEAK_TRUE
+        }
+    }
+    if !has_more { return result }
+    if literals_len == 0 && node.has_variable() { return VALUE_WEAK_TRUE }
+    let supports_len = program.supports_len(edge)
+    if supports_len > 0 && program.support(edge, 0).code != support.code { return VALUE_WEAK_TRUE }
+    let has_one_literal = (support.is_normal() && supports_len == 1) || (supports_len > 1 && literals_len == 1 && edge.is_atom())
+    if !has_one_literal { return result }
+    assert support.is_body()
+    if program.bodies[support.node()].node.literal == node.literal { return result }
+    if program.adopt_support(edge, support) { VALUE_WEAK_TRUE } else { VALUE_FALSE }
+}
+
+/// All supports have the same literal, so one is enough, and the head can have its literal in the next pass.
+fn LogicProgram.adopt_support(mut program: LogicProgram, head: Edge, first: Edge) -> bool {
+    let support = first
+    if program.supports_len(head) > 1 {
+        let supports = program.supports_of(head)
+        program.clear_supports(head)
+        support = supports[0]
+        for edge in supports {
+            assert edge.is_body()
+            let body = edge.node()
+            if edge.is_normal() && program.bodies[body].len == 1 && program.goal(body, 0).is_negative() { support = edge }
+            program.remove_head(body, Edge { code: head.code & 0xFFFF_FFFC | edge.kind() })
+        }
+        program.add_head(support.node(), Edge { code: head.code & 0xFFFF_FFFC | support.kind() })
+        if !program.simplify_heads(support.node(), true) { return false }
+    }
+    let value = program.head(head).node.value
+    if value == VALUE_WEAK_TRUE || value == VALUE_TRUE {
+        // clasp ignores a conflict here: it shows up in the next pass.
+        let is_ok = program.assign_body(support.node(), value)
+        if program.bodies[support.node()].node.value != VALUE_FREE {
+            is_ok = program.propagate_body(support.node(), true) && is_ok
+        }
+    }
+    true
+}

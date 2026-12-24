@@ -1,0 +1,530 @@
+/// Cycles of the logic program, and disjunctions: whether they can be shifted into normal rules depends on cycles.
+namespace clok.solve
+
+// Pass 1: strongly connected components, after Tarjan, without recursion.
+
+@derive(Copy)
+struct ComponentCall {
+    node: u32
+    lowest: u32
+    /// The next successor to look at.
+    next: u32
+}
+
+/// A node is named by an edge without a kind of dependency.
+struct ComponentSearch {
+    calls: Vec<ComponentCall>
+    open: Vec<u32>
+    /// By node of each kind: its number while it is open, and `NODE_NONE` afterwards.
+    numbers: [Vec<u32>; 3]
+    count: u32 = 0
+    components_len: u32 = 0
+}
+
+/// Numbers the components of atoms and lists their atoms in `component_atoms`. Returns how many there are.
+fn LogicProgram.find_components(mut program: LogicProgram) -> u32 {
+    let search = ComponentSearch {
+        calls: [], open: []
+        numbers: [Vec.filled(program.atoms.len(), 0), Vec.filled(program.bodies.len(), 0), Vec.filled(program.disjunctions.len(), 0)]
+    }
+    for atom in 0..program.atoms.len().to_u32() { program.visit_component(mut search, edge_to_atom(atom, 0)) }
+    for body in 0..program.bodies.len().to_u32() { program.visit_component(mut search, edge_to_body(body, 0)) }
+    search.components_len
+}
+
+fn LogicProgram.node_of(program: LogicProgram, edge: Edge) -> Node {
+    if edge.is_atom() { return program.atoms[edge.node()].node }
+    program.support_node(edge)
+}
+
+fn LogicProgram.set_seen(mut program: LogicProgram, edge: Edge) {
+    if edge.is_atom() { program.atoms[edge.node()].node.is_seen = true } else { program.set_support_seen(edge, true) }
+}
+
+fn is_in_components(node: Node) -> bool { !node.ignores_component && node.is_relevant() && node.has_variable() }
+
+fn LogicProgram.visit_component(mut program: LogicProgram, mut search: ComponentSearch, start: Edge) {
+    let node = program.node_of(start)
+    if !is_in_components(node) || node.is_seen { return }
+    search.count = 0
+    search.calls.push(ComponentCall { node: start.code, lowest: 0, next: 0 })
+    while !search.calls.is_empty() {
+        let call = search.calls[search.calls.len() - 1]
+        search.calls.truncate(search.calls.len() - 1)
+        if program.descend(mut search, mut call) { continue }
+        let edge = Edge { code: call.node }
+        if call.lowest < search.number_of(edge) {
+            search.set_number(edge, call.lowest)
+        } else {
+            program.close_component(mut search, edge)
+        }
+    }
+}
+
+@inline
+fn ComponentSearch.number_of(search: ComponentSearch, edge: Edge) -> u32 {
+    search.numbers[edge.code >> 2 & 3][edge.node()]
+}
+
+@inline
+fn ComponentSearch.set_number(mut search: ComponentSearch, edge: Edge, number: u32) {
+    search.numbers[edge.code >> 2 & 3][edge.node()] = number
+}
+
+/// Continues with a successor that was not seen, if there is one.
+fn LogicProgram.descend(mut program: LogicProgram, mut search: ComponentSearch, mut call: ComponentCall) -> bool {
+    let edge = Edge { code: call.node }
+    if !program.node_of(edge).is_seen {
+        search.open.push(call.node)
+        call.lowest = search.count
+        search.count += 1
+        search.set_number(edge, call.lowest)
+        program.set_seen(edge)
+    }
+    let len = program.successors_len(edge)
+    while call.next < len {
+        let successor = program.successor(edge, call.next)
+        if successor.code != NO_EDGE.code && is_in_components(program.node_of(successor)) {
+            if !program.node_of(successor).is_seen {
+                search.calls.push(call)
+                search.calls.push(ComponentCall { node: successor.code, lowest: 0, next: 0 })
+                return true
+            }
+            call.lowest = std.num.min(call.lowest, search.number_of(successor))
+        }
+        call.next += 1
+    }
+    false
+}
+
+fn LogicProgram.successors_len(program: LogicProgram, edge: Edge) -> u32 {
+    if edge.is_atom() { return program.atom_uses.len(edge.node()) }
+    if edge.is_body() { return program.body_heads.len(edge.node()) }
+    program.disjunctions[edge.node()].atoms_len
+}
+
+/// `NO_EDGE` for a negative use.
+fn LogicProgram.successor(program: LogicProgram, edge: Edge, index: u32) -> Edge {
+    if edge.is_atom() {
+        let use = Literal { code: program.atom_uses.at(edge.node(), index) }
+        return if use.is_negative() { NO_EDGE } else { edge_to_body(use.variable(), 0) }
+    }
+    if edge.is_body() { return Edge { code: program.head_edge(edge.node(), index).code & 0xFFFF_FFFC } }
+    edge_to_atom(program.disjunction_atom(edge.node(), index), 0)
+}
+
+/// `root` is the first node of a component that is complete.
+fn LogicProgram.close_component(mut program: LogicProgram, mut search: ComponentSearch, root: Edge) {
+    let last = search.open.len() - 1
+    if search.open[last] == root.code {
+        if root.is_atom() { program.atoms[root.node()].component = COMPONENT_NONE }
+        search.set_number(root, NODE_NONE)
+        search.open.truncate(last)
+        return
+    }
+    loop {
+        let edge = Edge { code: search.open[search.open.len() - 1] }
+        search.open.truncate(search.open.len() - 1)
+        search.set_number(edge, NODE_NONE)
+        if edge.is_atom() {
+            program.atoms[edge.node()].component = search.components_len
+            program.component_atoms.push(edge.node())
+        }
+        if edge.code == root.code { break }
+    }
+    search.components_len += 1
+}
+
+/// The component of a positive goal that also has a head of the body, or `COMPONENT_NONE`.
+fn LogicProgram.component_of_body(program: LogicProgram, body: u32) -> u32 {
+    let mask: u64 = 0
+    let positive_len: u32 = 0
+    while positive_len < program.bodies[body].len && !program.goal(body, positive_len).is_negative() {
+        let component = program.atoms[program.goal(body, positive_len).variable()].component
+        if component != COMPONENT_NONE { mask = mask | 1 << (component & 63).to_u64() }
+        positive_len += 1
+    }
+    if mask == 0 { return COMPONENT_NONE }
+    for i in 0..program.body_heads.len(body) {
+        let edge = program.head_edge(body, i)
+        let len: u32 = if edge.is_atom() { 1 } else { program.disjunctions[edge.node()].atoms_len }
+        for j in 0..len {
+            let atom = if edge.is_atom() { edge.node() } else { program.disjunction_atom(edge.node(), j) }
+            let component = program.atoms[atom].component
+            if component == COMPONENT_NONE || mask & 1 << (component & 63).to_u64() == 0 { continue }
+            if program.has_goal_in_component(body, positive_len, component) { return component }
+        }
+    }
+    COMPONENT_NONE
+}
+
+fn LogicProgram.has_goal_in_component(program: LogicProgram, body: u32, positive_len: u32, component: u32) -> bool {
+    for i in 0..positive_len {
+        if program.atoms[program.goal(body, i).variable()].component == component { return true }
+    }
+    false
+}
+
+// Pass 2: translation after preprocessing. New atoms and bodies get their variables at once.
+
+struct LateRules {
+    is_gamma: bool
+    /// Of new atoms.
+    component: u32 = COMPONENT_NONE
+    /// New atoms without a variable yet.
+    atoms: Vec<u32>
+}
+
+fn LogicProgram.new_late_atom(mut program: LogicProgram, mut late: LateRules) -> u32 {
+    let atom = program.new_atom()
+    program.atoms[atom].component = late.component
+    program.atoms[atom].node.is_seen = true
+    late.atoms.push(atom)
+    if late.component != COMPONENT_NONE { program.component_atoms.push(atom) }
+    atom
+}
+
+fn LogicProgram.add_late_batch(mut program: LogicProgram, mut late: LateRules, transform: Transform) {
+    while program.atoms.len() < transform.atom_next {
+        let atom = program.new_late_atom(mut late)
+        assert atom < transform.atom_next
+    }
+    for rule in transform.out.rules {
+        program.add_late_rule(late.is_gamma, rule.is_choice, transform.out.head_of(rule), transform.out.goals_of(rule))
+    }
+}
+
+fn LogicProgram.add_late_rule(mut program: LogicProgram, is_gamma: bool, is_choice: bool, head: [u32], goals: [Literal]) {
+    if !program.simplify_normal(is_choice, head, goals) { return }
+    let kind = if is_gamma { EDGE_GAMMA } else if is_choice { EDGE_CHOICE } else { EDGE_NORMAL }
+    let rule_head = program.draft.head.clone()
+    let body = program.assign_draft_body(kind, is_gamma)
+    if program.bodies[body].node.value == VALUE_FALSE { return }
+    if rule_head.is_empty() {
+        // The atom of the head is false. What a gamma rule says holds anyway.
+        if kind == EDGE_NORMAL && !program.assign_body(body, VALUE_FALSE) { program.has_conflict = true }
+        return
+    }
+    let atom = rule_head[0]
+    if program.has_head(body, edge_to_atom(atom, EDGE_NORMAL)) { return }
+    program.add_head(body, edge_to_atom(atom, kind))
+    if is_gamma { program.statistics.gammas += 1 }
+}
+
+fn LogicProgram.assign_late_atoms(mut program: LogicProgram, mut late: LateRules) {
+    program.statistics.auxiliary_atoms += late.atoms.len().to_u32()
+    while !late.atoms.is_empty() {
+        let atom = late.atoms[late.atoms.len() - 1]
+        late.atoms.truncate(late.atoms.len() - 1)
+        let head = edge_to_atom(atom, EDGE_NORMAL)
+        if program.supports_len(head) > 0 {
+            program.atoms[atom].is_upper = true
+            program.assign_head_variable(head, program.support(head, 0), true)
+        } else {
+            let is_ok = program.assign_atom(atom, VALUE_FALSE, NO_EDGE)
+            assert is_ok || program.has_conflict
+        }
+    }
+}
+
+/// The body of the draft, or an equal one, with a variable.
+fn LogicProgram.assign_draft_body(mut program: LogicProgram, kind: u32, is_strong: bool) -> u32 {
+    let adds_uses = kind != EDGE_GAMMA
+    let hash = program.draft.hash
+    let body = program.draft_body(adds_uses)
+    let node = program.bodies[body].node
+    if !node.has_variable() && !node.is_seen {
+        let equal_body = body
+        program.bodies[body].is_dirty = true
+        let is_ok = program.simplify_body(body, is_strong, mut equal_body)
+        assert is_ok || program.bodies[body].node.value == VALUE_FALSE || program.has_conflict
+        if equal_body != body {
+            assert body + 1 == program.bodies.len()
+            program.body_index.remove(hash, body)
+            if adds_uses {
+                for i in 0..program.bodies[body].len { program.remove_use(program.goal(body, i), body) }
+            }
+            program.clear_heads(body)
+            program.body_heads.resize(body)
+            program.bodies.truncate(body.to_u64())
+            body = equal_body
+        }
+    }
+    program.bodies[body].node.is_seen = true
+    program.assign_body_variable(body)
+    body
+}
+
+// Pass 3: disjunctions.
+
+const COMPONENT_SEEN: u32 = 1
+const COMPONENT_NON_HCF: u32 = 128
+
+/// Shifts what can be shifted. For the rest there are disjunctions again, one for each component of the head.
+fn LogicProgram.finish_disjunctions(mut program: LogicProgram, components_len: u32) {
+    if program.disjunctions.is_empty() { return }
+    program.disjunction_index.clear()
+    let states: Vec<u8> = Vec.filled(components_len.to_u64(), 0)
+    let old_len = program.disjunctions.len().to_u32()
+    program.is_frozen = false
+    let old: Vec<OldDisjunction> = []
+    for i in 0..old_len {
+        program.disjunctions[i].node.is_seen = true
+        program.detach_disjunction(i, false)
+    }
+    // Their atoms can change only through the detachment of others.
+    for i in 0..old_len {
+        let atoms: Vec<u32> = []
+        for j in 0..program.disjunctions[i].atoms_len { atoms.push(program.disjunction_atom(i, j)) }
+        let bodies: Vec<u32> = []
+        for support in program.supports_of(edge_to_disjunction(i, EDGE_NORMAL)) { bodies.push(support.node()) }
+        old.push(OldDisjunction { head: program.disjunctions[i], atoms, bodies })
+    }
+    program.disjunctions.clear()
+    program.disjunction_supports.resize(0)
+    let late = LateRules { is_gamma: true, atoms: [] }
+    let shifted: i32 = 0
+    for disjunction in old { shifted += program.shift_disjunction(disjunction, mut states, mut late) }
+    assert late.atoms.is_empty()
+    program.count_rule(RULE_NORMAL, shifted)
+    program.statistics.components_non_hcf = program.non_hcf_components.len().to_u32()
+    program.is_frozen = true
+}
+
+struct OldDisjunction {
+    head: Head
+    atoms: Vec<u32>
+    bodies: Vec<u32>
+}
+
+/// Returns how many normal rules it became.
+fn LogicProgram.shift_disjunction(mut program: LogicProgram, old: OldDisjunction, mut states: Vec<u8>, mut late: LateRules) -> i32 {
+    let literal = if old.head.is_upper { old.head.node.literal } else { LITERAL_FALSE }
+    let head: Vec<u32> = []
+    for disjunct in old.atoms {
+        if literal == LITERAL_FALSE { break }
+        let atom = program.root_atom(disjunct)
+        if program.is_fact(atom) {
+            literal = LITERAL_FALSE
+            break
+        }
+        if !program.atoms[atom].is_upper { continue }
+        head.push(atom)
+        let component = program.atoms[atom].component
+        if component != COMPONENT_NONE { states[component] = COMPONENT_SEEN.to_u8() }
+    }
+    let bodies: Vec<u32> = []
+    for body in old.bodies {
+        let node = program.bodies[body].node
+        if node.is_relevant() && node.value != VALUE_FALSE { bodies.push(body) }
+    }
+    let goal = if literal == LITERAL_FALSE { literal } else { program.disjunction_goal(literal, bodies, states) }
+    let shifted: i32 = 0
+    for i in 0..head.len() {
+        let component = program.atoms[head[i]].component
+        if component != COMPONENT_NONE {
+            if states[component].to_u32() & COMPONENT_SEEN == 0 { continue }
+            states[component] = (states[component].to_u32() & (255 ^ COMPONENT_SEEN)).to_u8()
+        }
+        if goal == LITERAL_FALSE { continue }
+        shifted += program.shift_atom(head, i, component, goal, mut states, mut late)
+    }
+    shifted
+}
+
+/// The rule for the atoms of one component: all other atoms of the disjunction are false.
+fn LogicProgram.shift_atom(mut program: LogicProgram, head: Vec<u32>, index: u64, component: u32, goal: Literal, mut states: Vec<u8>, mut late: LateRules) -> i32 {
+    let rule_head: Vec<u32> = [head[index]]
+    let goals: Vec<Literal> = []
+    if goal.variable() != 0 { goals.push(goal) }
+    for i in 0..head.len() {
+        if i == index { continue }
+        let is_same = component != COMPONENT_NONE && program.atoms[head[i]].component == component
+        if is_same { rule_head.push(head[i]) } else { goals.push(negative(head[i])) }
+    }
+    if !program.simplify_normal(false, rule_head, goals) { return 0 }
+    let simplified = program.draft.head.clone()
+    let body = program.assign_draft_body(EDGE_NORMAL, true)
+    if program.bodies[body].node.value == VALUE_FALSE { return 0 }
+    if simplified.len() == 1 {
+        program.add_head(body, edge_to_atom(simplified[0], EDGE_NORMAL))
+        return 1
+    }
+    if simplified.len() > 1 { program.add_non_hcf(body, simplified, component, mut states, mut late) }
+    0
+}
+
+fn LogicProgram.add_non_hcf(mut program: LogicProgram, body: u32, head: Vec<u32>, component: u32, mut states: Vec<u8>, mut late: LateRules) {
+    // The goals of the rule before the body changes.
+    let goals = program.draft.goals.clone()
+    let disjunction = program.disjunction_for(head, 0)
+    let edge = edge_to_disjunction(disjunction, EDGE_NORMAL)
+    program.add_head(body, edge)
+    program.assign_head_variable(edge, program.support(edge, 0), true)
+    program.disjunctions[disjunction].is_upper = true
+    program.disjunctions[disjunction].node.is_seen = true
+    if states[component].to_u32() & COMPONENT_NON_HCF == 0 {
+        states[component] = (states[component].to_u32() | COMPONENT_NON_HCF).to_u8()
+        program.add_non_hcf_component(component)
+    }
+    if !program.options.has_gamma {
+        for i in 0..program.disjunctions[disjunction].atoms_len {
+            program.add_head(body, edge_to_atom(program.disjunction_atom(disjunction, i), EDGE_GAMMA_CHOICE))
+        }
+        return
+    }
+    if goals.len() >= 4 {
+        late.component = if program.component_of_body(body) == component { component } else { COMPONENT_NONE }
+        let atom = program.new_late_atom(mut late)
+        program.add_head(body, edge_to_atom(atom, EDGE_NORMAL))
+        goals = [positive(atom)]
+        program.assign_late_atoms(mut late)
+        late.component = COMPONENT_NONE
+    }
+    let transform = Transform.new(program.atoms.len().to_u32())
+    transform.add_heads(false, head, goals, AUXILIARY_NEVER)
+    program.add_late_batch(mut late, transform)
+}
+
+fn LogicProgram.add_non_hcf_component(mut program: LogicProgram, component: u32) {
+    for other in program.non_hcf_components {
+        if other == component { return }
+    }
+    program.non_hcf_components.push(component)
+    program.non_hcf_components.sort()
+}
+
+/// A goal that is true if one of the bodies is: `literal` is the literal of the disjunction.
+fn LogicProgram.disjunction_goal(mut program: LogicProgram, literal: Literal, bodies: Vec<u32>, states: Vec<u8>) -> Literal {
+    if bodies.is_empty() { return LITERAL_FALSE }
+    let first = bodies[0]
+    if bodies.len() == 1 && program.bodies[first].len < 2 && program.bodies[first].node.literal == literal {
+        return if program.bodies[first].len == 0 { LITERAL_TRUE } else { program.goal(first, 0) }
+    }
+    if program.atom_of_literal(literal) != NODE_NONE && program.options.ignores_components {
+        return positive(program.atom_of_literal(literal))
+    }
+    program.statistics.auxiliary_atoms += 1
+    let atom = program.new_atom()
+    program.atoms[atom].node.literal = literal
+    program.atoms[atom].node.is_seen = true
+    if program.atom_of_literal(literal) == NODE_NONE { program.set_atom_of_literal(literal, atom) }
+    let component = COMPONENT_NONE
+    for body in bodies {
+        let node = program.bodies[body].node
+        if !node.is_relevant() || node.value == VALUE_FALSE { continue }
+        if component == COMPONENT_NONE { component = program.seen_component_of(body, states) }
+        program.add_head(body, edge_to_atom(atom, EDGE_NORMAL))
+        if node.value != VALUE_FREE && !program.assign_atom(atom, node.value, edge_to_body(body, EDGE_NORMAL)) { break }
+        program.atoms[atom].is_upper = true
+    }
+    if !program.atoms[atom].is_upper {
+        program.atoms[atom].node.value = VALUE_FALSE
+        return LITERAL_FALSE
+    }
+    if component != COMPONENT_NONE {
+        program.atoms[atom].component = component
+        program.component_atoms.push(atom)
+    }
+    positive(atom)
+}
+
+/// The component of the first positive goal that shares it with the head of the disjunction at hand.
+fn LogicProgram.seen_component_of(program: LogicProgram, body: u32, states: Vec<u8>) -> u32 {
+    for i in 0..program.bodies[body].len {
+        let goal = program.goal(body, i)
+        if goal.is_negative() { break }
+        let component = program.atoms[goal.variable()].component
+        if component != COMPONENT_NONE && states[component].to_u32() & COMPONENT_SEEN != 0 { return component }
+    }
+    COMPONENT_NONE
+}
+
+// Pass 4: extended bodies in cycles, which the check of disjunctive components can not handle.
+
+fn LogicProgram.translate_components(mut program: LogicProgram) {
+    let is_all = program.options.translation == TRANSLATE_COMPONENTS
+    if !is_all && program.disjunctions.is_empty() { return }
+    let late = LateRules { is_gamma: false, atoms: [] }
+    program.is_frozen = false
+    for body in 0..program.bodies.len().to_u32() {
+        let entry = program.bodies[body]
+        if entry.kind == BODY_NORMAL || !entry.node.has_variable() || entry.node.value == VALUE_FALSE { continue }
+        late.component = program.component_of_body(body)
+        if late.component == COMPONENT_NONE { continue }
+        if !is_all && !program.is_non_hcf(late.component) { continue }
+        program.translate_body(body, mut late)
+    }
+    program.assign_late_atoms(mut late)
+    program.is_frozen = true
+}
+
+fn LogicProgram.is_non_hcf(program: LogicProgram, component: u32) -> bool {
+    for other in program.non_hcf_components {
+        if other == component { return true }
+    }
+    false
+}
+
+/// Heads in the component of the body get normal rules instead.
+fn LogicProgram.translate_body(mut program: LogicProgram, body: u32, mut late: LateRules) {
+    let heads: Vec<Edge> = []
+    for i in 0..program.body_heads.len(body) {
+        let edge = program.head_edge(body, i)
+        assert edge.is_atom()
+        if program.atoms[edge.node()].component == late.component { heads.push(edge) }
+    }
+    if heads.is_empty() { return }
+    let atom = heads[0].node()
+    let is_choice = heads[0].is_choice()
+    if heads.len() > 1 {
+        is_choice = false
+        atom = program.new_late_atom(mut late)
+    }
+    if !program.body_to_draft(body) || program.draft.kind == BODY_NORMAL {
+        let equal_body = body
+        let is_ok = program.simplify_body(body, true, mut equal_body)
+        assert is_ok || program.has_conflict
+        return
+    }
+    let transform = Transform.new(program.atoms.len().to_u32())
+    transform.add_sum(is_choice, [atom], program.draft.bound, program.draft.goals, program.draft.weights, AUXILIARY_DEFAULT)
+    program.add_late_batch(mut late, transform)
+    for edge in heads {
+        program.remove_head(body, edge)
+        if atom == edge.node() { continue }
+        program.add_late_rule(false, edge.is_choice(), [edge.node()], [positive(atom)])
+    }
+}
+
+/// False if the body can not be true.
+fn LogicProgram.body_to_draft(mut program: LogicProgram, body: u32) -> bool {
+    let entry = program.bodies[body]
+    program.reset_draft(false, entry.kind, program.bound_of(body))
+    let bound = program.bound_of(body)
+    let sum: i64 = 0
+    for i in 0..entry.len {
+        let goal = program.goal(body, i)
+        let weight = program.weight(body, i)
+        if !program.is_frozen || program.is_in_program(goal.variable()) {
+            program.draft.goals.push(goal)
+            if entry.kind != BODY_NORMAL { program.draft.weights.push(weight) }
+            sum += weight.to_i64()
+        } else if goal.is_negative() {
+            bound -= weight
+        } else if entry.kind == BODY_NORMAL {
+            return false
+        }
+    }
+    if entry.kind == BODY_NORMAL { return true }
+    program.draft.bound = bound
+    if bound.to_i64() > sum { return false }
+    if bound <= 0 { program.reset_draft(false, BODY_NORMAL, 0) }
+    if bound.to_i64() == sum { program.draft.kind = BODY_NORMAL }
+    true
+}
+
+fn LogicProgram.is_in_program(program: LogicProgram, atom: u32) -> bool {
+    let head = program.atoms[atom]
+    head.node.is_relevant() && (head.is_frozen() || program.atom_supports.len(atom) > 0)
+}

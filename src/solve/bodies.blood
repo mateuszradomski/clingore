@@ -1,0 +1,733 @@
+/// Bodies of rules: creation from a draft, simplification, and what their value says about goals and heads.
+namespace clok.solve
+
+fn LogicProgram.new_body(mut program: LogicProgram, adds_uses: bool) -> u32 {
+    let body = program.bodies.len().to_u32()
+    assert body < NODE_NONE
+    let kind = program.draft.kind
+    let len = program.draft.goals.len().to_u32()
+    let goals_start = program.goals.len().to_u32()
+    let weights_start = program.weights.len().to_u32()
+    // First the positive goals and then the negative ones, each in the order of the rule.
+    for pass in 0..2 {
+        for i in 0..len {
+            let goal = program.draft.goals[i]
+            if goal.is_negative() != (pass == 1) { continue }
+            program.goals.push(goal)
+            if kind == BODY_SUM { program.weights.push(program.draft.weights[i]) }
+            if adds_uses {
+                let use = literal_of(body, goal.is_negative())
+                program.atom_uses.push(goal.variable(), use.code)
+            }
+        }
+    }
+    let entry = Body { node: Node { id: body }, kind, goals_start, len, weights_start, bound: program.draft.bound }
+    if kind == BODY_SUM {
+        for weight in program.draft.weights { entry.weight_sum += weight }
+    }
+    program.bodies.push(entry)
+    program.body_heads.resize(body + 1)
+    let is_supported = program.reset_supported(body)
+    if program.bound_of(body) == 0 {
+        let is_ok = program.assign_body(body, VALUE_TRUE)
+        assert is_ok
+        program.bodies[body].is_dirty = true
+    }
+    if is_supported { program.supported.push(body) }
+    body
+}
+
+/// Assumes that no positive goal is supported yet.
+fn LogicProgram.reset_supported(mut program: LogicProgram, body: u32) -> bool {
+    let missing = program.bound_of(body)
+    let i = program.bodies[body].len
+    while i > 0 && program.goal(body, i - 1).is_negative() {
+        i -= 1
+        missing -= program.weight(body, i)
+    }
+    program.bodies[body].unsupported = missing
+    missing <= 0
+}
+
+fn LogicProgram.assign_body(mut program: LogicProgram, body: u32, value: u32) -> bool {
+    let is_acyclic = program.is_acyclic(body)
+    let node = program.bodies[body].node
+    let is_ok = node.assign(value, is_acyclic)
+    program.bodies[body].node = node
+    is_ok
+}
+
+// Pass 1: heads of a body.
+
+fn LogicProgram.clear_heads(mut program: LogicProgram, body: u32) {
+    program.body_heads.release(body)
+    program.bodies[body].is_large = false
+}
+
+/// `head` names the head and how the body derives it.
+fn LogicProgram.add_head(mut program: LogicProgram, body: u32, head: Edge) {
+    assert program.bodies[body].node.is_relevant()
+    let support = edge_to_body(body, head.kind())
+    let heads_len = program.body_heads.len(body)
+    let supports_len = program.supports_len(head)
+    if heads_len > 0 && supports_len > 0 && std.num.min(heads_len, supports_len) < 10 {
+        let is_known = if supports_len < heads_len {
+            program.has_support(head, support)
+        } else {
+            program.find_head(body, head) < heads_len
+        }
+        if is_known { return }
+    }
+    if heads_len >= 2 { program.bodies[body].is_large = true }
+    program.body_heads.push(body, head.code)
+    program.add_support(head, support)
+    if program.bodies[body].is_large || heads_len + 1 > 1 { program.bodies[body].is_heads_dirty = true }
+}
+
+fn LogicProgram.has_support(program: LogicProgram, head: Edge, support: Edge) -> bool {
+    for i in 0..program.supports_len(head) {
+        if program.support(head, i).code == support.code { return true }
+    }
+    false
+}
+
+/// The number of heads if it is not one of them.
+fn LogicProgram.find_head(program: LogicProgram, body: u32, head: Edge) -> u32 {
+    let len = program.body_heads.len(body)
+    for i in 0..len {
+        if program.body_heads.at(body, i) == head.code { return i }
+    }
+    len
+}
+
+/// Heads that are not dirty are sorted.
+fn LogicProgram.has_head(program: LogicProgram, body: u32, head: Edge) -> bool {
+    let end = program.body_heads.len(body)
+    if program.bodies[body].is_heads_dirty || !program.bodies[body].is_large {
+        return program.find_head(body, head) < end
+    }
+    let low: u32 = 0
+    let high = end
+    while low < high {
+        let middle = (low + high) / 2
+        if program.body_heads.at(body, middle) < head.code { low = middle + 1 } else { high = middle }
+    }
+    low < end && program.body_heads.at(body, low) == head.code
+}
+
+fn LogicProgram.remove_head(mut program: LogicProgram, body: u32, head: Edge) {
+    if program.body_heads.remove(body, head.code) {
+        program.remove_support(head, edge_to_body(body, head.kind()))
+    }
+}
+
+// Pass 2: simplification of goals.
+
+/// Drops goals with a value and merges equal ones. False if that is a conflict. `equal_body` becomes a body that is
+/// equal to this one now, or this one.
+fn LogicProgram.simplify_goals(mut program: LogicProgram, body: u32, is_strong: bool, mut equal_body: u32) -> bool {
+    equal_body = body
+    if !program.bodies[body].is_dirty { return true }
+    let bound = program.bound_of(body)
+    let hash_before: u32 = 0
+    for i in 0..program.bodies[body].len { hash_before = add_hashes(hash_before, hash_of(program.goal(body, i))) }
+    let todo_count: u32 = 0
+    let kept: u32 = 0
+    for i in 0..program.bodies[body].len {
+        let goal = program.goal(body, i)
+        let was_equivalent = false
+        let atom = program.root_atom(goal.variable())
+        if atom != goal.variable() {
+            was_equivalent = true
+            program.remove_use(goal, body)
+            goal = program.equivalent_goal(goal)
+        }
+        let kept_as = program.classify_goal(goal, is_strong)
+        if kept_as == GOAL_HOLDS || kept_as == GOAL_FAILS {
+            if kept_as == GOAL_HOLDS { bound -= program.weight(body, i) }
+            program.remove_use(goal, body)
+        } else if kept_as == GOAL_REPEATED {
+            bound -= program.merge_goal(body, goal, i, was_equivalent, mut todo_count)
+        } else {
+            if kept_as == GOAL_MARKED { program.mark(program.solver_literal(goal)) }
+            if was_equivalent {
+                program.mark_goal(goal)
+                todo_count += 1
+            }
+            program.move_goal(body, i, kept, goal)
+            kept += 1
+        }
+    }
+    program.bodies[body].len = kept
+    program.finish_simplify_goals(body, is_strong, bound, hash_before, todo_count, mut equal_body)
+}
+
+const GOAL_HOLDS: u32 = 0
+const GOAL_FAILS: u32 = 1
+const GOAL_REPEATED: u32 = 2
+/// Keep it and mark its literal.
+const GOAL_MARKED: u32 = 3
+const GOAL_UNMARKED: u32 = 4
+
+@inline
+fn LogicProgram.solver_literal(program: LogicProgram, goal: Literal) -> Literal {
+    program.atoms[goal.variable()].node.literal.flip_if(goal.is_negative())
+}
+
+fn LogicProgram.classify_goal(program: LogicProgram, goal: Literal, is_strong: bool) -> u32 {
+    let node = program.atoms[goal.variable()].node
+    let value = node.value
+    if is_strong && !node.has_variable() { value = VALUE_FALSE }
+    if value == VALUE_WEAK_TRUE && goal.is_negative() { value = VALUE_TRUE }
+    if value == VALUE_TRUE || value == VALUE_FALSE {
+        return if value == goal.true_value() { GOAL_HOLDS } else { GOAL_FAILS }
+    }
+    if !is_strong && !node.has_variable() { return GOAL_UNMARKED }
+    if program.is_marked(program.solver_literal(goal)) { GOAL_REPEATED } else { GOAL_MARKED }
+}
+
+fn LogicProgram.move_goal(mut program: LogicProgram, body: u32, source: u32, target: u32, goal: Literal) {
+    assert target <= source
+    let entry = program.bodies[body]
+    program.goals[entry.goals_start + target] = goal
+    if entry.kind == BODY_SUM {
+        program.weights[entry.weights_start + target] = program.weights[entry.weights_start + source]
+    }
+}
+
+/// An equal goal comes before this one. Returns by how much that lowers the bound.
+fn LogicProgram.merge_goal(mut program: LogicProgram, body: u32, goal: Literal, index: u32, was_equivalent: bool, mut todo_count: u32) -> i32 {
+    if program.bodies[body].kind == BODY_NORMAL {
+        // The use of an equivalent goal is gone already.
+        if !was_equivalent {
+            if program.is_goal_marked(goal) {
+                program.unmark_goal(goal)
+                todo_count -= 1
+            } else {
+                program.remove_use(goal, body)
+            }
+        }
+        return 1
+    }
+    if program.bodies[body].kind == BODY_COUNT { program.count_to_sum(body) }
+    let weight = program.weight(body, index)
+    let position = program.find_goal(body, program.solver_literal(goal))
+    assert position < index
+    let start = program.bodies[body].weights_start
+    program.weights[start + position] = program.weights[start + position] + weight
+    0
+}
+
+fn LogicProgram.count_to_sum(mut program: LogicProgram, body: u32) {
+    let sum = program.weight_sum_of(body)
+    program.bodies[body].weights_start = program.weights.len().to_u32()
+    for _ in 0..program.bodies[body].len { program.weights.push(1) }
+    program.bodies[body].weight_sum = sum
+    program.bodies[body].kind = BODY_SUM
+}
+
+/// Restores the order of goals, removes marks, and looks for an equal body.
+fn LogicProgram.finish_simplify_goals(mut program: LogicProgram, body: u32, is_strong: bool, bound: i32, hash_before: u32, todo_count: u32, mut equal_body: u32) -> bool {
+    let hash: u32 = 0
+    let sum: i32 = 0
+    let reach: i32 = 0
+    let low: u32 = 0
+    let high = program.bodies[body].len
+    let todo = todo_count
+    while low < high {
+        let at = low
+        if !program.goal(body, low).is_negative() {
+            low += 1
+        } else if program.goal(body, high - 1).is_negative() {
+            high -= 1
+            at = high
+        } else {
+            program.swap_goals(body, low, high - 1)
+            continue
+        }
+        let goal = program.goal(body, at)
+        if todo > 0 && program.is_goal_marked(goal) {
+            program.atom_uses.push(goal.variable(), literal_of(body, goal.is_negative()).code)
+            program.unmark_goal(goal)
+            todo -= 1
+        }
+        let weight = program.weight(body, at)
+        sum += weight
+        reach += weight - program.contradicted_weight(body, at, weight)
+        program.unmark(program.atoms[goal.variable()].node.literal.variable())
+        hash = add_hashes(hash, hash_of(goal))
+    }
+    let is_ok = program.normalize_body(body, bound, sum, reach, mut hash)
+    if is_ok && hash_before != hash {
+        let other = program.update_body_index(body, hash_before, hash)
+        if other != NODE_NONE { equal_body = other }
+    }
+    if is_strong { program.bodies[body].is_dirty = false }
+    is_ok && (program.bodies[body].node.value == VALUE_FREE || program.propagate_body(body, program.options.propagates_back))
+}
+
+fn LogicProgram.swap_goals(mut program: LogicProgram, body: u32, first: u32, second: u32) {
+    let entry = program.bodies[body]
+    program.goals.swap((entry.goals_start + first).to_u64(), (entry.goals_start + second).to_u64())
+    if entry.kind != BODY_SUM { return }
+    program.weights.swap((entry.weights_start + first).to_u64(), (entry.weights_start + second).to_u64())
+}
+
+/// Both a goal and its complement can not hold, so only the bigger weight counts for what the body can reach.
+fn LogicProgram.contradicted_weight(program: LogicProgram, body: u32, index: u32, weight: i32) -> i32 {
+    let literal = program.solver_literal(program.goal(body, index))
+    if !program.is_marked(literal) || !program.is_marked(literal.not()) { return 0 }
+    if program.bodies[body].kind != BODY_SUM { return 1 }
+    let other = program.find_goal(body, literal.not())
+    assert other != index
+    std.num.min(weight, program.weight(body, other))
+}
+
+/// Uses the simplest kind of body for what is left of it.
+fn LogicProgram.normalize_body(mut program: LogicProgram, body: u32, bound: i32, sum: i32, reach: i32, mut hash: u32) -> bool {
+    let kind = program.bodies[body].kind
+    let kind_next = if sum == bound || program.bodies[body].len == 1 { BODY_NORMAL } else { kind }
+    let is_ok = true
+    if sum >= bound && kind != BODY_NORMAL {
+        program.bodies[body].bound = bound
+        program.bodies[body].weight_sum = sum
+    }
+    if bound <= 0 {
+        for i in 0..program.bodies[body].len { program.remove_use(program.goal(body, i), body) }
+        program.bodies[body].len = 0
+        program.bodies[body].unsupported = 0
+        hash = 0
+        kind_next = BODY_NORMAL
+        is_ok = program.assign_body(body, VALUE_TRUE)
+    } else if reach < bound {
+        is_ok = program.assign_body(body, VALUE_FALSE)
+        program.bodies[body].is_heads_dirty = true
+        program.bodies[body].node.mark_removed()
+    }
+    program.bodies[body].kind = kind_next
+    is_ok
+}
+
+// Pass 3: simplification of heads.
+
+/// Removes heads that occur twice, and marks the atoms of all others in `atom_states`.
+fn LogicProgram.mark_heads(mut program: LogicProgram, body: u32) {
+    let end = program.body_heads.len(body)
+    let i: u32 = 0
+    while i < end {
+        let head = program.head_edge(body, i)
+        let state = head_state_of(head)
+        if !program.has_atom_state(head.node(), state) {
+            program.set_atom_state(head.node(), state)
+            i += 1
+        } else {
+            let entry = program.head(head)
+            entry.is_dirty = true
+            program.set_head(head, entry)
+            end -= 1
+            program.set_head_edge(body, i, program.head_edge(body, end))
+        }
+    }
+    program.body_heads.truncate(body, end)
+}
+
+fn LogicProgram.set_head_edge(mut program: LogicProgram, body: u32, index: u32, head: Edge) {
+    assert index < program.body_heads.len(body)
+    let start = program.body_heads.spans[body].start
+    program.body_heads.words[start + index] = head.code
+}
+
+/// Drops heads that have a value or follow anyway, and gives the others to `target`. False if the body has to be false.
+fn LogicProgram.filter_heads(mut program: LogicProgram, body: u32, target: u32, is_strong: bool) -> bool {
+    let is_merge = body != target
+    let is_blocked = program.bodies[body].node.value == VALUE_FALSE
+    if is_merge && program.bodies[target].node.value == VALUE_FALSE { is_blocked = true }
+    let kept: u32 = 0
+    for i in 0..program.body_heads.len(body) {
+        let edge = program.head_edge(body, i)
+        let head = program.head(edge)
+        is_blocked = is_blocked || program.is_blocked_head(target, edge)
+        if !head.node.is_relevant() || (is_strong && !head.node.has_variable()) || is_blocked
+            || program.is_superfluous_head(target, edge) || head.node.value == VALUE_FALSE {
+            program.remove_support(edge, edge_to_body(body, edge.kind()))
+            program.clear_atom_state(edge.node(), head_state_of(edge))
+            is_blocked = is_blocked || (head.node.value == VALUE_FALSE && edge.kind() == EDGE_NORMAL)
+        } else {
+            program.set_head_edge(body, kept, edge)
+            kept += 1
+            if is_merge { program.add_head(target, edge) }
+        }
+    }
+    program.body_heads.truncate(body, kept)
+    !is_blocked
+}
+
+fn LogicProgram.simplify_heads(mut program: LogicProgram, body: u32, is_strong: bool) -> bool {
+    if !program.bodies[body].is_heads_dirty { return true }
+    program.mark_goals_of(body)
+    program.mark_heads(body)
+    let is_ok = program.filter_heads(body, body, is_strong)
+    program.sort_heads(body)
+    program.clear_rule_states(body)
+    program.bodies[body].is_heads_dirty = false
+    is_ok || (program.assign_body(body, VALUE_FALSE) && program.propagate_body(body, program.options.propagates_back))
+}
+
+fn LogicProgram.simplify_body(mut program: LogicProgram, body: u32, is_strong: bool, mut equal_body: u32) -> bool {
+    program.simplify_goals(body, is_strong, mut equal_body) && program.simplify_heads(body, is_strong)
+}
+
+/// Moves the heads of `source`, which are simplified, to `body`.
+fn LogicProgram.merge_heads(mut program: LogicProgram, body: u32, source: u32, is_strong: bool, simplifies: bool) -> bool {
+    assert body != source
+    assert !program.bodies[source].is_heads_dirty
+    let is_ok = true
+    if simplifies {
+        program.mark_goals_of(body)
+        program.mark_heads(body)
+        program.mark_heads(source)
+        if !program.filter_heads(body, body, is_strong) && !program.assign_body(body, VALUE_FALSE) {
+            program.clear_rule_states(body)
+            return false
+        }
+        is_ok = program.filter_heads(source, body, is_strong)
+        if !is_ok && (!program.assign_body(source, VALUE_FALSE) || !program.propagate_body(source, false)) {
+            program.clear_rule_states(body)
+            return false
+        }
+        program.sort_heads(body)
+        program.clear_rule_states(body)
+        program.bodies[body].is_heads_dirty = false
+    } else if program.bodies[body].node.is_relevant() {
+        for i in 0..program.body_heads.len(source) {
+            let edge = program.head_edge(source, i)
+            if program.head(edge).node.is_relevant() { program.add_head(body, edge) }
+        }
+    }
+    is_ok || (program.assign_body(body, VALUE_FALSE) && program.propagate_body(body, program.options.propagates_back))
+}
+
+fn LogicProgram.mark_goals_of(mut program: LogicProgram, body: u32) {
+    for i in 0..program.bodies[body].len { program.mark_goal(program.goal(body, i)) }
+}
+
+fn LogicProgram.clear_rule_states(mut program: LogicProgram, body: u32) {
+    for i in 0..program.body_heads.len(body) {
+        program.clear_atom_state(program.head_edge(body, i).node(), ATOM_RULE_MASK)
+    }
+    for i in 0..program.bodies[body].len {
+        program.clear_atom_state(program.goal(body, i).variable(), ATOM_RULE_MASK)
+    }
+}
+
+fn LogicProgram.sort_heads(mut program: LogicProgram, body: u32) {
+    let span = program.body_heads.spans[body]
+    if span.len < 2 { return }
+    if span.len > 16 {
+        let heads = program.body_heads.words.slice(span.start.to_u64(), (span.start + span.len).to_u64())
+        heads.sort()
+        for i in 0..span.len { program.body_heads.words[span.start + i] = heads[i] }
+        return
+    }
+    for i in 1..span.len {
+        let moving = program.body_heads.words[span.start + i]
+        let j = i
+        while j > 0 && program.body_heads.words[span.start + j - 1] > moving {
+            program.body_heads.words[span.start + j] = program.body_heads.words[span.start + j - 1]
+            j -= 1
+        }
+        program.body_heads.words[span.start + j] = moving
+    }
+}
+
+fn LogicProgram.weight_of_goal(program: LogicProgram, body: u32, goal: Literal) -> i32 {
+    if program.bodies[body].kind != BODY_SUM { return 1 }
+    for i in 0..program.bodies[body].len {
+        if program.goal(body, i) == goal { return program.weight(body, i) }
+    }
+    assert false
+}
+
+/// Whether the body can not derive the head unless it holds already. The goals and heads of the body are marked.
+fn LogicProgram.is_superfluous_head(mut program: LogicProgram, body: u32, edge: Edge) -> bool {
+    if !edge.is_atom() { return program.is_superfluous_disjunction(edge.node()) }
+    let atom = edge.node()
+    if program.is_goal_marked(positive(atom)) {
+        if edge.is_choice() { return true }
+        let weight = program.weight_of_goal(body, positive(atom))
+        if program.weight_sum_of(body) - weight < program.bound_of(body) { return true }
+    }
+    if !edge.is_choice() { return false }
+    program.is_goal_marked(negative(atom)) || program.has_atom_state(atom, ATOM_IN_HEAD)
+}
+
+fn LogicProgram.is_superfluous_disjunction(mut program: LogicProgram, disjunction: u32) -> bool {
+    for i in 0..program.disjunctions[disjunction].atoms_len {
+        let atom = program.disjunction_atom(disjunction, i)
+        if program.is_goal_marked(positive(atom)) || program.has_atom_state(atom, ATOM_IN_HEAD) { return true }
+        if program.is_fact(atom) { return true }
+    }
+    false
+}
+
+/// Whether the body needs that its head is false.
+fn LogicProgram.is_blocked_head(program: LogicProgram, body: u32, edge: Edge) -> bool {
+    if !edge.is_atom() || !edge.is_normal() { return false }
+    if !program.is_goal_marked(negative(edge.node())) { return false }
+    let weight = program.weight_of_goal(body, negative(edge.node()))
+    program.weight_sum_of(body) - weight < program.bound_of(body)
+}
+
+// Pass 4: values.
+
+fn LogicProgram.assign_body_variable(mut program: LogicProgram, body: u32) {
+    let entry = program.bodies[body]
+    if entry.node.has_variable() || !entry.node.is_relevant() { return }
+    if entry.len == 0 || entry.node.value == VALUE_TRUE {
+        program.bodies[body].node.literal = LITERAL_TRUE
+        return
+    }
+    if entry.len == 1 {
+        let goal = program.goal(body, 0)
+        if program.atoms[goal.variable()].node.has_variable() {
+            let literal = program.solver_literal(goal)
+            program.bodies[body].node.literal = literal
+            program.set_variable_flag(literal.variable(), VARIABLE_EQUIVALENT)
+            program.statistics.other_equivalences += 1
+            return
+        }
+    }
+    program.bodies[body].node.literal = if entry.node.value == VALUE_FALSE {
+        LITERAL_FALSE
+    } else {
+        positive(program.new_variable(VARIABLE_BODY))
+    }
+}
+
+/// The positive goal `atom` can be derived. Whether the body can be true because of that.
+fn LogicProgram.support_goal(mut program: LogicProgram, body: u32, atom: u32) -> bool {
+    let weight = program.weight_of_goal(body, positive(atom))
+    program.bodies[body].unsupported -= weight
+    program.bodies[body].unsupported <= 0
+}
+
+/// The atom of `goal` got a value.
+fn LogicProgram.propagate_goal(mut program: LogicProgram, body: u32, goal: Literal, atom_value: u32) -> bool {
+    if !program.bodies[body].node.is_relevant() { return true }
+    program.bodies[body].is_dirty = true
+    let value = if atom_value == VALUE_WEAK_TRUE { VALUE_TRUE } else { atom_value }
+    let value_now = program.bodies[body].node.value
+    let value_next = VALUE_FREE
+    if value == goal.false_value() && program.weight_sum_of(body) - 1 < program.bound_of(body) && value_now != VALUE_FALSE {
+        value_next = VALUE_FALSE
+    } else if value == goal.true_value() && program.bound_of(body) - 1 <= 0 && value_now != VALUE_WEAK_TRUE {
+        value_next = VALUE_WEAK_TRUE
+    }
+    if value_next == VALUE_FREE { return true }
+    program.assign_body(body, value_next) && program.propagate_body(body, program.options.propagates_back)
+}
+
+/// A head of the body got a value.
+fn LogicProgram.propagate_head(mut program: LogicProgram, body: u32, head: Edge) -> bool {
+    if !program.bodies[body].node.is_relevant() { return true }
+    program.bodies[body].is_heads_dirty = true
+    if head.kind() != EDGE_NORMAL || program.head(head).node.value != VALUE_FALSE { return true }
+    // The heads were possibly sorted until now, but a search from the start is always right.
+    if program.find_head(body, head) == program.body_heads.len(body) { return true }
+    if program.bodies[body].node.value == VALUE_FALSE { return true }
+    program.assign_body(body, VALUE_FALSE) && program.propagate_body(body, program.options.propagates_back)
+}
+
+/// Tells heads, and goals if `propagates_back`, about the value of the body.
+fn LogicProgram.propagate_body(mut program: LogicProgram, body: u32, propagates_back: bool) -> bool {
+    let value = program.bodies[body].node.value
+    assert value != VALUE_FREE
+    for i in 0..program.body_heads.len(body) {
+        let edge = program.head_edge(body, i)
+        let support = edge_to_body(body, edge.kind())
+        if value == VALUE_FALSE {
+            program.remove_support(edge, support)
+        } else if !edge.is_choice() && program.head(edge).node.value != value {
+            if edge.is_atom() && !program.assign_atom(edge.node(), value, support) { return false }
+        }
+    }
+    if value == VALUE_FALSE { program.clear_heads(body) }
+    if !propagates_back || !program.bodies[body].node.is_relevant() { return true }
+    program.propagate_back(body, value)
+}
+
+fn LogicProgram.propagate_back(mut program: LogicProgram, body: u32, value: u32) -> bool {
+    let len = program.bodies[body].len
+    let bound = program.bound_of(body)
+    if value != VALUE_FALSE { bound = program.weight_sum_of(body) - bound + 1 }
+    for i in 0..len {
+        if program.weight(body, i) < bound { continue }
+        let goal = program.goal(body, i)
+        let goal_value = value
+        if goal.is_negative() { goal_value = if value == VALUE_FALSE { VALUE_WEAK_TRUE } else { VALUE_FALSE } }
+        if !program.assign_atom(goal.variable(), goal_value, NO_EDGE) { return false }
+    }
+    true
+}
+
+// Pass 5: equal bodies.
+
+/// A body like the draft, all of whose goals are marked, or `NODE_NONE`. Sorts the goals of a sum if there is a
+/// candidate, which is what clasp does and what a new body then looks like.
+fn LogicProgram.find_draft_body(mut program: LogicProgram) -> u32 {
+    let hash = program.draft.hash
+    let len = program.draft.goals.len().to_u32()
+    let kind = program.draft.kind
+    let bound = if kind == BODY_NORMAL { len.cast_signed() } else { program.draft.bound }
+    let is_sorted = false
+    let entry = program.body_index.first(hash)
+    while entry != NODE_NONE {
+        let body = program.body_index.entries[entry].value
+        entry = program.body_index.after(entry, hash)
+        if !program.is_body_like(body, kind, len, bound) || !program.are_goals_marked(body) { continue }
+        if kind != BODY_SUM { return program.bodies[body].node.id }
+        if !is_sorted {
+            program.sort_draft()
+            is_sorted = true
+        }
+        if program.has_draft_weights(body) { return program.bodies[body].node.id }
+    }
+    NODE_NONE
+}
+
+fn LogicProgram.is_body_like(mut program: LogicProgram, body: u32, kind: u32, len: u32, bound: i32) -> bool {
+    let entry = program.bodies[body]
+    if entry.kind != kind || entry.len != len || program.bound_of(body) != bound { return false }
+    if entry.node.is_relevant() { return true }
+    if entry.node.is_removed() { return false }
+    let root = program.root_body(body)
+    program.bodies[root].node.is_relevant()
+}
+
+fn LogicProgram.are_goals_marked(program: LogicProgram, body: u32) -> bool {
+    for i in 0..program.bodies[body].len {
+        if !program.is_goal_marked(program.goal(body, i)) { return false }
+    }
+    true
+}
+
+/// The order of literals as numbers: negative ones first, from the highest atom.
+@inline
+fn rank_of(goal: Literal) -> i64 {
+    let atom = goal.variable().to_i64()
+    if goal.is_negative() { -atom } else { atom }
+}
+
+fn LogicProgram.sort_draft(mut program: LogicProgram) {
+    let pairs: Vec<WeightedLiteral> = []
+    for i in 0..program.draft.goals.len() {
+        pairs.push(WeightedLiteral { literal: program.draft.goals[i], weight: program.draft.weights[i] })
+    }
+    pairs.sort_by { left, right => rank_of(left.literal).cmp(rank_of(right.literal)) }
+    for i in 0..pairs.len() {
+        program.draft.goals[i] = pairs[i].literal
+        program.draft.weights[i] = pairs[i].weight
+    }
+}
+
+/// Whether each goal of the body has the same weight in the sorted draft.
+fn LogicProgram.has_draft_weights(program: LogicProgram, body: u32) -> bool {
+    for i in 0..program.bodies[body].len {
+        let goal = program.goal(body, i)
+        let position = program.find_in_sorted_draft(goal)
+        if position == NODE_NONE || program.draft.weights[position] != program.weight(body, i) { return false }
+    }
+    true
+}
+
+fn LogicProgram.find_in_sorted_draft(program: LogicProgram, goal: Literal) -> u32 {
+    let low: u32 = 0
+    let high = program.draft.goals.len().to_u32()
+    while low < high {
+        let middle = (low + high) / 2
+        if rank_of(program.draft.goals[middle]) < rank_of(goal) { low = middle + 1 } else { high = middle }
+    }
+    if low < program.draft.goals.len() && program.draft.goals[low] == goal { low } else { NODE_NONE }
+}
+
+/// The hash of the body changed. Returns an equal body or `NODE_NONE`.
+fn LogicProgram.update_body_index(mut program: LogicProgram, body: u32, hash_before: u32, hash: u32) -> u32 {
+    program.body_index.remove(hash_before, body)
+    if !program.bodies[body].node.is_relevant() { return NODE_NONE }
+    let other = program.find_equal_body(body, hash)
+    if other == NODE_NONE { program.body_index.insert(hash, body) }
+    other
+}
+
+fn LogicProgram.find_equal_body(mut program: LogicProgram, body: u32, hash: u32) -> u32 {
+    let entry = program.body_index.first(hash)
+    if entry == NODE_NONE { return NODE_NONE }
+    let kind = program.bodies[body].kind
+    let len = program.bodies[body].len
+    let bound = program.bound_of(body)
+    program.mark_goals_of(body)
+    let result = NODE_NONE
+    while entry != NODE_NONE && result == NODE_NONE {
+        let other = program.body_index.entries[entry].value
+        entry = program.body_index.after(entry, hash)
+        if !program.is_body_like(other, kind, len, bound) || !program.are_goals_marked(other) { continue }
+        if kind == BODY_SUM && !program.has_equal_weights(body, other) { continue }
+        result = program.bodies[other].node.id
+    }
+    for i in 0..len { program.unmark_goal(program.goal(body, i)) }
+    result
+}
+
+fn LogicProgram.has_equal_weights(program: LogicProgram, body: u32, other: u32) -> bool {
+    for i in 0..program.bodies[body].len {
+        if program.weight(body, i) != program.weight_of_goal(other, program.goal(body, i)) { return false }
+    }
+    true
+}
+
+/// `other` has the same goals, or at least the same literal. Whether its place is free of new positive cycles.
+fn LogicProgram.is_merge_acyclic(program: LogicProgram, body: u32, root: u32) -> bool {
+    let end = std.num.min(program.bodies[body].len, program.bodies[root].len)
+    let i: u32 = 0
+    while i != end && program.goal(body, i).is_negative() == program.goal(root, i).is_negative() { i += 1 }
+    i == program.bodies[root].len || program.goal(root, i).is_negative()
+}
+
+/// Puts the body `root_or_child` in the place of `body`. Returns the body that is left, or `NODE_NONE` after a conflict.
+fn LogicProgram.merge_equal_bodies(mut program: LogicProgram, body: u32, root_or_child: u32, has_equal_goals: bool, is_assigned: bool) -> u32 {
+    let root = program.root_body(root_or_child)
+    if body == root { return root }
+    let propagates_back = program.options.propagates_back
+    assert !program.bodies[body].node.is_equivalent
+    let is_ok = program.simplify_heads(body, is_assigned)
+    if is_ok && program.bodies[body].node.value != program.bodies[root].node.value {
+        is_ok = program.merge_body_values(body, root) && program.propagate_body(root, propagates_back)
+            && program.propagate_body(body, propagates_back)
+    }
+    if !is_ok {
+        program.has_conflict = true
+        return NODE_NONE
+    }
+    if !has_equal_goals && !program.is_merge_acyclic(body, root) { return body }
+    program.bodies[body].node.literal = program.bodies[root].node.literal
+    if !program.merge_heads(root, body, is_assigned, !has_equal_goals) {
+        program.has_conflict = true
+        return NODE_NONE
+    }
+    program.statistics.body_equivalences += 1
+    program.bodies[body].node.set_equivalent(root)
+    root
+}
+
+/// The stronger one of two values: false, then true, then weakly true, then free.
+fn merged_value(left: u32, right: u32) -> u32 {
+    if left == VALUE_FREE { return right }
+    if right == VALUE_FREE { return left }
+    std.num.min(left, right)
+}
+
+fn LogicProgram.merge_body_values(mut program: LogicProgram, left: u32, right: u32) -> bool {
+    let value = merged_value(program.bodies[left].node.value, program.bodies[right].node.value)
+    (program.bodies[left].node.value == value || program.assign_body(left, value))
+        && (program.bodies[right].node.value == value || program.assign_body(right, value))
+}

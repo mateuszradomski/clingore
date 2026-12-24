@@ -1,0 +1,417 @@
+/// Atoms and disjunctions: what supports them, and what their value says about bodies.
+namespace clok.solve
+
+fn LogicProgram.push_support(mut program: LogicProgram, head: Edge, support: Edge) {
+    if head.is_atom() {
+        program.atom_supports.push(head.node(), support.code)
+    } else {
+        program.disjunction_supports.push(head.node(), support.code)
+    }
+}
+
+fn LogicProgram.truncate_supports(mut program: LogicProgram, head: Edge, len: u32) {
+    if head.is_atom() {
+        program.atom_supports.truncate(head.node(), len)
+    } else {
+        program.disjunction_supports.truncate(head.node(), len)
+    }
+}
+
+fn LogicProgram.set_support(mut program: LogicProgram, head: Edge, index: u32, support: Edge) {
+    assert index < program.supports_len(head)
+    if head.is_atom() {
+        let start = program.atom_supports.spans[head.node()].start
+        program.atom_supports.words[start + index] = support.code
+    } else {
+        let start = program.disjunction_supports.spans[head.node()].start
+        program.disjunction_supports.words[start + index] = support.code
+    }
+}
+
+fn LogicProgram.add_support(mut program: LogicProgram, head: Edge, support: Edge) {
+    program.push_support(head, support)
+    program.set_dirty(head, program.supports_len(head) > 1)
+}
+
+fn LogicProgram.set_dirty(mut program: LogicProgram, head: Edge, is_dirty: bool) {
+    if head.is_atom() {
+        program.atoms[head.node()].is_dirty = is_dirty
+    } else {
+        program.disjunctions[head.node()].is_dirty = is_dirty
+    }
+}
+
+/// Removes all edges that are equal to `support`.
+fn LogicProgram.remove_support(mut program: LogicProgram, head: Edge, support: Edge) {
+    if program.head(head).node.is_relevant() {
+        let kept: u32 = 0
+        for i in 0..program.supports_len(head) {
+            let edge = program.support(head, i)
+            if edge.code == support.code { continue }
+            if kept != i { program.set_support(head, kept, edge) }
+            kept += 1
+        }
+        program.truncate_supports(head, kept)
+    }
+    program.set_dirty(head, true)
+}
+
+fn LogicProgram.clear_supports(mut program: LogicProgram, head: Edge) {
+    if head.is_atom() {
+        program.atom_supports.release(head.node())
+        program.atoms[head.node()].is_upper = false
+    } else {
+        program.disjunction_supports.release(head.node())
+        program.disjunctions[head.node()].is_upper = false
+    }
+    program.set_dirty(head, false)
+}
+
+fn LogicProgram.supports_of(program: LogicProgram, head: Edge) -> Vec<Edge> {
+    let supports: Vec<Edge> = []
+    for i in 0..program.supports_len(head) { supports.push(program.support(head, i)) }
+    supports
+}
+
+/// Removes supports that are gone or occur twice. `literals_len` becomes the number of different literals among them.
+/// False if that is a conflict.
+fn LogicProgram.simplify_supports(mut program: LogicProgram, head: Edge, is_strong: bool, mut literals_len: u32) -> bool {
+    literals_len = program.supports_len(head)
+    if program.head(head).is_dirty {
+        program.set_dirty(head, false)
+        literals_len = program.filter_supports(head, is_strong)
+        let choices_len: u32 = 0
+        for i in 0..program.supports_len(head) {
+            let edge = program.support(head, i)
+            program.set_support_seen(edge, false)
+            if is_strong { program.unmark(program.support_node(edge).literal.variable()) }
+            if edge.is_choice() { choices_len += 1 }
+        }
+        literals_len += choices_len
+    }
+    if program.supports_len(head) > 0 || !head.is_atom() { return true }
+    program.assign_atom(head.node(), VALUE_FALSE, NO_EDGE)
+}
+
+/// Returns how many different literals the supports have, if `is_strong`.
+fn LogicProgram.filter_supports(mut program: LogicProgram, head: Edge, is_strong: bool) -> u32 {
+    let literals_len: u32 = 0
+    let choices_len: u32 = 0
+    let kept: u32 = 0
+    for i in 0..program.supports_len(head) {
+        let edge = program.support(head, i)
+        let node = program.support_node(edge)
+        if !node.is_relevant() || node.value == VALUE_FALSE || (is_strong && !node.has_variable()) { continue }
+        if !node.is_seen {
+            program.set_support(head, kept, edge)
+            kept += 1
+            program.set_support_seen(edge, true)
+        } else {
+            if choices_len == 0 { continue }
+            let first: u32 = 0
+            while first != i && program.support(head, first).node() != edge.node() { first += 1 }
+            if edge.code >= program.support(head, first).code { continue }
+            program.set_support(head, first, edge)
+        }
+        if edge.is_body() && edge.is_choice() { choices_len += 1 }
+        if is_strong && !program.is_marked(node.literal) {
+            literals_len += 1
+            program.mark(node.literal)
+        }
+    }
+    program.truncate_supports(head, kept)
+    literals_len
+}
+
+/// Gives the head the literal of its only support, or a new variable.
+fn LogicProgram.assign_head_variable(mut program: LogicProgram, head: Edge, support: Edge, allows_equivalence: bool) {
+    let node = program.head(head).node
+    if node.has_variable() || !node.is_relevant() { return }
+    let supports_len = program.supports_len(head)
+    if supports_len == 0 && support.code == NO_EDGE.code {
+        if head.is_atom() {
+            let is_ok = program.assign_atom(head.node(), VALUE_FALSE, support)
+            assert is_ok || program.has_conflict
+        }
+        return
+    }
+    let source = program.support_node(support)
+    let flags = program.variables[source.literal.variable()].to_u32()
+    let is_atom_variable = flags & VARIABLE_BODY == 0 || flags & VARIABLE_EQUIVALENT != 0
+    let needs_variable = supports_len > 1 || (!allows_equivalence && is_atom_variable)
+    let literal = source.literal
+    if support.is_normal() && source.has_variable() && (!needs_variable || source.value == VALUE_TRUE) {
+        program.set_variable_flag(literal.variable(), VARIABLE_EQUIVALENT)
+        program.statistics.other_equivalences += 1
+    } else {
+        literal = positive(program.new_variable(0))
+    }
+    if head.is_atom() {
+        program.atoms[head.node()].node.literal = literal
+    } else {
+        program.disjunctions[head.node()].node.literal = literal
+    }
+}
+
+// Pass 1: uses of an atom.
+
+fn LogicProgram.remove_use(mut program: LogicProgram, goal: Literal, body: u32) {
+    let use = literal_of(body, goal.is_negative())
+    let _ = program.atom_uses.remove(goal.variable(), use.code)
+}
+
+fn LogicProgram.has_uses(program: LogicProgram, atom: u32) -> bool { program.atom_uses.len(atom) > 0 }
+
+fn LogicProgram.has_negative_uses(program: LogicProgram, atom: u32) -> bool {
+    for i in 0..program.atom_uses.len(atom) {
+        if (Literal { code: program.atom_uses.at(atom, i) }).is_negative() { return true }
+    }
+    false
+}
+
+fn LogicProgram.clear_negative_uses(mut program: LogicProgram, atom: u32) {
+    let start = program.atom_uses.spans[atom].start
+    let kept: u32 = 0
+    for i in 0..program.atom_uses.len(atom) {
+        let use = Literal { code: program.atom_uses.at(atom, i) }
+        if use.is_negative() { continue }
+        program.atom_uses.words[start + kept] = use.code
+        kept += 1
+    }
+    program.atom_uses.truncate(atom, kept)
+}
+
+/// What stands for a goal over an equivalent atom.
+fn LogicProgram.equivalent_goal(program: LogicProgram, goal: Literal) -> Literal {
+    let head = program.atoms[goal.variable()]
+    if goal.is_negative() || head.component == COMPONENT_NONE { return literal_of(head.node.id, goal.is_negative()) }
+    negative(head.component)
+}
+
+fn LogicProgram.set_equivalent_goal(mut program: LogicProgram, atom: u32, goal: Literal) {
+    if !program.atoms[atom].node.is_equivalent { return }
+    program.atoms[atom].component = if goal.is_negative() { goal.variable() } else { COMPONENT_NONE }
+}
+
+fn LogicProgram.is_in_disjunction(program: LogicProgram, atom: u32) -> bool {
+    for i in 0..program.atom_supports.len(atom) {
+        if (Edge { code: program.atom_supports.at(atom, i) }).is_disjunction() { return true }
+    }
+    false
+}
+
+// Pass 2: values.
+
+/// Gives the value to the atom and lets `propagate_changed` do the rest. `reason` is why. False on a conflict.
+fn LogicProgram.assign_atom(mut program: LogicProgram, atom_or_equal: u32, value: u32, reason: Edge) -> bool {
+    let atom = program.root_atom(atom_or_equal)
+    let head = program.atoms[atom]
+    let value_before = head.node.value
+    if value_before == VALUE_WEAK_TRUE && value != VALUE_WEAK_TRUE { value_before = VALUE_FREE }
+    if !head.node.assign(value, head.node.ignores_component && !head.is_frozen()) {
+        program.has_conflict = true
+        return false
+    }
+    program.atoms[atom].node.value = head.node.value
+    if value_before == VALUE_FREE { program.changed.push(atom) }
+    if value == VALUE_FALSE {
+        program.set_atom_state(atom, ATOM_FALSE)
+    } else if value == VALUE_TRUE && reason.is_body() && reason.is_normal() && program.bound_of(reason.node()) == 0 {
+        program.set_atom_state(atom, ATOM_FACT)
+    }
+    true
+}
+
+/// Propagates all new values of atoms.
+fn LogicProgram.propagate_changed(mut program: LogicProgram, propagates_back: bool) -> bool {
+    assert program.is_frozen
+    let option_before = program.options.propagates_back
+    program.options.propagates_back = propagates_back
+    let i: u32 = 0
+    while i < program.changed.len() {
+        let atom = program.changed[i]
+        i += 1
+        if !program.atoms[atom].node.is_relevant() { continue }
+        if !program.propagate_atom(atom, propagates_back) {
+            program.has_conflict = true
+            return false
+        }
+    }
+    program.options.propagates_back = option_before
+    program.changed.clear()
+    true
+}
+
+fn LogicProgram.propagate_atom(mut program: LogicProgram, atom: u32, propagates_back: bool) -> bool {
+    let value = program.atoms[atom].node.value
+    assert value != VALUE_FREE
+    for i in 0..program.atom_uses.len(atom) {
+        let use = Literal { code: program.atom_uses.at(atom, i) }
+        if !program.propagate_goal(use.variable(), literal_of(atom, use.is_negative()), value) { return false }
+    }
+    if program.is_in_disjunction(atom) && program.is_fact(atom) { program.leave_disjunctions(atom) }
+    program.propagate_to_supports(edge_to_atom(atom, EDGE_NORMAL), value, propagates_back)
+}
+
+/// A disjunction with a fact says nothing.
+fn LogicProgram.leave_disjunctions(mut program: LogicProgram, atom: u32) {
+    let edge = edge_to_atom(atom, EDGE_NORMAL)
+    let supports = program.supports_of(edge)
+    program.truncate_supports(edge, 0)
+    let kept: Vec<Edge> = []
+    for support in supports {
+        if support.is_disjunction() {
+            program.propagate_disjunct(support.node(), atom)
+        } else {
+            kept.push(support)
+        }
+    }
+    program.truncate_supports(edge, 0)
+    for support in kept { program.push_support(edge, support) }
+}
+
+fn LogicProgram.propagate_to_supports(mut program: LogicProgram, head: Edge, value: u32, propagates_back: bool) -> bool {
+    if value == VALUE_FALSE {
+        let supports = program.supports_of(head)
+        program.truncate_supports(head, 0)
+        program.set_dirty(head, true)
+        for support in supports {
+            if support.is_body() {
+                let edge = Edge { code: head.code & 0xFFFF_FFFC | support.kind() }
+                if !program.propagate_head(support.node(), edge) { return false }
+            } else {
+                assert support.is_disjunction()
+                program.propagate_disjunct(support.node(), head.node())
+            }
+        }
+        return true
+    }
+    if value == VALUE_FREE || program.supports_len(head) != 1 || !propagates_back { return true }
+    let support = program.support(head, 0)
+    if support.is_disjunction() {
+        let disjunction = edge_to_disjunction(support.node(), EDGE_NORMAL)
+        if program.supports_len(disjunction) != 1 { return true }
+        support = program.support(disjunction, 0)
+    }
+    if !support.is_body() { return true }
+    let body = support.node()
+    if program.bodies[body].node.value == value { return true }
+    program.assign_body(body, value) && program.propagate_body(body, propagates_back)
+}
+
+// Pass 3: disjunctions.
+
+fn LogicProgram.new_disjunction(mut program: LogicProgram, atoms: Vec<u32>) -> u32 {
+    let disjunction = program.disjunctions.len().to_u32()
+    assert disjunction < NODE_NONE
+    let sorted = atoms.clone()
+    sorted.sort()
+    let atoms_start = program.disjunction_atoms.len().to_u32()
+    for atom in sorted { program.disjunction_atoms.push(atom) }
+    program.disjunctions.push(Head { node: Node { id: disjunction }, atoms_start, atoms_len: sorted.len().to_u32() })
+    program.disjunction_supports.resize(disjunction + 1)
+    // In the order of the rule and not in the sorted one.
+    for atom in atoms {
+        program.add_support(edge_to_atom(atom, EDGE_NORMAL), edge_to_disjunction(disjunction, EDGE_CHOICE))
+    }
+    disjunction
+}
+
+/// Takes the disjunction out of its atoms and bodies.
+fn LogicProgram.detach_disjunction(mut program: LogicProgram, disjunction: u32, is_removed: bool) {
+    for i in 0..program.disjunctions[disjunction].atoms_len {
+        let atom = program.disjunction_atom(disjunction, i)
+        program.remove_support(edge_to_atom(atom, EDGE_NORMAL), edge_to_disjunction(disjunction, EDGE_CHOICE))
+    }
+    let head = edge_to_disjunction(disjunction, EDGE_NORMAL)
+    let supports = program.supports_of(head)
+    program.truncate_supports(head, 0)
+    for support in supports { program.remove_head(support.node(), head) }
+    if is_removed {
+        program.clear_supports(head)
+        program.disjunctions[disjunction].node.mark_removed()
+    } else {
+        program.truncate_supports(head, 0)
+        for support in supports { program.push_support(head, support) }
+    }
+}
+
+/// The atom is a fact or false, and maybe one of the disjunction.
+fn LogicProgram.propagate_disjunct(mut program: LogicProgram, disjunction: u32, atom: u32) {
+    let value = program.atoms[atom].node.value
+    if value != VALUE_FALSE && !program.is_fact(atom) { return }
+    let len = program.disjunctions[disjunction].atoms_len
+    let position: u32 = 0
+    while position < len && program.disjunction_atom(disjunction, position) != atom { position += 1 }
+    if position == len { return }
+    if value == VALUE_TRUE {
+        program.detach_disjunction(disjunction, true)
+        return
+    }
+    if value != VALUE_FALSE { return }
+    program.remove_support(edge_to_atom(atom, EDGE_NORMAL), edge_to_disjunction(disjunction, EDGE_CHOICE))
+    let start = program.disjunctions[disjunction].atoms_start
+    for i in position..len - 1 {
+        program.disjunction_atoms[start + i] = program.disjunction_atoms[start + i + 1]
+    }
+    program.disjunctions[disjunction].atoms_len = len - 1
+    if len - 1 == 1 { program.shrink_to_atom(disjunction) }
+}
+
+/// Only one atom is left, so the bodies derive it.
+fn LogicProgram.shrink_to_atom(mut program: LogicProgram, disjunction: u32) {
+    let last = program.disjunction_atom(disjunction, 0)
+    let head = edge_to_disjunction(disjunction, EDGE_NORMAL)
+    let supports = program.supports_of(head)
+    program.clear_supports(head)
+    for support in supports {
+        program.remove_head(support.node(), head)
+        program.add_head(support.node(), edge_to_atom(last, EDGE_NORMAL))
+    }
+    program.detach_disjunction(disjunction, true)
+}
+
+/// A disjunction whose atoms are all marked as heads, or a new one. Removes the marks.
+fn LogicProgram.disjunction_for(mut program: LogicProgram, atoms: Vec<u32>, hash: u32) -> u32 {
+    let result = NODE_NONE
+    if hash != 0 {
+        let entry = program.disjunction_index.first(hash)
+        while entry != NODE_NONE && result == NODE_NONE {
+            let other = program.disjunction_index.entries[entry].value
+            entry = program.disjunction_index.after(entry, hash)
+            let head = program.disjunctions[other]
+            if !head.node.is_relevant() || head.atoms_len != atoms.len() { continue }
+            if program.are_disjuncts_marked(other) { result = other }
+        }
+        for atom in atoms { program.clear_atom_state(atom, ATOM_RULE_MASK) }
+    }
+    if result != NODE_NONE { return result }
+    let phase = if program.is_translated { 1 } else { 0 }
+    program.statistics.disjunctions[phase] += 1
+    result = program.new_disjunction(atoms)
+    if hash != 0 { program.disjunction_index.insert(hash, result) }
+    result
+}
+
+fn LogicProgram.are_disjuncts_marked(program: LogicProgram, disjunction: u32) -> bool {
+    for i in 0..program.disjunctions[disjunction].atoms_len {
+        if !program.has_atom_state(program.disjunction_atom(disjunction, i), ATOM_IN_HEAD) { return false }
+    }
+    true
+}
+
+// Pass 4: equivalent atoms.
+
+/// Puts the root of `other` in the place of `atom`. False on a conflict.
+fn LogicProgram.merge_equal_atoms(mut program: LogicProgram, atom: u32, other: u32) -> bool {
+    let root = program.root_atom(other)
+    let value = merged_value(program.atoms[atom].node.value, program.atoms[root].node.value)
+    assert !program.atoms[atom].node.is_equivalent
+    assert !program.atoms[atom].is_frozen()
+    if program.atoms[atom].node.ignores_component { program.atoms[root].node.ignores_component = true }
+    if value != program.atoms[atom].node.value && !program.assign_atom(atom, value, NO_EDGE) { return false }
+    if value != program.atoms[root].node.value && !program.assign_atom(root, value, NO_EDGE) { return false }
+    program.atoms[atom].node.set_equivalent(root)
+    program.statistics.atom_equivalences += 1
+    true
+}
