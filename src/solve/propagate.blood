@@ -98,27 +98,42 @@ fn assign_all(codes: [u32], mut assignment: Assignment, level: u32, antecedent: 
 fn Solver.propagate_ternary(mut solver: Solver, literal: Literal) -> bool {
     let level = solver.level()
     let span = solver.ternary.spans[literal.id()]
-    let at = span.start
-    let end = span.start + span.len
-    while at < end {
-        let first = Literal { code: solver.ternary.words[at] }
-        let second = Literal { code: solver.ternary.words[at + 1] }
+    let failed = assign_implied_pairs(
+        solver.ternary.words.view_of()[span.start.to_u64()..(span.start + span.len).to_u64()], mut solver.assignment,
+        literal, level
+    )
+    if failed.first.is_sentinel() { return true }
+    solver.set_conflict(failed.first, because_two(literal, failed.second.not()))
+    false
+}
+
+@derive(Copy)
+struct LiteralPair {
+    first: Literal
+    second: Literal
+}
+
+/// Of each pair, one literal must be true. Gives back a pair where both are false, or `LITERAL_TRUE`.
+fn assign_implied_pairs(codes: [u32], mut assignment: Assignment, literal: Literal, level: u32) -> LiteralPair {
+    let at: u64 = 0
+    while at + 1 < codes.len() {
+        let first = Literal { code: codes[at] }
+        let second = Literal { code: codes[at + 1] }
         at += 2
-        let first_value = solver.value(first.variable())
+        let first_value = assignment.value(first.variable())
         if first_value == first.true_value() { continue }
-        let second_value = solver.value(second.variable())
+        let second_value = assignment.value(second.variable())
         if second_value == second.true_value() { continue }
         if first_value + second_value == 0 { continue }
         if first_value == VALUE_FREE {
-            solver.assignment.put(first, level, because_two(literal, second.not()))
+            assignment.put(first, level, because_two(literal, second.not()))
         } else if second_value == VALUE_FREE {
-            solver.assignment.put(second, level, because_two(literal, first.not()))
+            assignment.put(second, level, because_two(literal, first.not()))
         } else {
-            solver.set_conflict(second, because_two(literal, first.not()))
-            return false
+            return LiteralPair { first: second, second: first }
         }
     }
-    true
+    LiteralPair { first: LITERAL_TRUE, second: LITERAL_TRUE }
 }
 
 /// Two of the first three literals of a clause are watched, and one of them is now false. Most often, the other one is
@@ -194,39 +209,37 @@ fn watch_another(
 fn replace_from_tail(mut words: [u32], assigned: [u32], clause: u32, falsified: Literal) -> Literal {
     let local = words[clause]
     if local & CLAUSE_LONG == 0 {
-        for i in 0u32..2 {
-            let candidate = literal_at(words, clause + i)
-            if (assigned[candidate.variable()] & 3) != candidate.false_value() {
-                words[clause + i] = falsified.code
-                return candidate
-            }
-        }
-        return LITERAL_TRUE
+        let index = first_not_false(words[clause.to_u64()..clause.to_u64() + 2], assigned, 0, 2)
+        if index == 2 { return LITERAL_TRUE }
+        let found = literal_at(words, clause + index)
+        words[clause + index] = falsified.code
+        return found
     }
     let start = clause + CLAUSE_TAIL
-    let end = clause + CLAUSE_HEAD + (local >> CLAUSE_SIZE_SHIFT)
-    let first = start + words[clause + CLAUSE_SEARCH]
-    let at = first
-    while at < end {
-        let candidate = literal_at(words, at)
-        if (assigned[candidate.variable()] & 3) != candidate.false_value() {
-            words[at] = falsified.code
-            words[clause + CLAUSE_SEARCH] = at + 1 - start
-            return candidate
-        }
-        at += 1
+    let len = (local >> CLAUSE_SIZE_SHIFT) - (CLAUSE_TAIL - CLAUSE_HEAD)
+    let tail = words[start.to_u64()..(start + len).to_u64()]
+    let first = words[clause + CLAUSE_SEARCH]
+    let index = first_not_false(tail, assigned, first, len)
+    if index == len {
+        index = first_not_false(tail, assigned, 0, first)
+        if index == first { return LITERAL_TRUE }
     }
-    at = start
-    while at < first {
-        let candidate = literal_at(words, at)
-        if (assigned[candidate.variable()] & 3) != candidate.false_value() {
-            words[at] = falsified.code
-            words[clause + CLAUSE_SEARCH] = at + 1 - start
-            return candidate
-        }
-        at += 1
+    let found = literal_at(words, start + index)
+    words[start + index] = falsified.code
+    words[clause + CLAUSE_SEARCH] = index + 1
+    found
+}
+
+/// The index of the first literal from `begin` on that is not false, or `end`.
+@inline(always)
+fn first_not_false(codes: [u32], assigned: [u32], begin: u32, end: u32) -> u32 {
+    let index = begin
+    while index < end {
+        let candidate = Literal { code: codes[index] }
+        if assigned[candidate.variable()] & 3 != candidate.false_value() { return index }
+        index += 1
     }
-    LITERAL_TRUE
+    end
 }
 
 /// What a constraint says after one of its literals became true.
