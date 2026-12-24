@@ -326,6 +326,7 @@ pub struct Settings {
     pub random_conflicts: u32 = 0
     pub optimize: u32 = OPTIMIZE_LINEAR
     pub optimizes_by_cores: bool = false
+    pub cores: CoreSettings = CoreSettings {}
     pub sign_from_objective: bool = false
     pub sign_from_model: bool = false
 }

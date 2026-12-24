@@ -117,7 +117,8 @@ fn Solver.decide_next(mut solver: Solver, random_probability: f64) -> bool {
 
 fn Solver.is_model(mut solver: Solver) -> bool {
     if solver.has_conflict() { return false }
-    !solver.unfounded.is_active || is_unfounded_model(mut solver)
+    if solver.unfounded.is_active && !is_unfounded_model(mut solver) { return false }
+    !solver.cores.is_active || !solver.minimize.objective.is_optimizing() || solver.is_core_model()
 }
 
 fn Solver.store_model(mut solver: Solver) {

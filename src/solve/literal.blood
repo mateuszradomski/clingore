@@ -53,6 +53,8 @@ pub fn Literal.is_negative(literal: Literal) -> bool { literal.code & 2 != 0 }
 @inline(always)
 pub fn Literal.id(literal: Literal) -> u32 { literal.code >> 1 }
 
+pub fn Literal.from_id(id: u32) -> Literal { Literal { code: id << 1 } }
+
 @inline(always)
 pub fn literal_of_id(id: u32) -> Literal { Literal { code: id << 1 } }
 

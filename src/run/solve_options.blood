@@ -142,6 +142,7 @@ fn apply_heuristic_option(name: str, value: str, mut settings: clok.solve.Settin
     let cursor = cursor_of(value)
     match name {
         "opt-strategy" => return apply_strategy(value, mut settings)
+        "opt-usc-shrink" => return apply_core_trimming(value, mut settings.cores)
         "opt-heuristic" => {
             let set = if cursor.is_off() { 0 } else { cursor.next_set("sign,model") }
             settings.sign_from_objective = set & 1 != 0
@@ -203,16 +204,65 @@ fn apply_heuristic_option(name: str, value: str, mut settings: clok.solve.Settin
 /// Core-guided optimization is not implemented: it finds the same optimum in another way.
 fn apply_strategy(value: str, mut settings: clok.solve.Settings) -> bool {
     let cursor = cursor_of(value)
-    settings.optimize = clok.solve.OPTIMIZE_LINEAR
-    let number = std.num.parse_i64(value) ?? -1
-    if number >= 0 {
-        if number < 4 { settings.optimize = number.to_u32() }
-        return number < 20
-    }
+    if cursor.peek() < 'A' { return settings.set_numbered_strategy(cursor.next_u32()) && cursor.is_done() }
     let kind = cursor.next_name("bb,usc")
-    if !cursor.is_valid || kind == 1 { return cursor.is_valid }
-    if cursor.has_more() && cursor.peek() < 'A' { settings.optimize = cursor.next_u32_up_to(3) }
-    else { settings.optimize = cursor.next_name_or("lin,hier,inc,dec", clok.solve.OPTIMIZE_LINEAR) }
+    let _ = settings.set_numbered_strategy(kind * CORE_STRATEGIES_START)
+    if !cursor.has_more() { return cursor.is_done() }
+    if cursor.peek() < 'A' {
+        return settings.set_numbered_strategy(cursor.next_u32_up_to(20) + kind * CORE_STRATEGIES_START) && cursor.is_done()
+    }
+    if kind == 0 {
+        settings.optimize = cursor.next_name("lin,hier,inc,dec")
+        return cursor.is_done()
+    }
+    let algorithms = "oll,one,k,pmres"
+    if cursor.is_next_one_of(algorithms) {
+        settings.cores.relaxation = cursor.next_name(algorithms)
+        let is_chunked = settings.cores.relaxation == clok.solve.RELAX_IN_CHUNKS
+        if is_chunked && cursor.has_more() && cursor.peek() < 'A' {
+            settings.cores.chunk_size = std.num.min(cursor.next_u32(), CHUNK_SIZE_MAX)
+        }
+    }
+    if cursor.is_next_one_of("0,no,off,false") {
+        let _ = cursor.next_text()
+    } else if cursor.has_more() {
+        settings.cores.set_tactics(cursor.next_set("disjoint,succinct,stratify"))
+    }
+    cursor.is_done()
+}
+
+const CHUNK_SIZE_MAX: u32 = (1 << 15) - 1
+const CORE_STRATEGIES_START: u32 = 4
+const CORE_STRATEGIES_END: u32 = 20
+
+/// The numbers of older versions of clasp.
+fn clok.solve.Settings.set_numbered_strategy(mut settings: clok.solve.Settings, number: u32) -> bool {
+    if number >= CORE_STRATEGIES_END { return false }
+    let trim = settings.cores.trim
+    let trim_limit = settings.cores.trim_limit
+    settings.cores = clok.solve.CoreSettings { trim, trim_limit }
+    settings.optimizes_by_cores = number >= CORE_STRATEGIES_START
+    settings.optimize = if settings.optimizes_by_cores { clok.solve.OPTIMIZE_LINEAR } else { number }
+    if !settings.optimizes_by_cores { return true }
+    let set = number - CORE_STRATEGIES_START
+    if set & 4 != 0 { settings.cores.relaxation = clok.solve.RELAX_BY_RESOLUTION }
+    settings.cores.set_tactics(set & 3 | set >> 1 & 4)
+    true
+}
+
+fn clok.solve.CoreSettings.set_tactics(mut cores: clok.solve.CoreSettings, set: u32) {
+    cores.is_disjoint = set & 1 != 0
+    cores.is_succinct = set & 2 != 0
+    cores.is_stratified = set & 4 != 0
+}
+
+fn apply_core_trimming(value: str, mut cores: clok.solve.CoreSettings) -> bool {
+    let cursor = cursor_of(value)
+    cores.trim = clok.solve.TRIM_NOTHING
+    cores.trim_limit = 0
+    if cursor.is_off() { return true }
+    cores.trim = cursor.next_name("lin,inv,bin,rgs,exp,min") + 1
+    if cursor.has_more() { cores.trim_limit = cursor.next_u32_up_to(31) } else { cores.trim_limit = 10 }
     cursor.is_done()
 }
 
@@ -255,6 +305,8 @@ fn apply_lookahead(value: str, mut lookahead: clok.solve.LookaheadSettings) -> b
     cursor.is_done()
 }
 
+const DOMAIN_PREFERENCE_MAX: u32 = 31
+
 fn apply_domain_defaults(value: str, mut domain: clok.solve.DomainDefaults) -> bool {
     domain = clok.solve.DomainDefaults {}
     let cursor = cursor_of(value)
@@ -265,6 +317,12 @@ fn apply_domain_defaults(value: str, mut domain: clok.solve.DomainDefaults) -> b
         domain.modifier = cursor.next_u32_up_to(7)
         if domain.modifier == 0 { return false }
     }
-    domain.preference = cursor.next_set("scc,hcc,disj,opt,show")
+    domain.preference = if cursor.peek() < 'A' {
+        cursor.next_u32_or(0)
+    } else {
+        // The name of no preference may stand between the others.
+        cursor.next_set("scc,hcc,disj,opt,show,all") & DOMAIN_PREFERENCE_MAX
+    }
+    if domain.preference > DOMAIN_PREFERENCE_MAX { return false }
     cursor.is_done()
 }

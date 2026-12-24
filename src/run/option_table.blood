@@ -61,7 +61,7 @@ pub const OPTIONS: [OptionSpec; 108] = [
     OptionSpec { name: "opt-mode", argument: "<arg>", group: GROUP_SOLVING, help: "Configure optimization algorithm {opt|enum|optN|ignore}[,<bound>...]" },
     OptionSpec { name: "opt-stop", argument: "<bound>...", group: GROUP_SOLVING, help: "Stop optimization on model with cost <= <bound>" },
     OptionSpec { name: "opt-strategy", argument: "<arg>", group: GROUP_HEURISTIC, help: "Configure optimization strategy {bb|usc}[,<tactics>]" },
-    OptionSpec { name: "opt-usc-shrink", argument: "<arg>", group: GROUP_IGNORED, help: "Enable core-shrinking in core-guided optimization" },
+    OptionSpec { name: "opt-usc-shrink", argument: "<arg>", group: GROUP_HEURISTIC, help: "Enable core-shrinking in core-guided optimization" },
     OptionSpec { name: "opt-heuristic", argument: "<list>", group: GROUP_HEURISTIC, help: "Enable optimization heuristic {sign|model}" },
     OptionSpec { name: "restart-on-model", is_negatable: true, group: GROUP_HEURISTIC, help: "Restart after each model" },
     OptionSpec { name: "lookahead", argument: "<arg>", implicit: "atom", is_negatable: true, group: GROUP_HEURISTIC, help: "Configure failed-literal detection" },

@@ -289,8 +289,8 @@ fn Reporter.push_bound(mut reporter: Reporter, solving: clok.solve.Solving) {
         reporter.out.push_i64(lower)
         pad_left(mut reporter.out, start, digits_len(upper))
         reporter.out.push_str(";$upper] (Error: ")
-        // What C prints for zero divided by a negative number.
-        if upper == lower && lower < 0 { reporter.out.push_byte('-') }
+        // What C prints on x86 for zero divided by zero or by a negative number.
+        if upper == lower && lower <= 0 { reporter.out.push_byte('-') }
         let error = (upper - lower).to_f64() / lower.to_f64()
         push_general(mut reporter.out, if error < 0.0 { -error } else { error })
         reporter.out.push_byte(' ')

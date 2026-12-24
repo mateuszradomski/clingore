@@ -1,0 +1,188 @@
+/// Cores that are not relaxed yet, and attempts to find smaller ones in them.
+/// A port of `UncoreMinimize::Todo` of clasp, Copyright (c) 2010-2024 Benjamin Kaufmann, MIT License.
+namespace clok.solve
+
+struct PendingCores {
+    /// Each core ends with `NO_CORE_LITERAL` while cores are only collected.
+    literals: Vec<CoreLiteral>
+    /// The least weight of the literals.
+    weight: i32 = 0x7FFF_FFFF
+
+    /// How many of the last literals the next attempt assumes. 0 if there is none.
+    next: u32 = 0
+    last: u32 = 0
+    step: u32 = 0
+    /// For `TRIM_TO_MINIMUM`: those that may still be left out are at `step` and behind.
+    minimum: Vec<CoreLiteral>
+}
+
+@inline
+fn PendingCores.is_trimming(pending: PendingCores) -> bool { pending.next != 0 }
+
+@inline
+fn PendingCores.len(pending: PendingCores) -> u32 { pending.literals.len().to_u32() }
+
+fn PendingCores.add(mut pending: PendingCores, literal: CoreLiteral, weight: i32) {
+    pending.literals.push(literal)
+    pending.weight = std.num.min(pending.weight, weight)
+}
+
+fn PendingCores.end_core(mut pending: PendingCores) {
+    pending.literals.push(NO_CORE_LITERAL)
+    pending.weight = std.i32.MAX
+}
+
+/// The attempts go on.
+fn PendingCores.clear(mut pending: PendingCores) {
+    pending.literals.clear()
+    pending.weight = std.i32.MAX
+}
+
+fn PendingCores.reset(mut pending: PendingCores) {
+    pending.clear()
+    pending.minimum.clear()
+    pending.last = 0
+    pending.next = 0
+    pending.step = 0
+}
+
+/// Whether there is another attempt. After the last one there was a model of the assumptions, or a smaller core.
+@overflow(wrap)
+fn Cores.trim_next(mut cores: Cores, trim: u32, has_model: bool) -> bool {
+    if trim == TRIM_TO_MINIMUM { return cores.leave_out_next(has_model) }
+    if has_model {
+        cores.pending.last = cores.pending.next
+    } else {
+        cores.pending.next = cores.pending.last
+        cores.pending.step = 0
+    }
+    let size = cores.pending.len()
+    let step = cores.pending.next_step(trim, size)
+    if step == 0 { return false }
+    cores.pending.next += step
+    cores.pending.next < size
+}
+
+@overflow(wrap)
+fn PendingCores.next_step(mut pending: PendingCores, trim: u32, size: u32) -> u32 {
+    // An attempt that took too long can have left more than the core has: then this wraps, like in clasp.
+    let open = size - pending.next
+    let step = pending.step
+    match trim {
+        TRIM_BACKWARD => { step = open - 1 }
+        TRIM_BY_HALVES => { step = open / 2 }
+        TRIM_GEOMETRIC => return pending.next_growing_step(size, true)
+        TRIM_EXPONENTIAL => return pending.next_growing_step(size, false)
+        _ => { step = 1 }
+    }
+    pending.step = step
+    step
+}
+
+@overflow(wrap)
+fn PendingCores.next_growing_step(mut pending: PendingCores, size: u32, starts_again: bool) -> u32 {
+    let step = pending.step
+    if step == 0 {
+        step = if pending.last == 0 { 1 } else { 0 }
+        pending.step = step
+    } else if pending.next + step < size {
+        pending.step = step * 2
+    } else if starts_again {
+        pending.step = 2
+        step = 1
+    } else {
+        step = (size - pending.next) / 2
+    }
+    step
+}
+
+/// Tries to do without each literal.
+fn Cores.leave_out_next(mut cores: Cores, has_model: bool) -> bool {
+    if has_model {
+        cores.pending.step += 1
+    } else if cores.pending.minimum.is_empty() {
+        for i in 0..cores.pending.literals.len() {
+            cores.pending.minimum.push(cores.pending.literals[cores.pending.literals.len() - 1 - i])
+        }
+        cores.pending.step = 0
+        cores.pending.next = cores.pending.len()
+    } else {
+        cores.keep_smaller_core()
+    }
+    cores.pending.step < cores.pending.len() && cores.pending.len() > 1
+}
+
+fn Cores.keep_smaller_core(mut cores: Cores) {
+    for literal in cores.pending.literals { cores.entries[literal.id - 1].is_marked = true }
+    let kept: u32 = 0
+    let step = cores.pending.step
+    for i in 0..cores.pending.minimum.len() {
+        let literal = cores.pending.minimum[i]
+        if cores.entries[literal.id - 1].is_marked {
+            cores.entries[literal.id - 1].is_marked = false
+            cores.pending.minimum[kept] = literal
+            kept += 1
+        } else if kept < step {
+            step -= 1
+        }
+    }
+    assert kept == cores.pending.len()
+    cores.pending.minimum.truncate(kept.to_u64())
+    cores.pending.step = step
+    cores.pending.next = kept
+}
+
+/// Assumes only a part of the core. False if all assumptions have to be made instead.
+fn Solver.push_trimmed_core(mut solver: Solver) -> bool {
+    assert !solver.has_conflict()
+    assert solver.root_level == solver.cores.top
+    assert solver.cores.refuted.id == 0
+    let top = solver.cores.top
+    solver.push_trimmed_literals()
+    solver.cores.top = solver.root_level
+    let limit = solver.settings.cores.trim_limit
+    if solver.cores.top != top && !solver.has_conflict() && limit != 0 {
+        solver.cores.trim_end = solver.statistics.conflicts + (1u64 << limit)
+        solver.add_undo(solver.cores.top, REFERENCE_CORES)
+    } else if solver.has_stop_conflict() && solver.cores.refuted.id != 0 {
+        assert solver.cores.entry(solver.cores.refuted.id).is_assumed
+        solver.cores.lower -= solver.cores.pending.weight.to_i64()
+        solver.cores.pending.reset()
+        solver.clear_stop_conflict()
+        solver.cores.refuted = NO_CORE_LITERAL
+        solver.pop_core_path(0)
+        return false
+    }
+    true
+}
+
+fn Solver.push_trimmed_literals(mut solver: Solver) {
+    let step = solver.cores.pending.step.to_u64()
+    let minimum_len = solver.cores.pending.minimum.len()
+    let skipped = if step < minimum_len { solver.cores.pending.minimum[step].id } else { 0 }
+    let count = solver.cores.pending.literals.len()
+    for i in 0..solver.cores.pending.next.to_u64() {
+        let core = solver.cores.pending.literals[count - 1 - i]
+        if core.id == skipped { continue }
+        if !solver.assume_for_core(CoreLiteral { literal: core.literal.not(), id: core.id }) { return }
+    }
+}
+
+/// Whether an attempt to trim a core took too long. The solver then has a conflict.
+@cold
+fn Solver.stop_trimming(mut solver: Solver) {
+    solver.set_stop_conflict()
+    solver.cores.has_next = true
+    solver.cores.trim_end = U64_MAX
+}
+
+/// The level of the attempt is about to go away.
+fn undo_cores(mut solver: Solver) { solver.cores.trim_end = U64_MAX }
+
+/// Relaxes the best core so far.
+fn Solver.end_trimming(mut solver: Solver) {
+    if solver.cores.pending.literals.is_empty() { return }
+    let core = std.mem.take(mut solver.cores.pending.literals)
+    let _ = solver.add_core(core, solver.cores.pending.weight, false)
+    solver.cores.pending.reset()
+}

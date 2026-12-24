@@ -62,6 +62,10 @@ pub fn Solver.attach_objective(mut solver: Solver, move objective: Objective) {
     minimize.is_counted = Vec.filled(literals_len, false)
     minimize.start_step(0)
     solver.minimize = move minimize
+    if solver.settings.optimizes_by_cores && solver.minimize.objective.mode != GOAL_ENUMERATE {
+        solver.attach_cores()
+        return
+    }
     let satisfied: Vec<u32> = []
     for i in 0..literals_len.to_u32() {
         let literal = solver.minimize.objective.literals[i].literal
@@ -213,6 +217,11 @@ fn Minimize.commit_model(mut minimize: Minimize) {
     if minimize.kind == OPTIMIZE_INCREASING { minimize.step_size = minimize.step_size * 2 }
 }
 
+/// The end of a run.
+fn Solver.relax_minimize(mut solver: Solver) {
+    if solver.cores.is_active { solver.relax_cores() } else { solver.minimize.relax(false) }
+}
+
 /// There is no model below the bound of the current step. Whether there is another step.
 fn Solver.commit_lower_bound(mut solver: Solver, is_global: bool) -> bool {
     let level = solver.minimize.step_level
@@ -236,6 +245,7 @@ fn Solver.commit_lower_bound(mut solver: Solver, is_global: bool) -> bool {
 
 /// After a search without a model. `restored` gets assumptions that the caller has to make again.
 fn Solver.handle_minimize_conflict(mut solver: Solver, is_global: bool, mut restored: Vec<Literal>) {
+    if solver.cores.is_active { return solver.handle_core_conflict() }
     let has_more = solver.minimize.objective.is_optimizing() && solver.commit_lower_bound(is_global)
     let tag = solver.minimize.tag
     let level = if solver.is_true(tag) { solver.level_of(tag) } else { 0 }
@@ -268,6 +278,7 @@ fn Solver.prepare_tag(mut solver: Solver, uses_tag: bool) -> bool {
 
 /// Applies the best bound that is known. False if that leaves nothing to search for.
 fn Solver.integrate_bound(mut solver: Solver) -> bool {
+    if solver.cores.is_active { return solver.integrate_cores() }
     let is_optimizing = solver.minimize.objective.is_optimizing()
     let uses_tag = is_optimizing
         && (solver.minimize.kind != OPTIMIZE_LINEAR || solver.minimize.objective.mode == GOAL_FIND_ALL)

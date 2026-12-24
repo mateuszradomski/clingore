@@ -24,11 +24,6 @@ fn RunOptions.apply_ignored_option(mut options: RunOptions, name: str, value: st
         }
         "global-restarts" => is_off || cursor.is_global_restarts()
         "distribute" => is_off || cursor.is_distribution()
-        "opt-usc-shrink" => {
-            if !is_off { let _ = cursor.next_name("lin,rgs,min,exp,inv,bin") }
-            let _ = cursor.next_u32_or(0)
-            is_off || cursor.is_done()
-        }
         "integrate" => {
             let _ = cursor.next_name("all,gp,unsat,active")
             let _ = cursor.next_u32_or(0)

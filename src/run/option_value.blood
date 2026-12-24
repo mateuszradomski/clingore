@@ -156,18 +156,15 @@ fn ValueCursor.next_set(mut cursor: ValueCursor, names: str) -> u32 {
     let names_len: u32 = 1
     for i in 0..names.len() { if names.byte(i) == ',' { names_len += 1 } }
     if cursor.peek() >= '0' && cursor.peek() <= '9' { return cursor.next_u32_up_to((1 << names_len) - 1) }
-    if cursor.next_is("all") { return 0 }
     let set: u32 = 0
     while cursor.has_more() { set = set | 1 << cursor.next_name(names) }
     set
 }
 
-/// Skips the rest if it is this name.
-fn ValueCursor.next_is(mut cursor: ValueCursor, name: str) -> bool {
+/// Whether the next item is in the list. It stays the next one.
+fn ValueCursor.is_next_one_of(cursor: ValueCursor, names: str) -> bool {
     let rest = cursor.clone()
-    if !is_same_name(rest.next_text(), name) || !rest.is_done() { return false }
-    cursor.at = rest.at
-    true
+    rest.has_more() && index_of_name(names, rest.next_text()).is_some()
 }
 
 fn index_of_name(names: str, wanted: str) -> Option<u32> {

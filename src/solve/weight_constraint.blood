@@ -151,7 +151,6 @@ fn store_weight(
     reference
 }
 
-@inline(always)
 /// Tells the heuristic about the literals. The body only counts if it is open.
 fn score_weight(mut solver: Solver, block: u32) {
     let literals: Vec<Literal> = []
@@ -160,6 +159,7 @@ fn score_weight(mut solver: Solver, block: u32) {
     solver.score_problem_constraint(literals)
 }
 
+@inline(always)
 fn weight_flags(solver: Solver, block: u32) -> u32 { solver.arena.words[block + WEIGHT_FLAGS] }
 
 @inline(always)

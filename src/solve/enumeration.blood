@@ -153,7 +153,7 @@ pub fn Solver.init_enumeration(
     if limit > 0 && options.finds_consequences() {
         warnings.push("#models not 0: last model may not cover consequences.")
     }
-    solver.enumeration.reset_mode = VALUE_FALSE
+    solver.enumeration.reset_mode = VALUE_FALSE | (if solver.cores.is_active { VALUE_TRUE } else { 0 })
     if solver.settings.sign_from_objective && has_objective { solver.prefer_low_costs() }
     solver.removed.preserves_models = limit != 1 || options.models_max.abs() != 1 || options.finds_consequences()
     limit
@@ -289,7 +289,7 @@ pub fn Solver.start_enumeration(mut solver: Solver, assumptions: [Literal]) -> b
 }
 
 pub fn Solver.end_enumeration(mut solver: Solver) {
-    if solver.minimize.is_active { solver.minimize.relax(false) }
+    if solver.minimize.is_active { solver.relax_minimize() }
     solver.enumeration.committed = VALUE_FREE
     solver.enumeration.restored.clear()
     if solver.root_level > solver.enumeration.root_level {
@@ -301,7 +301,11 @@ pub fn Solver.end_enumeration(mut solver: Solver) {
 pub fn Solver.commit_model(mut solver: Solver) {
     assert solver.free_len() == 0
     assert !solver.has_conflict()
-    if solver.minimize.is_active { solver.minimize.commit_model() }
+    if solver.cores.is_active {
+        solver.commit_core_model()
+    } else if solver.minimize.is_active {
+        solver.minimize.commit_model()
+    }
     if !solver.is_tentative() { solver.commit_answer() }
     solver.enumeration.committed = VALUE_TRUE
     solver.statistics.models += 1
@@ -423,6 +427,7 @@ pub fn Solver.update_enumeration(mut solver: Solver) -> bool {
 fn Solver.decide_low_costs(mut solver: Solver) {
     if !solver.is_minimizing() { return }
     let is_full = solver.settings.sign_from_model
+    if !is_full && solver.cores.is_active { return }
     if !is_full && (solver.queue_len() != 0 || solver.level() != solver.root_level) { return }
     if !solver.propagate() { return }
     for i in 0..solver.minimize.objective.literals.len() {
@@ -586,6 +591,7 @@ fn push_enumeration_reason(solver: Solver, literal: Literal, mut out: Vec<Litera
 }
 
 fn simplify_enumeration(mut solver: Solver, does_shuffle: bool) {
+    if solver.cores.is_active { simplify_cores(mut solver) }
     for i in 0..solver.enumeration.projected_nogoods.len() {
         let nogood = solver.enumeration.projected_nogoods[i]
         if nogood.reference.is_none() || !simplify_constraint(mut solver, nogood.reference, false) { continue }

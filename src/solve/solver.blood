@@ -164,7 +164,7 @@ pub fn Solver.new(settings: Settings) -> Solver {
         conflict: [], learned: [], learned_info: info_of(TYPE_CONFLICT), scratch: [], bumped: [], epoch: [], todo: []
         conflict_stamps: [], order: Order.new(settings), limiter: Limiter.new(settings.dynamic_restarts)
         blocker: RestartBlocker.new(BlockedRestarts {}, 0), model: []
-        minimize: Minimize.new(), cores: Cores {}, unfounded: Unfounded.new(), acyclicity: Acyclicity.new()
+        minimize: Minimize.new(), cores: Cores.new(), unfounded: Unfounded.new(), acyclicity: Acyclicity.new()
         enumeration: Enumeration.new(), tester: Tester.new(), preprocessor: Preprocessor.new()
         removed: RemovedClauses.new(), lookahead: Lookahead.new()
     }

@@ -34,7 +34,7 @@ pub fn Solver.push_reason(
         KIND_LOOP => push_loop_reason(mut solver, reference.offset(), literal, mut out, is_conflict)
         KIND_WEIGHT => push_weight_reason(solver, antecedent, mut out)
         KIND_MINIMIZE => push_minimize_reason(solver, antecedent, literal, mut out)
-        KIND_CORES => push_cores_reason(solver, antecedent, literal, mut out)
+        KIND_CORES => push_cores_reason(mut solver, mut out)
         KIND_ENUMERATION => push_enumeration_reason(solver, literal, mut out)
         KIND_UNFOUNDED => push_unfounded_reason(solver, literal, mut out)
         KIND_ACYCLICITY => push_acyclicity_reason(solver, literal, mut out)
@@ -120,6 +120,10 @@ fn Solver.propagate_others(mut solver: Solver, stop: Reference) -> bool {
     if solver.unfounded.is_active && !propagate_unfounded(mut solver, stop) { return false }
     if stop.kind() == KIND_ACYCLICITY { return true }
     if solver.acyclicity.is_active && !propagate_acyclicity(mut solver) { return false }
+    if stop.is_none() && solver.statistics.conflicts >= solver.cores.trim_end {
+        solver.stop_trimming()
+        return false
+    }
     if stop.kind() == KIND_LOOKAHEAD || !solver.lookahead.is_active { return true }
     propagate_lookahead(mut solver)
 }

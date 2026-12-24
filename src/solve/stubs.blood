@@ -1,8 +1,4 @@
 namespace clok.solve
 
-pub struct Cores { pub is_active: bool = false }
 fn Solver.is_interrupted(solver: Solver) -> bool { false }
-fn propagate_cores(mut solver: Solver, literal: Literal, data: u32) -> Reaction { assert false }
-fn push_cores_reason(solver: Solver, antecedent: Antecedent, literal: Literal, mut out: Vec<Literal>) {}
-fn undo_cores(mut solver: Solver) {}
 fn undo_unfounded(mut solver: Solver) {}
