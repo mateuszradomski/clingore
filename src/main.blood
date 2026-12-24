@@ -2,7 +2,7 @@
 namespace clok
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, clok.run.ProcessClock } {
+    provide { std.sys.Host, std.tasks.PoolTasks, clok.run.SystemProcessClock, clok.run.ProcessClock.Live } {
         std.sys.Process.ignore_sigpipe()
         let arguments = std.os.args()
         // The options of `clok run` are those of clingo, which `pkg/cli` can not express.

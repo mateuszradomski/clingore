@@ -1,0 +1,100 @@
+/// Projection: `p(X,_)` in a body becomes `#p_p(#b(X),#p)`, which holds for each `X` only once. A rule derives it from
+/// `p(X,Y)`.
+namespace clok.ground
+
+@derive(Copy)
+pub struct Projection {
+    /// The head of the rule.
+    pub projected: TermId
+    /// Its body.
+    pub atom: TermId
+    pub is_added: bool
+}
+
+pub struct Projections {
+    pub items: Vec<Projection>
+    /// By what the head of the rule looks like.
+    priv index_by_text: Map<Vec<u8>, u64>
+}
+
+pub fn Projections.new() -> Projections { Projections { items: [], index_by_text: Map.new() } }
+
+/// What an argument is replaced by in the body that asks for it, and in the head and body of the rule.
+@derive(Copy)
+priv struct ProjectedArgument {
+    used: TermId
+    projected: TermId
+    atom: TermId
+}
+
+priv fn Context.project_argument(mut context: Context, mut count: u32, argument: TermId) -> ProjectedArgument {
+    let location = context.terms.location(argument)
+    let kind = context.terms.kind(argument)
+    if kind is .Value(_) { return ProjectedArgument { used: argument, projected: argument, atom: argument } }
+    if kind is .Variable { name, .. } {
+        if name == STRING_ANONYMOUS {
+            let dropped = context.terms.value(constant_symbol(STRING_DROPPED), location)
+            let variable = context.auxiliary_variable(mut count, "#P", 0, location)
+            return ProjectedArgument { used: dropped, projected: dropped, atom: variable }
+        }
+    }
+    let variable = context.auxiliary_variable(mut count, "#X", 0, location)
+    let used = if kind is .Script(_) { argument } else { context.terms.function(STRING_KEPT, [argument], location) }
+    let projected = context.terms.function(STRING_KEPT, [variable], location)
+    ProjectedArgument { used, projected, atom: variable }
+}
+
+/// Replaces everything in the atom that is not a function, from left to right.
+priv fn Terms.replace_leaves(mut terms: Terms, atom: TermId, leaves: [TermId]) -> TermId {
+    let rebuild = Rebuild.from_term(atom)
+    let leaf_next: u64 = 0
+    while rebuild.next(mut terms) is .Some(part) {
+        if terms.kind(part) is .Function(_) { continue }
+        rebuild.put(leaves[leaf_next])
+        leaf_next += 1
+    }
+    assert leaf_next == leaves.len()
+    rebuild.result()
+}
+
+/// The atom to use instead of `atom`, which has a `_` as an argument.
+pub fn Context.project(mut context: Context, mut projections: Projections, atom: TermId) -> TermId {
+    assert context.terms.kind(atom) is .Function(_)
+    let count: u32 = 0
+    let used: Vec<TermId> = []
+    let projected: Vec<TermId> = []
+    let kept: Vec<TermId> = []
+    let rebuild = Rebuild.from_term(atom)
+    while rebuild.next(mut context.terms) is .Some(part) {
+        if context.terms.kind(part) is .Function(_) { continue }
+        let argument = context.project_argument(mut count, part)
+        used.push(argument.used)
+        projected.push(argument.projected)
+        kept.push(argument.atom)
+        rebuild.put(part)
+    }
+    let used_atom = context.renamed_projection(context.terms.replace_leaves(atom, used))
+    let projected_atom = context.renamed_projection(context.terms.replace_leaves(atom, projected))
+    let out = std.bytes.Bytes.new()
+    context.terms.push_term(context.symbols, mut out, projected_atom)
+    let text = std.bytes.Bytes.into_vec(move out)
+    if !projections.index_by_text.contains(text) {
+        projections.index_by_text.insert(text, projections.items.len())
+        let kept_atom = context.terms.replace_leaves(atom, kept)
+        projections.items.push(Projection { projected: projected_atom, atom: kept_atom, is_added: false })
+    }
+    used_atom
+}
+
+/// `p(..)` as `#p_p(..)`
+priv fn Context.renamed_projection(mut context: Context, atom: TermId) -> TermId {
+    let .Function(name) = context.terms.kind(atom) else {
+        assert false
+        return atom
+    }
+    let text = std.bytes.Bytes.new()
+    text.push_str("#p_")
+    text.push_bytes(context.symbols.text(name))
+    let children = context.terms.children_of(atom).to_vec()
+    context.terms.add(.Function(context.symbols.intern(text)), context.terms.location(atom), children)
+}

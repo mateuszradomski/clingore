@@ -1,12 +1,21 @@
 /// One call of the solver after the other, with what it reports.
 namespace clok.run
 
-pub extern service ProcessClock {
+/// The processor time of this process.
+pub service ProcessClock {
+    fn used_ns() -> u64
+}
+
+pub extern service SystemProcessClock {
     /// In microseconds.
     fn used() -> i64 = "clock"
 }
 
-fn processor_ns() -> u64 needs { ProcessClock } { std.num.max(ProcessClock.used(), 0).to_u64() * 1000 }
+pub layer ProcessClock.Live: ProcessClock needs { SystemProcessClock } {
+    fn used_ns() -> u64 { std.num.max(SystemProcessClock.used(), 0).to_u64() * 1000 }
+}
+
+fn processor_ns() -> u64 needs { ProcessClock } { ProcessClock.used_ns() }
 
 /// How many decisions pass between two looks at the clock and for signals.
 const PAUSE_STEPS: u32 = 256

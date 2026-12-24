@@ -1,4 +1,4 @@
-/// From the input files to a ground program.
+/// From the input files to a ground program, and on to its answer sets.
 namespace clok.run
 
 /// Something other than the command line is wrong. The exit status is `exit`.
@@ -7,7 +7,84 @@ pub struct RunError {
     pub exit: u8 = EXIT_ERROR
 }
 
-/// Grounds `run.options.inputs` with `run.options.ground`, and calls `run.call` for every `#solve`.
-fn ground_and_solve(mut run: Run) fails { RunError } {
-    fail RunError { message: "grounding is not available yet, use '--mode=clasp' with the output of gringo" }
+/// Gives the user the messages of the grounder, and stops if there is no ground program.
+fn finish_grounding(mut session: clok.ground.Session, failure: clok.ground.Failure)
+    needs { std.sys.Stdio } fails { RunError } {
+    session.flush_messages() catch {
+        std.sys.IoError { kind, .. } => fail RunError { message: "write error: $kind" }
+    }
+    if !(failure is .None) { fail RunError { message: failure.text() } }
+}
+
+/// Grounds the inputs and solves what comes out, step by step if the program includes `<incmode>`.
+fn ground_and_solve(mut run: Run)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } fails { RunError } {
+    run.begin_call()
+    let session = clok.ground.Session.open(run.options.ground)
+    if session.ground_input() is .Some(input) {
+        solve_ground(mut run, input)?
+        return
+    }
+    let read = session.read()
+    finish_grounding(mut session, read)?
+    if session.input.has_incmode { return solve_steps(mut run, mut session)? }
+    let grounded = session.ground([clok.ground.Part { name: "base", arguments: [] }])
+    finish_grounding(mut session, grounded)?
+    let _ = run.call(session.grounder.output.program)?
+}
+
+/// Like clasp, goes on without grounding once the program is inconsistent, because no further rule can help.
+fn solve_steps(mut run: Run, mut session: clok.ground.Session)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } fails { RunError } {
+    let steps = clok.ground.IncrementalLoop.start(mut session)
+    session.grounder.output.program.is_incremental = !run.options.ground.is_single_shot
+    let result: clok.ground.StepResult = .Unknown
+    let is_first = true
+    while steps.has_next(result) {
+        if !run.is_consistent {
+            run.reporter.begin_search()
+            run.skip_call()
+            run.flush_or_fail()?
+            steps.skip_step()
+            continue
+        }
+        if !is_first {
+            run.begin_call()
+            session.clean_up(run.atom_values(session.grounder.output.program))
+        }
+        is_first = false
+        let grounded = steps.ground_step(mut session)
+        finish_grounding(mut session, grounded)?
+        if !run.call(session.grounder.output.program)? { return }
+        session.end_step()
+        result = run.step_result()
+    }
+}
+
+/// What the last call found out for good. An external can still change, whatever the solver says.
+fn Run.atom_values(run: Run, program: clok.program.Program) -> Vec<clok.ground.AtomValue> {
+    let values: Vec<clok.ground.AtomValue> = []
+    let is_open: Vec<bool> = Vec.filled(program.atom_max.to_u64() + 1, false)
+    for external in program.externals { is_open[external.atom] = external.value != .Release }
+    for value in run.solving.fixed_values() {
+        let is_free = value == clok.solve.VALUE_FREE || is_open[values.len()]
+        values.push(if is_free { .Free } else if value == clok.solve.VALUE_TRUE { .True } else { .False })
+    }
+    values
+}
+
+fn Run.step_result(run: Run) -> clok.ground.StepResult {
+    if run.last.result == clok.solve.RESULT_SATISFIABLE { return .Satisfiable }
+    if run.last.result == clok.solve.RESULT_UNSATISFIABLE { .Unsatisfiable } else { .Unknown }
+}
+
+/// `--mode=gringo`: prints the ground program. Returns the exit status.
+fn print_ground(options: RunOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let message = try { clok.ground.ground_only(options.ground)?.text() } catch {
+        clok.ground.UnsupportedOutput { message } => message
+        _ => ?
+    }
+    if message.is_empty() { return 0 }
+    print_error(message)
+    EXIT_ERROR
 }

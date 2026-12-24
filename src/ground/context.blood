@@ -1,0 +1,38 @@
+/// What every step of grounding needs.
+namespace clok.ground
+
+pub struct Context {
+    pub symbols: Symbols
+    pub terms: Terms
+    pub messages: Messages
+}
+
+pub fn Context.new(message_limit: u32) -> Context {
+    Context { symbols: Symbols.new(), terms: Terms.new(), messages: Messages.new(message_limit) }
+}
+
+/// Reports the term as one that has no value, or that is not what its place asks for.
+pub fn Context.report_term(mut context: Context, location: Location, what: str, term: TermId) {
+    if !context.messages.start_at(.OperationUndefined, location) { return }
+    context.messages.out.push_str(": info: ")
+    context.messages.out.push_str(what)
+    context.messages.out.push_str(":\n  ")
+    context.terms.push_term(context.symbols, mut context.messages.out, term)
+    context.messages.out.push_byte('\n')
+    context.messages.finish()
+}
+
+/// Variables that the grounder adds to a statement. The `#` keeps them apart from those of the program.
+pub fn Context.auxiliary_variable(
+    mut context: Context
+    mut count: u32
+    prefix: str
+    level: u32
+    location: Location
+) -> TermId {
+    let name = std.bytes.Bytes.new()
+    name.push_str(prefix)
+    name.push_u64(count.to_u64())
+    count += 1
+    context.terms.variable(context.symbols.intern(name), level, location)
+}

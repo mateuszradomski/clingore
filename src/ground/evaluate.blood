@@ -1,0 +1,234 @@
+/// Terms compiled to flat lists of operations. Variables are slots of a frame, so that a rule instance is made without
+/// following pointers or looking up names.
+namespace clok.ground
+
+/// Of `Evaluator.operations` or of `Evaluator.patterns`.
+@derive(Copy, Eq)
+pub struct CodeRange {
+    pub start: u32
+    pub end: u32
+}
+
+/// In postfix order. Every operation pushes one value and pops its operands.
+@derive(Copy)
+pub enum Operation {
+    Constant(Symbol)
+    Slot(u32)
+    /// The terms are for messages about operations that are undefined.
+    Linear { slot: u32, factor: i32, offset: i32, term: TermId }
+    Unary { operator: UnaryOperator, term: TermId }
+    Binary { operator: BinaryOperator, term: TermId }
+    Function { name: StringId, count: u32 }
+}
+
+/// A part of the symbol to match: argument `index` of a register, or the register itself.
+@derive(Copy, Eq)
+pub struct Place {
+    pub register: u32
+    pub index: u32
+}
+
+pub const INDEX_WHOLE: u32 = 0xFFFF_FFFF
+
+/// Parents come before children, and children go from left to right.
+@derive(Copy, Eq)
+pub enum PatternOperation {
+    Bind { place: Place, slot: u32 }
+    Check { place: Place, slot: u32 }
+    CheckValue { place: Place, value: Symbol }
+    BindLinear { place: Place, slot: u32, factor: i32, offset: i32 }
+    CheckLinear { place: Place, slot: u32, factor: i32, offset: i32 }
+    /// The place has to have a function, which goes to the register.
+    Open { place: Place, signature: Signature, register: u32 }
+    /// The negated symbol goes to the register.
+    Negate { place: Place, register: u32 }
+}
+
+@derive(Copy)
+priv struct Register {
+    symbol: Symbol
+    /// Of `Symbols.arguments`.
+    arguments_start: u32
+}
+
+pub struct Evaluator {
+    pub operations: Vec<Operation>
+    pub patterns: Vec<PatternOperation>
+    /// The values of the variables of the statement that is being instantiated.
+    pub frame: Vec<Symbol>
+    priv stack: Vec<Symbol>
+    priv registers: Vec<Register>
+}
+
+/// What evaluating a term gives if it has no value. No symbol has these bits.
+pub const SYMBOL_UNDEFINED: Symbol = Symbol { bits: 0xFFFF_FFFF_FFFF_FFFF }
+
+@inline
+pub fn Symbol.is_undefined(symbol: Symbol) -> bool { symbol.bits == SYMBOL_UNDEFINED.bits }
+
+pub fn Evaluator.new() -> Evaluator {
+    Evaluator { operations: [], patterns: [], frame: [], stack: [], registers: [] }
+}
+
+pub fn Evaluator.reserve_slots(mut evaluator: Evaluator, count: u32) {
+    while evaluator.frame.len() < count.to_u64() { evaluator.frame.push(SYMBOL_SPECIAL) }
+}
+
+/// The value of a term. Reports operations without a value, once for the innermost one.
+@inline
+pub fn Evaluator.evaluate(mut evaluator: Evaluator, mut context: Context, code: CodeRange) -> Symbol {
+    if code.end - code.start == 1 {
+        match evaluator.operations[code.start.to_u64()] {
+            .Slot(slot) => return evaluator.frame[slot.to_u64()]
+            .Constant(symbol) => return symbol
+            _ => {}
+        }
+    }
+    evaluator.evaluate_operations(mut context, code)
+}
+
+priv fn Evaluator.evaluate_operations(mut evaluator: Evaluator, mut context: Context, code: CodeRange) -> Symbol {
+    evaluator.stack.clear()
+    for index in code.start.to_u64()..code.end.to_u64() {
+        let value = match evaluator.operations[index] {
+            .Constant(symbol) => symbol
+            .Slot(slot) => evaluator.frame[slot.to_u64()]
+            .Linear { slot, factor, offset, term } => {
+                let number = evaluator.frame[slot.to_u64()]
+                if number.is_number() { number_symbol(linear_value(factor, number.number(), offset)) } else {
+                    context.undefined_operation(term)
+                }
+            }
+            .Unary { operator, term } => {
+                let operand = evaluator.pop()
+                context.apply_unary(operator, operand, term)
+            }
+            .Binary { operator, term } => {
+                let right = evaluator.pop()
+                let left = evaluator.pop()
+                context.apply_binary(operator, left, right, term)
+            }
+            .Function { name, count } => evaluator.apply_function(mut context.symbols, name, count)
+        }
+        evaluator.stack.push(value)
+    }
+    assert evaluator.stack.len() == 1
+    evaluator.pop()
+}
+
+@inline
+priv fn Evaluator.pop(mut evaluator: Evaluator) -> Symbol {
+    let last = evaluator.stack.len() - 1
+    let value = evaluator.stack[last]
+    evaluator.stack.truncate(last)
+    value
+}
+
+@inline
+priv fn Evaluator.apply_function(mut evaluator: Evaluator, mut symbols: Symbols, name: StringId, count: u32) -> Symbol {
+    let start = evaluator.stack.len() - count.to_u64()
+    let arguments = evaluator.stack.view_of()[start..]
+    let is_undefined = false
+    for argument in arguments { if argument.is_undefined() { is_undefined = true } }
+    let symbol = if is_undefined { SYMBOL_UNDEFINED } else { symbols.function(name, arguments) }
+    evaluator.stack.truncate(start)
+    symbol
+}
+
+@cold
+priv fn Context.undefined_operation(mut context: Context, term: TermId) -> Symbol {
+    context.report_term(context.terms.location(term), "operation undefined", term)
+    SYMBOL_UNDEFINED
+}
+
+priv fn Context.apply_unary(mut context: Context, operator: UnaryOperator, operand: Symbol, term: TermId) -> Symbol {
+    if operand.is_undefined() { return SYMBOL_UNDEFINED }
+    if operand.is_number() { return number_symbol(operator.apply(operand.number())) }
+    if operator is .Negate && operand.is_function() { return context.symbols.negate_function(operand) }
+    context.undefined_operation(term)
+}
+
+priv fn Context.apply_binary(
+    mut context: Context
+    operator: BinaryOperator
+    left: Symbol
+    right: Symbol
+    term: TermId
+) -> Symbol {
+    if left.is_undefined() || right.is_undefined() { return SYMBOL_UNDEFINED }
+    if left.is_number() && right.is_number() {
+        if operator.apply(left.number(), right.number()) is .Some(number) { return number_symbol(number) }
+    }
+    context.undefined_operation(term)
+}
+
+@inline
+priv fn Evaluator.set_register(mut evaluator: Evaluator, symbols: Symbols, register: u32, symbol: Symbol) {
+    let index = register.to_u64()
+    while evaluator.registers.len() <= index {
+        evaluator.registers.push(Register { symbol: SYMBOL_SPECIAL, arguments_start: 0 })
+    }
+    evaluator.registers[index] = Register { symbol, arguments_start: symbols.arguments_start(symbol) }
+}
+
+@inline
+priv fn Evaluator.symbol_at(evaluator: Evaluator, symbols: Symbols, place: Place) -> Symbol {
+    let register = evaluator.registers[place.register.to_u64()]
+    if place.index == INDEX_WHOLE { return register.symbol }
+    symbols.argument_at(register.arguments_start + place.index)
+}
+
+/// Whether the symbol is one that the pattern stands for. Gives values to the slots that the pattern binds, also if it
+/// turns out later that the rest does not match.
+@inline
+pub fn Evaluator.matches(mut evaluator: Evaluator, mut symbols: Symbols, code: CodeRange, symbol: Symbol) -> bool {
+    if code.start == code.end { return true }
+    evaluator.set_register(symbols, 0, symbol)
+    for index in code.start.to_u64()..code.end.to_u64() {
+        let operation = evaluator.patterns[index]
+        let is_match = match operation {
+            .Bind { place, slot } => {
+                evaluator.frame[slot.to_u64()] = evaluator.symbol_at(symbols, place)
+                true
+            }
+            .Check { place, slot } => evaluator.frame[slot.to_u64()] == evaluator.symbol_at(symbols, place)
+            .CheckValue { place, value } => value == evaluator.symbol_at(symbols, place)
+            _ => evaluator.matches_rare(mut symbols, operation)
+        }
+        if !is_match { return false }
+    }
+    true
+}
+
+priv fn Evaluator.matches_rare(mut evaluator: Evaluator, mut symbols: Symbols, operation: PatternOperation) -> bool {
+    match operation {
+        .BindLinear { place, slot, factor, offset } => {
+            let value = evaluator.symbol_at(symbols, place)
+            if !value.is_number() { return false }
+            let .Some(number) = linear_inverse(factor, value.number(), offset) else { return false }
+            evaluator.frame[slot.to_u64()] = number_symbol(number)
+        }
+        .CheckLinear { place, slot, factor, offset } => {
+            let value = evaluator.symbol_at(symbols, place)
+            if !value.is_number() { return false }
+            let .Some(number) = linear_inverse(factor, value.number(), offset) else { return false }
+            return evaluator.frame[slot.to_u64()] == number_symbol(number)
+        }
+        .Open { place, signature, register } => {
+            let value = evaluator.symbol_at(symbols, place)
+            if !value.is_function() { return false }
+            if symbols.signature(value) != signature { return false }
+            evaluator.set_register(symbols, register, value)
+        }
+        .Negate { place, register } => {
+            let value = evaluator.symbol_at(symbols, place)
+            let negated = if value.is_number() { number_symbol(UnaryOperator.Negate.apply(value.number())) } else {
+                if !value.is_function() { return false }
+                symbols.negate_function(value)
+            }
+            evaluator.set_register(symbols, register, negated)
+        }
+        _ => assert false
+    }
+    true
+}

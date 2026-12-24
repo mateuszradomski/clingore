@@ -1,0 +1,455 @@
+/// Adds the statements of the syntax tree to the input program.
+namespace clok.ground
+
+/// What a statement asks for that the reader can not do on its own.
+pub enum Request {
+    None
+    Include { name: str, is_builtin: bool, location: Location }
+    /// A script in a language that is not there.
+    Script { language: str, location: Location }
+}
+
+/// The nodes of a statement by what they are for.
+@derive(Copy)
+priv struct StatementNodes {
+    root: u32
+    first: u32
+    body: u32
+    annotation: u32
+}
+
+priv fn nodes_of(tree: clok.syntax.Tree) -> StatementNodes {
+    let root = tree.nodes.len().to_u32() - 1
+    let nodes = StatementNodes {
+        root, first: tree.node(root).first_child, body: clok.syntax.NONE, annotation: clok.syntax.NONE
+    }
+    let child = nodes.first
+    while child != clok.syntax.NONE {
+        if tree.node(child).kind is .Body { nodes.body = child }
+        if tree.node(child).kind is .Annotation { nodes.annotation = child }
+        child = tree.node(child).next_sibling
+    }
+    nodes
+}
+
+priv fn token_text(tree: clok.syntax.Tree, source: [u8], token: u32) -> [u8] from { source } {
+    clok.syntax.text_of(source, tree.token(token).span)
+}
+
+priv fn read_signature(mut symbols: Symbols, tree: clok.syntax.Tree, source: [u8], index: u32) -> Signature {
+    assert tree.node(index).kind is .Signature
+    let token = tree.node(index).token_start
+    let is_negative = tree.token(token).kind is .Minus
+    if is_negative { token += 1 }
+    let name = symbols.intern(token_text(tree, source, token))
+    Signature { name, arity: parse_number(token_text(tree, source, token + 2)).to_u32(), is_negative }
+}
+
+/// A term with an optional priority: `weight@priority`.
+@derive(Copy)
+priv struct Weighted {
+    location: Location
+    weight: TermId
+    priority: TermId
+}
+
+priv fn Reader.read_weighted(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Weighted {
+    let location = reader.location(tree, index)
+    let node = tree.node(index)
+    if !(node.kind is .PriorityTerm) {
+        return Weighted { location, weight: reader.term(index), priority: context.terms.number(0, location) }
+    }
+    let priority = tree.node(node.first_child).next_sibling
+    Weighted { location, weight: reader.term(node.first_child), priority: reader.term(priority) }
+}
+
+/// Weight, priority and the rest of the tuple from a list.
+priv fn Reader.read_weighted_tuple(
+    reader: Reader
+    mut context: Context
+    tree: clok.syntax.Tree
+    list: u32
+    is_maximized: bool
+) -> Vec<TermId> {
+    assert tree.node(list).kind is .TermList
+    let first = tree.node(list).first_child
+    let weighted = reader.read_weighted(mut context, tree, first)
+    if is_maximized {
+        weighted.weight = context.terms.add(.Unary(.Negate), weighted.location, [weighted.weight])
+    }
+    let terms: Vec<TermId> = [weighted.weight, weighted.priority]
+    let child = tree.node(first).next_sibling
+    while child != clok.syntax.NONE {
+        terms.push(reader.term(child))
+        child = tree.node(child).next_sibling
+    }
+    terms
+}
+
+priv fn directive(location: Location, kind: DirectiveKind, terms: Vec<TermId>, body: Vec<BodyItem>) -> Statement {
+    Statement { location, head: .Directive { kind, location, terms: terms.clone() }, body: body.clone() }
+}
+
+/// Adds a weak constraint, or what `--rewrite-minimize` makes of it: a rule for `_criteria(priority,weight,tuple)`.
+priv fn InputProgram.add_minimize(
+    mut program: InputProgram
+    mut context: Context
+    location: Location
+    terms: Vec<TermId>
+    body: Vec<BodyItem>
+) {
+    assert terms.len() >= 2
+    if !program.rewrites_minimize {
+        program.add_statement(mut context, directive(location, .Minimize, terms, body))
+        return
+    }
+    let name = context.symbols.intern(std.bytes.of_str("_criteria"))
+    let tuple = context.terms.function(STRING_EMPTY, terms.view_of()[2..], location)
+    let atom = context.terms.function(name, [terms[1], terms[0], tuple], location)
+    let head: Head = .Single(atom_literal(location, .Positive, atom))
+    program.add_statement(mut context, Statement { location, head, body: body.clone() })
+    program.shown.add_quietly(location, Signature { name, arity: 3, is_negative: false })
+}
+
+priv fn Reader.read_optimize(
+    reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    tree: clok.syntax.Tree
+    source: [u8]
+    nodes: StatementNodes
+) {
+    let is_maximized = tree.token(tree.node(nodes.root).token_start).kind is .KeywordMaximize
+    let first = tree.node(nodes.first).first_child
+    let element = first
+    while element != clok.syntax.NONE {
+        // The rule for a list in gringo's grammar makes each location start at the first element.
+        let location = reader.location(tree, first).to(reader.location(tree, element))
+        let list = tree.node(element).first_child
+        let terms = reader.read_weighted_tuple(mut context, tree, list, is_maximized)
+        let body = reader.read_body(mut context, tree, source, tree.node(list).next_sibling)
+        program.add_minimize(mut context, location, terms, body)
+        element = tree.node(element).next_sibling
+    }
+}
+
+/// One statement for each pair. They must not share variables, so the body is read again for each.
+priv fn Reader.read_edges(
+    mut reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    tree: clok.syntax.Tree
+    source: [u8]
+    nodes: StatementNodes
+) {
+    let pair = tree.node(nodes.first).first_child
+    while pair != clok.syntax.NONE {
+        reader.read_terms(mut context, tree, source, false)
+        let terms = reader.terms_in(tree, pair)
+        assert terms.len() == 2
+        let body = reader.read_body(mut context, tree, source, nodes.body)
+        let location = reader.location(tree, nodes.root)
+        program.add_statement(mut context, directive(location, .Edge, terms, body))
+        pair = tree.node(pair).next_sibling
+    }
+}
+
+priv fn Reader.read_show(
+    reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    tree: clok.syntax.Tree
+    source: [u8]
+    nodes: StatementNodes
+) {
+    let location = reader.location(tree, nodes.root)
+    if nodes.first == clok.syntax.NONE {
+        program.shown.add(location, Signature { name: STRING_EMPTY, arity: 0, is_negative: false })
+        return
+    }
+    if tree.node(nodes.first).kind is .Signature {
+        program.shown.add(location, read_signature(mut context.symbols, tree, source, nodes.first))
+        return
+    }
+    let body = reader.read_body(mut context, tree, source, nodes.body)
+    program.add_statement(mut context, directive(location, .Show, [reader.term(nodes.first)], body))
+}
+
+/// The atom of `#external`, `#project` and `#heuristic`.
+priv fn Reader.directive_atom(reader: Reader, tree: clok.syntax.Tree, index: u32) -> TermId {
+    assert tree.node(index).kind is .PredicateLiteral
+    reader.term(tree.node(index).first_child)
+}
+
+priv fn Reader.read_external(
+    reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    tree: clok.syntax.Tree
+    source: [u8]
+    nodes: StatementNodes
+) {
+    let location = reader.location(tree, nodes.root)
+    let atom = reader.directive_atom(tree, nodes.first)
+    let value = if nodes.annotation == clok.syntax.NONE {
+        context.terms.value(constant_symbol(context.symbols.intern("false")), location)
+    } else { reader.term(tree.node(nodes.annotation).first_child) }
+    let body = reader.read_body(mut context, tree, source, nodes.body)
+    program.add_statement(mut context, directive(location, .External, [atom, value], body))
+}
+
+priv fn Reader.read_heuristic(
+    reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    tree: clok.syntax.Tree
+    source: [u8]
+    nodes: StatementNodes
+) {
+    let location = reader.location(tree, nodes.root)
+    let atom = reader.directive_atom(tree, nodes.first)
+    let value = tree.node(tree.node(nodes.annotation).first_child).first_child
+    let weighted = reader.read_weighted(mut context, tree, value)
+    if !(tree.node(value).kind is .PriorityTerm) { weighted.priority = context.terms.number(0, location) }
+    let modifier = reader.term(tree.node(value).next_sibling)
+    let body = reader.read_body(mut context, tree, source, nodes.body)
+    let terms: Vec<TermId> = [atom, weighted.weight, weighted.priority, modifier]
+    program.add_statement(mut context, directive(location, .Heuristic, terms, body))
+}
+
+priv fn Reader.read_project(
+    reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    tree: clok.syntax.Tree
+    source: [u8]
+    nodes: StatementNodes
+) {
+    let location = reader.location(tree, nodes.root)
+    if !(tree.node(nodes.first).kind is .Signature) {
+        let body = reader.read_body(mut context, tree, source, nodes.body)
+        let atom = reader.directive_atom(tree, nodes.first)
+        program.add_statement(mut context, directive(location, .Project, [atom], body))
+        return
+    }
+    let signature = read_signature(mut context.symbols, tree, source, nodes.first)
+    let variables: Vec<TermId> = []
+    let count: u32 = 0
+    for _ in 0..signature.arity { variables.push(context.auxiliary_variable(mut count, "X", 0, location)) }
+    let atom = context.terms.function(signature.name, variables, location)
+    if signature.arity == 0 { atom = context.terms.value(constant_symbol(signature.name), location) }
+    if signature.is_negative { atom = context.terms.add(.Unary(.Negate), location, [atom]) }
+    program.add_statement(mut context, directive(location, .Project, [atom], []))
+}
+
+priv fn Reader.read_constant(
+    reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    tree: clok.syntax.Tree
+    source: [u8]
+    nodes: StatementNodes
+) {
+    let start = tree.node(nodes.root).token_start
+    let is_default = true
+    if nodes.annotation != clok.syntax.NONE {
+        is_default = token_text(tree, source, tree.node(nodes.annotation).token_start + 1)[0] == 'd'
+    }
+    let name = context.symbols.intern(token_text(tree, source, start + 1))
+    let location = reader.location(tree, nodes.root)
+    let constant = Constant { name, location, value: reader.term(nodes.first), is_default }
+    context.define_constant(mut program.constants, constant)
+}
+
+priv fn Reader.read_block(
+    reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    tree: clok.syntax.Tree
+    source: [u8]
+    nodes: StatementNodes
+) {
+    let parameters: Vec<Parameter> = []
+    if nodes.first != clok.syntax.NONE && tree.node(nodes.first).first_child != clok.syntax.NONE {
+        let child = tree.node(tree.node(nodes.first).first_child).first_child
+        while child != clok.syntax.NONE {
+            let name = context.symbols.intern(token_text(tree, source, tree.node(child).token_start))
+            parameters.push(Parameter { name, location: reader.location(tree, child) })
+            child = tree.node(child).next_sibling
+        }
+    }
+    let name = token_text(tree, source, tree.node(nodes.root).token_start + 1)
+    program.begin_block(mut context, reader.location(tree, nodes.root), name, parameters)
+}
+
+priv fn read_include(reader: Reader, tree: clok.syntax.Tree, source: [u8], nodes: StatementNodes) -> Request {
+    let location = reader.location(tree, nodes.root)
+    let token = tree.node(nodes.root).token_start + 1
+    let is_builtin = tree.token(token).kind is .Less
+    let text = token_text(tree, source, if is_builtin { token + 1 } else { token })
+    if is_builtin { return .Include { name: std.text.from_utf8_lossy(text), is_builtin, location } }
+    let name: Vec<u8> = []
+    let is_escaped = false
+    for byte in text[1..text.len() - 1] {
+        if is_escaped { name.push(if byte == 'n' { '\n' } else { byte }) } else if byte != '\\' { name.push(byte) }
+        is_escaped = byte == '\\' && !is_escaped
+    }
+    .Include { name: std.text.from_utf8_lossy(name), is_builtin, location }
+}
+
+priv fn Reader.read_theory_operator(
+    reader: Reader
+    mut context: Context
+    tree: clok.syntax.Tree
+    source: [u8]
+    index: u32
+) -> TheoryOperator {
+    let node = tree.node(index)
+    let start = node.token_start
+    let is_unary = node.token_end - start == 5
+    TheoryOperator {
+        location: reader.location(tree, index), name: context.symbols.intern(token_text(tree, source, start)), is_unary
+        priority: parse_number(token_text(tree, source, start + 2)).to_u32()
+        is_left: is_unary || token_text(tree, source, node.token_end - 1)[0] == 'l'
+    }
+}
+
+priv fn Reader.read_theory_atom_definition(
+    reader: Reader
+    mut context: Context
+    tree: clok.syntax.Tree
+    source: [u8]
+    index: u32
+) -> TheoryAtomDefinition {
+    let node = tree.node(index)
+    let signature = node.first_child
+    let element_terms = context.symbols.intern(token_text(tree, source, tree.node(signature).token_end + 1))
+    let guard_operators: Vec<StringId> = []
+    let guard_terms = STRING_EMPTY
+    let list = tree.node(signature).next_sibling
+    if list != clok.syntax.NONE {
+        let token = tree.node(list).token_start + 1
+        while token + 1 < tree.node(list).token_end {
+            guard_operators.push(context.symbols.intern(token_text(tree, source, token)))
+            token += 2
+        }
+        guard_terms = context.symbols.intern(token_text(tree, source, tree.node(list).token_end + 1))
+    }
+    let place: TheoryAtomKind = match token_text(tree, source, node.token_end - 1)[0] {
+        'h' => .Head
+        'b' => .Body
+        'a' => .Any
+        _ => .Directive
+    }
+    TheoryAtomDefinition {
+        location: reader.location(tree, index), signature: read_signature(mut context.symbols, tree, source, signature)
+        element_terms, place, guard_operators, guard_terms
+    }
+}
+
+priv fn Reader.read_theory(
+    reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    tree: clok.syntax.Tree
+    source: [u8]
+    nodes: StatementNodes
+) {
+    let name = context.symbols.intern(token_text(tree, source, tree.node(nodes.root).token_start + 1))
+    let theory = Theory { location: reader.location(tree, nodes.root), name, terms: [], atoms: [] }
+    let atoms: Vec<TheoryAtomDefinition> = []
+    let term_nodes: Vec<TheoryTermDefinition> = []
+    let child = tree.node(nodes.first).first_child
+    while child != clok.syntax.NONE {
+        if tree.node(child).kind is .TheoryAtomDefinition {
+            atoms.push(reader.read_theory_atom_definition(mut context, tree, source, child))
+        } else {
+            let definition = TheoryTermDefinition {
+                location: reader.location(tree, child), operators: []
+                name: context.symbols.intern(token_text(tree, source, tree.node(child).token_start))
+            }
+            let operator = tree.node(tree.node(child).first_child).first_child
+            while operator != clok.syntax.NONE {
+                let read = reader.read_theory_operator(mut context, tree, source, operator)
+                context.add_theory_operator(mut definition, read)
+                operator = tree.node(operator).next_sibling
+            }
+            term_nodes.push(definition)
+        }
+        child = tree.node(child).next_sibling
+    }
+    for definition in term_nodes { context.add_theory_terms(mut theory, definition) }
+    for definition in atoms { context.add_theory_atom(mut theory, definition) }
+    context.add_theory(mut program.theories, theory)
+}
+
+priv fn Reader.read_rule(
+    reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    tree: clok.syntax.Tree
+    source: [u8]
+    nodes: StatementNodes
+) {
+    let location = reader.location(tree, nodes.root)
+    let has_head = nodes.first != nodes.body
+    let head: Head = if has_head { reader.read_head(mut context, tree, source, nodes.first) } else {
+        .Single(context.terms.truth_literal(location, false))
+    }
+    let body = reader.read_body(mut context, tree, source, nodes.body)
+    program.add_statement(mut context, Statement { location, head, body })
+}
+
+/// Reads the only statement of the tree.
+pub fn Reader.read_statement(
+    mut reader: Reader
+    mut context: Context
+    mut program: InputProgram
+    mut tree: clok.syntax.Tree
+    source: [u8]
+) -> Request {
+    if reader.read_fact(mut context.symbols, tree, source) is .Some(fact) {
+        program.add_fact(fact)
+        return .None
+    }
+    tree.link()
+    let nodes = nodes_of(tree)
+    let kind = tree.node(nodes.root).kind
+    if kind is .InvalidStatement { return .None }
+    let location = reader.location(tree, nodes.root)
+    let has_terms = !(kind is .TheoryStatement | .ProgramStatement | .IncludeStatement | .ScriptStatement)
+    if has_terms { reader.read_terms(mut context, tree, source, kind is .ConstStatement) }
+    match kind {
+        .Rule => reader.read_rule(mut context, mut program, tree, source, nodes)
+        .Constraint => {
+            let head: Head = .Single(context.terms.truth_literal(location, false))
+            let body = reader.read_body(mut context, tree, source, nodes.body)
+            program.add_statement(mut context, Statement { location, head, body })
+        }
+        .WeakConstraint => {
+            let list = tree.node(nodes.annotation).first_child
+            let terms = reader.read_weighted_tuple(mut context, tree, list, false)
+            let body = reader.read_body(mut context, tree, source, nodes.body)
+            program.add_minimize(mut context, location, terms, body)
+        }
+        .OptimizeStatement => reader.read_optimize(mut context, mut program, tree, source, nodes)
+        .ShowStatement => reader.read_show(mut context, mut program, tree, source, nodes)
+        .DefinedStatement => {
+            program.signatures.insert(read_signature(mut context.symbols, tree, source, nodes.first))
+        }
+        .EdgeStatement => reader.read_edges(mut context, mut program, tree, source, nodes)
+        .HeuristicStatement => reader.read_heuristic(mut context, mut program, tree, source, nodes)
+        .ProjectStatement => reader.read_project(mut context, mut program, tree, source, nodes)
+        .ConstStatement => reader.read_constant(mut context, mut program, tree, source, nodes)
+        .ExternalStatement => reader.read_external(mut context, mut program, tree, source, nodes)
+        .ProgramStatement => reader.read_block(mut context, mut program, tree, source, nodes)
+        .TheoryStatement => reader.read_theory(mut context, mut program, tree, source, nodes)
+        .IncludeStatement => return read_include(reader, tree, source, nodes)
+        .ScriptStatement => {
+            let language = token_text(tree, source, tree.node(nodes.root).token_start + 2)
+            return .Script { language: std.text.from_utf8_lossy(language), location }
+        }
+        _ => assert false
+    }
+    .None
+}

@@ -1,0 +1,82 @@
+/// Strongly connected components with Tarjan's algorithm.
+namespace clok.ground
+
+/// Nodes are numbers. The components come out in the order of gringo: dependencies first, and starting from the node that
+/// was added last.
+pub struct Graph {
+    pub edges: Vec<Vec<u32>>
+}
+
+@derive(Copy)
+priv struct GraphVisit {
+    node: u32
+    edge_next: u32
+}
+
+const UNVISITED: u32 = 0
+const FINISHED: u32 = 0xFFFF_FFFF
+
+pub fn Graph.new() -> Graph { Graph { edges: [] } }
+
+pub fn Graph.add_node(mut graph: Graph) -> u32 {
+    graph.edges.push([])
+    graph.edges.len().to_u32() - 1
+}
+
+pub fn Graph.add_edge(mut graph: Graph, from: u32, to: u32) {
+    assert to.to_u64() < graph.edges.len()
+    graph.edges[from.to_u64()].push(to)
+}
+
+pub fn Graph.components(graph: Graph) -> Vec<Vec<u32>> {
+    let components: Vec<Vec<u32>> = []
+    let orders: Vec<u32> = Vec.filled(graph.edges.len(), UNVISITED)
+    let node = graph.edges.len()
+    while node > 0 {
+        node -= 1
+        if orders[node] == UNVISITED { graph.visit(node.to_u32(), mut orders, mut components) }
+    }
+    components
+}
+
+priv fn Graph.visit(graph: Graph, first: u32, mut orders: Vec<u32>, mut components: Vec<Vec<u32>>) {
+    let order: u32 = 1
+    let stack: Vec<GraphVisit> = [GraphVisit { node: first, edge_next: 0 }]
+    let trail: Vec<u32> = [first]
+    orders[first.to_u64()] = order
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let visit = stack[top]
+        let edges = graph.edges[visit.node.to_u64()].view_of()
+        let edge = visit.edge_next.to_u64()
+        while edge < edges.len() && orders[edges[edge].to_u64()] != UNVISITED { edge += 1 }
+        if edge < edges.len() {
+            stack[top].edge_next = edge.to_u32() + 1
+            order += 1
+            orders[edges[edge].to_u64()] = order
+            stack.push(GraphVisit { node: edges[edge], edge_next: 0 })
+            trail.push(edges[edge])
+            continue
+        }
+        stack.truncate(top)
+        let lowest = orders[visit.node.to_u64()]
+        let is_root = true
+        for target in edges {
+            let reached = orders[target.to_u64()]
+            if reached != FINISHED && reached < lowest {
+                is_root = false
+                lowest = reached
+            }
+        }
+        orders[visit.node.to_u64()] = lowest
+        if !is_root { continue }
+        let component: Vec<u32> = []
+        while trail.try_pop() is .Some(member) {
+            component.push(member)
+            orders[member.to_u64()] = FINISHED
+            if member == visit.node { break }
+        }
+        components.push(component)
+    }
+    assert trail.len() == 0
+}

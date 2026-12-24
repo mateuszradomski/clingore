@@ -1,0 +1,332 @@
+/// Symbols are the values of ground terms. Each different value exists once, so equality is equality of 64 bits.
+///
+/// This directory is a port of the grounder of clingo 5.8 (libgringo, Copyright Roland Kaminski, MIT license). It
+/// keeps the algorithms and the order in which that one does things, because the order shows in the output.
+namespace clok.ground
+
+/// An interned string. Equal strings have equal ids; the order of the ids means nothing.
+@derive(Copy, Eq, Hash)
+pub struct StringId {
+    pub index: u32
+}
+
+pub const STRING_EMPTY: StringId = StringId { index: 0 }
+/// `_`
+pub const STRING_ANONYMOUS: StringId = StringId { index: 1 }
+/// What wraps an argument that a projection keeps, and what stands for one that it drops.
+pub const STRING_KEPT: StringId = StringId { index: 2 }
+pub const STRING_DROPPED: StringId = StringId { index: 3 }
+
+/// `Symbols.new` interns these first, so that the constants above are right.
+const STRINGS_FIRST: [str; 4] = ["", "_", "#b", "#p"]
+
+/// In the order in which clingo sorts them.
+@derive(Copy, Eq)
+pub enum SymbolKind { Infimum, Number, Constant, ConstantNegative, String, Function, Special, Supremum }
+
+/// The kind is in the upper half. The lower half is the number, the string or the function.
+@derive(Copy, Eq, Hash)
+pub struct Symbol {
+    pub bits: u64
+}
+
+/// No value: what a term without a value has.
+pub const SYMBOL_SPECIAL: Symbol = Symbol { bits: 6 << 32 }
+pub const SYMBOL_INFIMUM: Symbol = Symbol { bits: 0 }
+pub const SYMBOL_SUPREMUM: Symbol = Symbol { bits: 7 << 32 }
+
+@inline
+pub fn Symbol.kind(symbol: Symbol) -> SymbolKind {
+    match symbol.bits >> 32 {
+        0 => .Infimum
+        1 => .Number
+        2 => .Constant
+        3 => .ConstantNegative
+        4 => .String
+        5 => .Function
+        6 => .Special
+        _ => .Supremum
+    }
+}
+
+@inline
+pub fn Symbol.is_number(symbol: Symbol) -> bool { symbol.bits >> 32 == 1 }
+
+/// Whether it is a constant, a function or a tuple.
+@inline
+pub fn Symbol.is_function(symbol: Symbol) -> bool {
+    let kind = symbol.bits >> 32
+    kind == 2 || kind == 3 || kind == 5
+}
+
+@inline
+pub fn Symbol.is_special(symbol: Symbol) -> bool { symbol == SYMBOL_SPECIAL }
+
+@inline
+pub fn Symbol.number(symbol: Symbol) -> i32 {
+    assert symbol.is_number()
+    symbol.bits.to_u32().to_i32()
+}
+
+@inline
+pub fn number_symbol(number: i32) -> Symbol { Symbol { bits: (1 << 32) | number.to_u32().to_u64() } }
+
+@inline
+pub fn constant_symbol(name: StringId) -> Symbol { Symbol { bits: (2 << 32) | name.index.to_u64() } }
+
+@inline
+pub fn string_symbol(text: StringId) -> Symbol { Symbol { bits: (4 << 32) | text.index.to_u64() } }
+
+/// The name, arity and sign of an atom. `-p(X)` is `p/1` with a negative sign.
+@derive(Copy, Eq, Hash)
+pub struct Signature {
+    pub name: StringId
+    pub arity: u32
+    pub is_negative: bool
+}
+
+pub fn Signature.negated(signature: Signature) -> Signature {
+    Signature { name: signature.name, arity: signature.arity, is_negative: !signature.is_negative }
+}
+
+@derive(Copy)
+priv struct Function {
+    signature: Signature
+    arguments_start: u32
+    hash: u32
+}
+
+pub struct Symbols {
+    priv string_bytes: Vec<u8>
+    /// Where each string ends in `string_bytes`.
+    priv string_ends: Vec<u32>
+    /// Open addressing; an index plus one, or 0 for a free slot. Doubles when it is half full.
+    priv string_slots: Vec<u32>
+    priv functions: Vec<Function>
+    priv arguments: Vec<Symbol>
+    priv function_slots: Vec<u32>
+}
+
+const SLOTS_INITIAL: u64 = 1024
+
+pub fn Symbols.new() -> Symbols {
+    let symbols = Symbols {
+        string_bytes: [], string_ends: [], string_slots: Vec.filled(SLOTS_INITIAL, 0)
+        functions: [], arguments: [], function_slots: Vec.filled(SLOTS_INITIAL, 0)
+    }
+    for i in 0..STRINGS_FIRST.len() {
+        let id = symbols.intern(STRINGS_FIRST[i])
+        assert id.index.to_u64() == i
+    }
+    symbols
+}
+
+@inline
+@overflow(wrap)
+pub fn hash_mix(hash: u64, value: u64) -> u64 {
+    let mixed = (hash ^ value) * 0x9E37_79B9_7F4A_7C15
+    mixed ^ (mixed >> 32)
+}
+
+priv fn hash_bytes(text: [u8]) -> u64 {
+    let hash: u64 = text.len()
+    for byte in text { hash = hash_mix(hash, byte.to_u64()) }
+    hash
+}
+
+pub fn Symbols.intern(mut symbols: Symbols, text: [u8]) -> StringId {
+    let mask = symbols.string_slots.len() - 1
+    let slot = hash_bytes(text) & mask
+    while symbols.string_slots[slot] != 0 {
+        let id = StringId { index: symbols.string_slots[slot] - 1 }
+        if symbols.text(id) == text { return id }
+        slot = (slot + 1) & mask
+    }
+    let id = StringId { index: symbols.string_ends.len().to_u32() }
+    symbols.string_bytes.push_bytes(text)
+    symbols.string_ends.push(symbols.string_bytes.len().to_u32())
+    symbols.string_slots[slot] = id.index + 1
+    if symbols.string_ends.len() * 2 > symbols.string_slots.len() { symbols.grow_strings() }
+    id
+}
+
+@cold
+priv fn Symbols.grow_strings(mut symbols: Symbols) {
+    let count = symbols.string_slots.len() * 2
+    let mask = count - 1
+    let slots: Vec<u32> = Vec.filled(count, 0)
+    for index in 0..symbols.string_ends.len() {
+        let slot = hash_bytes(symbols.text(StringId { index: index.to_u32() })) & mask
+        while slots[slot] != 0 { slot = (slot + 1) & mask }
+        slots[slot] = index.to_u32() + 1
+    }
+    symbols.string_slots = slots
+}
+
+@inline
+pub fn Symbols.text(symbols: Symbols, id: StringId) -> [u8] from { symbols } {
+    let index = id.index.to_u64()
+    let start: u64 = if index == 0 { 0 } else { symbols.string_ends[index - 1].to_u64() }
+    symbols.string_bytes.view_of()[start..symbols.string_ends[index].to_u64()]
+}
+
+priv fn hash_function(signature: Signature, arguments: [Symbol]) -> u64 {
+    let sign: u64 = if signature.is_negative { 1 } else { 0 }
+    let hash = hash_mix((signature.arity.to_u64() << 1) | sign, signature.name.index.to_u64())
+    for argument in arguments { hash = hash_mix(hash, argument.bits) }
+    hash
+}
+
+/// `name(arguments)`, or the constant `name` without arguments.
+pub fn Symbols.function(mut symbols: Symbols, name: StringId, arguments: [Symbol]) -> Symbol {
+    symbols.signed_function(Signature { name, arity: arguments.len().to_u32(), is_negative: false }, arguments)
+}
+
+pub fn Symbols.signed_function(mut symbols: Symbols, signature: Signature, arguments: [Symbol]) -> Symbol {
+    assert signature.arity.to_u64() == arguments.len()
+    if arguments.len() == 0 {
+        let kind: u64 = if signature.is_negative { 3 } else { 2 }
+        return Symbol { bits: (kind << 32) | signature.name.index.to_u64() }
+    }
+    let hash = hash_function(signature, arguments)
+    let mask = symbols.function_slots.len() - 1
+    let slot = hash & mask
+    while symbols.function_slots[slot] != 0 {
+        let index = symbols.function_slots[slot] - 1
+        if symbols.is_same_function(index, hash.to_u32(), signature, arguments) { return function_symbol(index) }
+        slot = (slot + 1) & mask
+    }
+    let index = symbols.functions.len().to_u32()
+    symbols.functions.push(Function { signature, arguments_start: symbols.arguments.len().to_u32(), hash: hash.to_u32() })
+    for argument in arguments { symbols.arguments.push(argument) }
+    symbols.function_slots[slot] = index + 1
+    if symbols.functions.len() * 2 > symbols.function_slots.len() { symbols.grow_functions() }
+    function_symbol(index)
+}
+
+@inline
+priv fn function_symbol(index: u32) -> Symbol { Symbol { bits: (5 << 32) | index.to_u64() } }
+
+@inline
+priv fn Symbols.is_same_function(symbols: Symbols, index: u32, hash: u32, signature: Signature, arguments: [Symbol]) -> bool {
+    let function = symbols.functions[index.to_u64()]
+    if function.hash != hash { return false }
+    if function.signature != signature { return false }
+    let start = function.arguments_start.to_u64()
+    for i in 0..arguments.len() {
+        if symbols.arguments[start + i] != arguments[i] { return false }
+    }
+    true
+}
+
+/// The slot of a function only depends on the lower half of its hash, which `Function` has.
+@cold
+priv fn Symbols.grow_functions(mut symbols: Symbols) {
+    let count = symbols.function_slots.len() * 2
+    assert count <= 1 << 32
+    let mask = count - 1
+    let slots: Vec<u32> = Vec.filled(count, 0)
+    for index in 0..symbols.functions.len() {
+        let slot = symbols.functions[index].hash.to_u64() & mask
+        while slots[slot] != 0 { slot = (slot + 1) & mask }
+        slots[slot] = index.to_u32() + 1
+    }
+    symbols.function_slots = slots
+}
+
+/// Only for constants, functions and tuples.
+@inline
+pub fn Symbols.signature(symbols: Symbols, symbol: Symbol) -> Signature {
+    if symbol.bits >> 32 == 5 { return symbols.functions[symbol.bits & 0xFFFF_FFFF].signature }
+    assert symbol.is_function()
+    Signature { name: StringId { index: symbol.bits.to_u32() }, arity: 0, is_negative: symbol.bits >> 32 == 3 }
+}
+
+@inline
+pub fn Symbols.arguments_of(symbols: Symbols, symbol: Symbol) -> [Symbol] from { symbols } {
+    if symbol.bits >> 32 != 5 { return symbols.arguments.view_of()[0..0] }
+    let function = symbols.functions[symbol.bits & 0xFFFF_FFFF]
+    let start = function.arguments_start.to_u64()
+    symbols.arguments.view_of()[start..start + function.signature.arity.to_u64()]
+}
+
+/// For `argument_at`, or 0 if there are none.
+@inline
+pub fn Symbols.arguments_start(symbols: Symbols, symbol: Symbol) -> u32 {
+    if symbol.bits >> 32 != 5 { return 0 }
+    symbols.functions[symbol.bits & 0xFFFF_FFFF].arguments_start
+}
+
+@inline
+pub fn Symbols.argument_at(symbols: Symbols, position: u32) -> Symbol { symbols.arguments[position.to_u64()] }
+
+/// `-symbol` for a function; `-a` becomes `a`.
+pub fn Symbols.negate_function(mut symbols: Symbols, symbol: Symbol) -> Symbol {
+    if symbol.bits >> 32 == 2 { return Symbol { bits: symbol.bits + (1 << 32) } }
+    if symbol.bits >> 32 == 3 { return Symbol { bits: symbol.bits - (1 << 32) } }
+    let arguments = symbols.arguments_of(symbol).to_vec()
+    symbols.signed_function(symbols.signature(symbol).negated(), arguments)
+}
+
+/// Like `strcmp`.
+pub fn compare_bytes(left: [u8], right: [u8]) -> Ordering {
+    let length = std.num.min(left.len(), right.len())
+    for i in 0..length {
+        if left[i] != right[i] { return if left[i] < right[i] { .Less } else { .Greater } }
+    }
+    left.len().cmp(right.len())
+}
+
+pub fn Symbols.compare_strings(symbols: Symbols, left: StringId, right: StringId) -> Ordering {
+    if left == right { return .Equal }
+    compare_bytes(symbols.text(left), symbols.text(right))
+}
+
+pub fn Symbols.compare_signatures(symbols: Symbols, left: Signature, right: Signature) -> Ordering {
+    if left.is_negative != right.is_negative { return if right.is_negative { .Less } else { .Greater } }
+    if left.arity != right.arity { return left.arity.cmp(right.arity) }
+    symbols.compare_strings(left.name, right.name)
+}
+
+/// Compares everything but functions, whose arguments are left to the caller.
+priv fn Symbols.compare_shallow(symbols: Symbols, left: Symbol, right: Symbol) -> Ordering {
+    if left == right { return .Equal }
+    let kind = left.bits >> 32
+    if kind != right.bits >> 32 { return kind.cmp(right.bits >> 32) }
+    match left.kind() {
+        .Number => left.number().cmp(right.number())
+        .Function => symbols.compare_signatures(symbols.signature(left), symbols.signature(right))
+        _ => symbols.compare_strings(StringId { index: left.bits.to_u32() }, StringId { index: right.bits.to_u32() })
+    }
+}
+
+/// The order of clingo's terms. No two different symbols are equal in it.
+pub fn Symbols.compare(symbols: Symbols, left: Symbol, right: Symbol) -> Ordering {
+    if left == right { return .Equal }
+    let first = symbols.compare_shallow(left, right)
+    if !(first is .Equal) { return first }
+    // The arguments that are still to compare, the next one last.
+    let pending: Vec<(Symbol, Symbol)> = []
+    let current = (left, right)
+    loop {
+        let left_arguments = symbols.arguments_of(current.0)
+        let right_arguments = symbols.arguments_of(current.1)
+        assert left_arguments.len() == right_arguments.len()
+        let i = left_arguments.len()
+        while i > 0 {
+            i -= 1
+            if left_arguments[i] != right_arguments[i] { pending.push((left_arguments[i], right_arguments[i])) }
+        }
+        current = pending.pop() catch { NotFound => break }
+        let order = symbols.compare_shallow(current.0, current.1)
+        if !(order is .Equal) { return order }
+        assert current.0.kind() == .Function
+    }
+    // Different symbols of the same signature differ in an argument.
+    assert false
+    .Equal
+}
+
+pub fn Symbols.is_less(symbols: Symbols, left: Symbol, right: Symbol) -> bool {
+    symbols.compare(left, right) is .Less
+}

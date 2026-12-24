@@ -1,119 +1,33 @@
-/// The options of gringo, for the grounder.
+/// The options of gringo.
 namespace clok.run
 
-pub const OUTPUT_INTERMEDIATE: u32 = 0
-pub const OUTPUT_TEXT: u32 = 1
-pub const OUTPUT_REIFY: u32 = 2
-pub const OUTPUT_SMODELS: u32 = 3
-
-pub const DEBUG_NONE: u32 = 0
-pub const DEBUG_TEXT: u32 = 1
-pub const DEBUG_TRANSLATE: u32 = 2
-pub const DEBUG_ALL: u32 = 3
-
-@derive(Copy)
-pub struct Warnings {
-    pub atom_undefined: bool = true
-    pub file_included: bool = true
-    pub operation_undefined: bool = true
-    pub global_variable: bool = true
-    pub other: bool = true
-}
-
-/// A predicate that `--show-preds` names.
-pub struct ShownSignature {
-    pub name: str
-    pub arity: u32
-    pub is_negative: bool
-}
-
-pub struct GroundOptions {
-    /// As written after `--const`: `id=term`, not checked yet.
-    pub constants: Vec<str>
-    pub output: u32 = OUTPUT_INTERMEDIATE
-    pub output_debug: u32 = DEBUG_NONE
-    pub warnings: Warnings = Warnings {}
-    pub rewrites_minimize: bool = false
-    pub keeps_facts_in_bodies: bool = false
-    pub keeps_facts_in_symbols: bool = false
-    pub reifies_components: bool = false
-    pub reifies_steps: bool = false
-    pub shown: Vec<ShownSignature>
-    pub is_single_shot: bool = false
-    /// `--text` or `--output` was given, which only grounds.
-    pub is_text_given: bool = false
-    pub is_output_given: bool = false
-}
-
-pub fn GroundOptions.new() -> GroundOptions { GroundOptions { constants: [], shown: [] } }
-
-fn GroundOptions.apply(mut options: GroundOptions, name: str, value: str) -> bool {
-    let cursor = cursor_of(value)
+/// Whether the value is valid.
+fn RunOptions.apply_ground_option(mut options: RunOptions, name: str, value: str) -> bool {
     match name {
         "text" => {
             options.is_text_given = true
-            options.output = OUTPUT_TEXT
-            return true
-        }
-        "const" => {
-            options.constants.push(value.clone())
-            return true
+            options.ground.format = .Text
         }
         "output" => {
             options.is_output_given = true
-            options.output = cursor.next_name("intermediate,text,reify,smodels")
+            match value {
+                "intermediate" => { options.ground.format = .Intermediate }
+                "text" => { options.ground.format = .Text }
+                "reify" => { options.ground.format = .Reify }
+                "smodels" => { options.ground.format = .Smodels }
+                _ => return false
+            }
         }
-        "output-debug" => { options.output_debug = cursor.next_name("none,text,translate,all") }
-        "warn" => return apply_warning(value, mut options.warnings)
-        "rewrite-minimize" => return apply_flag(value, mut options.rewrites_minimize)
-        "keep-facts" => return apply_flag(value, mut options.keeps_facts_in_bodies)
-        "preserve-facts" => {
-            let kept = cursor.next_name("none,body,symtab,all")
-            options.keeps_facts_in_bodies = kept & 1 != 0
-            options.keeps_facts_in_symbols = kept & 2 != 0
-        }
-        "reify-sccs" => return apply_flag(value, mut options.reifies_components)
-        "reify-steps" => return apply_flag(value, mut options.reifies_steps)
-        "show-preds" => return options.show(value)
-        "single-shot" => return apply_flag(value, mut options.is_single_shot)
+        "const" => options.ground.definitions.push(value.clone())
+        "warn" => return options.ground.set_warning(value)
+        "rewrite-minimize" => return apply_flag(value, mut options.ground.rewrites_minimize)
+        "keep-facts" => return apply_flag(value, mut options.ground.keeps_facts)
+        "preserve-facts" => return options.ground.set_preserved_facts(value)
+        "reify-sccs" => return apply_flag(value, mut options.ground.reifies_components)
+        "reify-steps" => return apply_flag(value, mut options.ground.reifies_steps)
+        "show-preds" => return options.ground.set_shown(value)
+        "single-shot" => return apply_flag(value, mut options.ground.is_single_shot)
         _ => { assert false }
-    }
-    cursor.is_done()
-}
-
-fn apply_warning(value: str, mut warnings: Warnings) -> bool {
-    if value == "none" || value == "all" {
-        let is_on = value == "all"
-        warnings = Warnings {
-            atom_undefined: is_on, file_included: is_on, operation_undefined: is_on, global_variable: is_on, other: is_on
-        }
-        return true
-    }
-    let is_on = !value.starts_with("no-")
-    let name = if is_on { value.clone() } else { value[3..value.len()].clone() }
-    match name {
-        "atom-undefined" => { warnings.atom_undefined = is_on }
-        "file-included" => { warnings.file_included = is_on }
-        "operation-undefined" => { warnings.operation_undefined = is_on }
-        "global-variable" => { warnings.global_variable = is_on }
-        "other" => { warnings.other = is_on }
-        _ => return false
-    }
-    true
-}
-
-/// `p/1,-q/2`.
-fn GroundOptions.show(mut options: GroundOptions, value: str) -> bool {
-    for signature in value.split(",") {
-        if signature.is_empty() { continue }
-        let split = signature.find("/") ?? 0
-        if split == 0 { return false }
-        let cursor = cursor_of(signature[split + 1..signature.len()].clone())
-        let arity = cursor.next_u32()
-        if !cursor.is_done() { return false }
-        let is_negative = signature.byte(0) == '-'
-        let start: u64 = if is_negative { 1 } else { 0 }
-        options.shown.push(ShownSignature { name: signature[start..split].clone(), arity, is_negative })
     }
     true
 }

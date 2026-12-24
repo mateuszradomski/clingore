@@ -1,0 +1,298 @@
+/// Folds constants, and takes intervals and calls of scripts out of terms.
+namespace clok.ground
+
+/// `variable` takes each value from `lower` to `upper`.
+@derive(Copy)
+pub struct IntervalUse {
+    pub variable: TermId
+    pub lower: TermId
+    pub upper: TermId
+}
+
+/// `variable` takes each value that the function returns.
+pub struct ScriptUse {
+    pub variable: TermId
+    pub name: StringId
+    pub arguments: Vec<TermId>
+}
+
+/// What is taken out of the terms of one element or statement.
+pub struct Extracted {
+    pub level: u32
+    pub intervals: Vec<IntervalUse>
+    pub scripts: Vec<ScriptUse>
+}
+
+pub fn Extracted.at_level(level: u32) -> Extracted { Extracted { level, intervals: [], scripts: [] } }
+
+@derive(Copy)
+pub enum Simplified {
+    /// The term is projected if some `_` in it stands for a whole argument.
+    Kept { term: TermId, is_projected: bool }
+    Constant(Symbol)
+    Linear { variable: TermId, factor: i32, offset: i32 }
+    /// The term never has a value.
+    Undefined
+}
+
+/// The term to put into a place. In arithmetic, `1*X+0` is just `X`.
+pub fn Context.settle(mut context: Context, simplified: Simplified, original: TermId, is_arithmetic: bool) -> TermId {
+    match simplified {
+        .Kept { term, .. } => term
+        .Constant(symbol) => match context.terms.kind(original) {
+            .Value(same) if same == symbol => original
+            _ => context.terms.value(symbol, context.terms.location(original))
+        }
+        .Linear { variable, factor, offset } => if is_arithmetic && factor == 1 && offset == 0 { variable } else {
+            context.terms.linear(variable, factor, offset, context.terms.location(variable))
+        }
+        .Undefined => original
+    }
+}
+
+priv fn Context.is_not_number(context: Context, simplified: Simplified) -> bool {
+    match simplified {
+        .Undefined => true
+        .Linear { .. } => false
+        .Constant(symbol) => !symbol.is_number()
+        .Kept { term, .. } => match context.terms.kind(term) {
+            .Function(_) => true
+            .Value(symbol) => !symbol.is_number()
+            _ => false
+        }
+    }
+}
+
+priv fn Context.is_not_function(context: Context, simplified: Simplified) -> bool {
+    match simplified {
+        .Undefined | .Linear { .. } => true
+        .Constant(symbol) => !symbol.is_function()
+        .Kept { term, .. } => match context.terms.kind(term) {
+            .Value(symbol) => !symbol.is_function()
+            .Unary(operator) => operator != .Negate
+            .Linear { .. } | .Binary(_) | .Interval => true
+            _ => false
+        }
+    }
+}
+
+@derive(Copy)
+priv struct SimplifyFrame {
+    term: TermId
+    child_next: u32
+    /// Whether `_` may stay to be projected away.
+    is_positional: bool
+    is_arithmetic: bool
+}
+
+/// Whether the rest of the children is left alone after one without a value.
+priv fn stops_at_undefined(kind: TermKind) -> bool {
+    match kind {
+        .Function(_) | .Interval | .Script(_) => true
+        _ => false
+    }
+}
+
+priv fn child_frame(kind: TermKind, parent: SimplifyFrame, child: TermId) -> SimplifyFrame {
+    let is_arithmetic = match kind {
+        .Unary(operator) => operator != .Negate || parent.is_arithmetic
+        .Binary(_) => true
+        _ => false
+    }
+    SimplifyFrame { term: child, child_next: 0, is_positional: kind is .Function(_) && parent.is_positional, is_arithmetic }
+}
+
+/// `auxiliary_count` numbers the new variables of the statement.
+pub fn Context.simplify(
+    mut context: Context
+    mut extracted: Extracted
+    mut auxiliary_count: u32
+    term: TermId
+    is_positional: bool
+    is_arithmetic: bool
+) -> Simplified {
+    let frames: Vec<SimplifyFrame> = [SimplifyFrame { term, child_next: 0, is_positional, is_arithmetic }]
+    let results: Vec<Simplified> = []
+    loop {
+        let top = frames.len() - 1
+        let frame = frames[top]
+        let kind = context.terms.kind(frame.term)
+        let count: u32 = if kind is .Linear { .. } { 0 } else { context.terms.child_count(frame.term) }
+        let is_cut = frame.child_next > 0 && results[results.len() - 1] is .Undefined && stops_at_undefined(kind)
+        if frame.child_next < count && !is_cut {
+            frames[top].child_next += 1
+            frames.push(child_frame(kind, frame, context.terms.child(frame.term, frame.child_next)))
+            continue
+        }
+        let start = results.len() - frame.child_next.to_u64()
+        let result: Simplified = if is_cut { .Undefined } else {
+            context.simplify_node(mut extracted, mut auxiliary_count, frame, results.view_of()[start..])
+        }
+        results.truncate(start)
+        frames.truncate(top)
+        if top == 0 { return result }
+        results.push(result)
+    }
+}
+
+priv fn Context.simplify_node(
+    mut context: Context
+    mut extracted: Extracted
+    mut auxiliary_count: u32
+    frame: SimplifyFrame
+    children: [Simplified]
+) -> Simplified {
+    let location = context.terms.location(frame.term)
+    match context.terms.kind(frame.term) {
+        .Value(symbol) => .Constant(symbol)
+        .Variable { name, level } => {
+            let variable = frame.term
+            if name == STRING_ANONYMOUS {
+                if frame.is_positional { return .Kept { term: variable, is_projected: true } }
+                variable = context.auxiliary_variable(mut auxiliary_count, "#Anon", level, location)
+            }
+            if frame.is_arithmetic { .Linear { variable, factor: 1, offset: 0 } } else {
+                .Kept { term: variable, is_projected: false }
+            }
+        }
+        .Linear { .. } => .Kept { term: frame.term, is_projected: false }
+        .Unary(operator) => context.simplify_unary(frame, operator, children[0])
+        .Binary(operator) => context.simplify_binary(frame, operator, children[0], children[1])
+        .Interval => {
+            let lower = context.settle(children[0], context.terms.child(frame.term, 0), true)
+            let upper = context.settle(children[1], context.terms.child(frame.term, 1), true)
+            if children[1] is .Undefined { return .Undefined }
+            let variable = context.auxiliary_variable(mut auxiliary_count, "#Range", extracted.level, location)
+            extracted.intervals.push(IntervalUse { variable, lower, upper })
+            .Linear { variable, factor: 1, offset: 0 }
+        }
+        .Script(name) => {
+            if children.len() > 0 && children[children.len() - 1] is .Undefined { return .Undefined }
+            let arguments = context.settle_children(frame.term, children)
+            let variable = context.auxiliary_variable(mut auxiliary_count, "#Script", extracted.level, location)
+            extracted.scripts.push(ScriptUse { variable, name, arguments })
+            if frame.is_arithmetic { .Linear { variable, factor: 1, offset: 0 } } else {
+                .Kept { term: variable, is_projected: false }
+            }
+        }
+        .Function(name) => context.simplify_function(frame.term, name, children)
+        _ => {
+            assert false
+            .Undefined
+        }
+    }
+}
+
+priv fn Context.settle_children(mut context: Context, term: TermId, children: [Simplified]) -> Vec<TermId> {
+    let settled: Vec<TermId> = []
+    for i in 0..children.len() {
+        settled.push(context.settle(children[i], context.terms.child(term, i.to_u32()), false))
+    }
+    settled
+}
+
+priv fn Context.simplify_function(mut context: Context, term: TermId, name: StringId, children: [Simplified]) -> Simplified {
+    let is_projected = false
+    let values: Vec<Symbol> = []
+    for child in children {
+        match child {
+            .Undefined => return .Undefined
+            .Constant(symbol) => values.push(symbol)
+            .Kept { is_projected: is_child_projected, .. } => if is_child_projected { is_projected = true }
+            _ => {}
+        }
+    }
+    if values.len() == children.len() { return .Constant(context.symbols.function(name, values)) }
+    let settled = context.settle_children(term, children)
+    .Kept { term: context.terms.with_children(term, settled), is_projected }
+}
+
+@overflow(wrap)
+priv fn Context.simplify_unary(
+    mut context: Context
+    frame: SimplifyFrame
+    operator: UnaryOperator
+    argument: Simplified
+) -> Simplified {
+    if argument is .Undefined { return .Undefined }
+    // `-f(X)` is fine where a number is not needed.
+    let may_be_function = operator == .Negate && !frame.is_arithmetic
+    let is_undefined = context.is_not_number(argument) && (!may_be_function || context.is_not_function(argument))
+    if is_undefined {
+        let shown = context.settle(argument, context.terms.child(frame.term, 0), false)
+        let whole = context.terms.with_children(frame.term, [shown])
+        context.report_term(context.terms.location(frame.term), "operation undefined", whole)
+        return .Undefined
+    }
+    if argument is .Constant(symbol) {
+        if symbol.is_number() { return .Constant(number_symbol(operator.apply(symbol.number()))) }
+        return .Constant(context.symbols.negate_function(symbol))
+    }
+    if argument is .Linear { variable, factor, offset } {
+        if operator == .Negate { return .Linear { variable, factor: -factor, offset: -offset } }
+    }
+    let settled = context.settle(argument, context.terms.child(frame.term, 0), !may_be_function)
+    .Kept { term: context.terms.with_children(frame.term, [settled]), is_projected: false }
+}
+
+priv fn is_zero(simplified: Simplified) -> bool {
+    if simplified is .Constant(symbol) { symbol == number_symbol(0) } else { false }
+}
+
+priv fn Context.simplify_binary(
+    mut context: Context
+    frame: SimplifyFrame
+    operator: BinaryOperator
+    left: Simplified
+    right: Simplified
+) -> Simplified {
+    if left is .Undefined || right is .Undefined { return .Undefined }
+    let divides = operator == .Divide || operator == .Modulo
+    let is_undefined = context.is_not_number(left) || context.is_not_number(right) || divides && is_zero(right)
+    if !is_undefined {
+        // gringo does not fold a product with zero.
+        let is_kept = operator == .Multiply && (is_zero(left) || is_zero(right))
+        if !is_kept {
+            match fold(operator, left, right) {
+                .Value(folded) => return folded
+                .Undefined => is_undefined = true
+                .Open => {}
+            }
+        }
+    }
+    let settled_left = context.settle(left, context.terms.child(frame.term, 0), true)
+    let settled_right = context.settle(right, context.terms.child(frame.term, 1), true)
+    let whole = context.terms.with_children(frame.term, [settled_left, settled_right])
+    if is_undefined {
+        context.report_term(context.terms.location(frame.term), "operation undefined", whole)
+        return .Undefined
+    }
+    .Kept { term: whole, is_projected: false }
+}
+
+@derive(Copy)
+priv enum Folded { Value(Simplified), Undefined, Open }
+
+/// Both sides are numbers as far as they are known.
+@overflow(wrap)
+priv fn fold(operator: BinaryOperator, left: Simplified, right: Simplified) -> Folded {
+    match (left, right) {
+        (.Constant(x), .Constant(y)) => match operator.apply(x.number(), y.number()) {
+            .Some(number) => .Value(.Constant(number_symbol(number)))
+            .None => .Undefined
+        }
+        (.Constant(x), .Linear { variable, factor, offset }) => match operator {
+            .Add => .Value(.Linear { variable, factor, offset: offset + x.number() })
+            .Subtract => .Value(.Linear { variable, factor: -factor, offset: x.number() - offset })
+            .Multiply => .Value(.Linear { variable, factor: factor * x.number(), offset: offset * x.number() })
+            _ => .Open
+        }
+        (.Linear { variable, factor, offset }, .Constant(y)) => match operator {
+            .Add => .Value(.Linear { variable, factor, offset: offset + y.number() })
+            .Subtract => .Value(.Linear { variable, factor, offset: offset - y.number() })
+            .Multiply => .Value(.Linear { variable, factor: factor * y.number(), offset: offset * y.number() })
+            _ => .Open
+        }
+        _ => .Open
+    }
+}

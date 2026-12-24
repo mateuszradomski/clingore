@@ -1,0 +1,237 @@
+/// What the files say, before and after it is made ready for grounding.
+namespace clok.ground
+
+@derive(Copy)
+pub struct Parameter {
+    pub name: StringId
+    pub location: Location
+}
+
+/// The statements behind all `#program name(parameters).` with the same name and the same parameters.
+pub struct Block {
+    pub location: Location
+    /// With `#inc_` in front.
+    pub name: StringId
+    pub parameters: Vec<Parameter>
+    priv added_facts: Vec<Symbol>
+    priv added_statements: Vec<Statement>
+    /// These are ready for grounding.
+    pub facts: Vec<Symbol>
+    pub statements: Vec<Statement>
+}
+
+@derive(Copy)
+pub struct ShownSignature {
+    pub location: Location
+    pub signature: Signature
+}
+
+/// From `#show name/arity.` Without any, everything is shown.
+pub struct ShownSignatures {
+    pub items: Vec<ShownSignature>
+    pub is_active: bool
+}
+
+pub struct InputProgram {
+    pub blocks: Vec<Block>
+    /// The block that new statements go to.
+    priv current: u64
+    pub constants: Constants
+    pub theories: Vec<Theory>
+    /// What some rule may derive, or what `#defined` asks not to be warned about.
+    pub signatures: Set<Signature>
+    pub shown: ShownSignatures
+    pub has_incmode: bool
+    /// Make rules of weak constraints.
+    pub rewrites_minimize: bool = false
+    priv simplifier: Simplifier
+    /// The rules that project arguments away.
+    pub projection_statements: Vec<Statement>
+}
+
+pub fn InputProgram.new() -> InputProgram {
+    InputProgram {
+        blocks: [], current: 0, constants: Constants.new(), theories: [], signatures: Set.new()
+        shown: ShownSignatures { items: [], is_active: false }, has_incmode: false, simplifier: Simplifier.new()
+        projection_statements: []
+    }
+}
+
+priv fn has_names(parameters: [Parameter], names: [Parameter]) -> bool {
+    if parameters.len() != names.len() { return false }
+    for i in 0..parameters.len() { if parameters[i].name != names[i].name { return false } }
+    true
+}
+
+pub fn InputProgram.begin_block(
+    mut program: InputProgram
+    mut context: Context
+    location: Location
+    name: [u8]
+    parameters: [Parameter]
+) {
+    let text = std.bytes.of_str("#inc_")
+    for byte in name { text.push(byte) }
+    let id = context.symbols.intern(text)
+    for i in 0..program.blocks.len() {
+        if program.blocks[i].name == id && has_names(program.blocks[i].parameters, parameters) {
+            program.current = i
+            return
+        }
+    }
+    program.current = program.blocks.len()
+    program.blocks.push(Block {
+        location, name: id, parameters: parameters.to_vec(), added_facts: [], added_statements: [], facts: []
+        statements: []
+    })
+}
+
+pub fn InputProgram.add_fact(mut program: InputProgram, fact: Symbol) {
+    program.blocks[program.current].added_facts.push(fact)
+}
+
+pub fn InputProgram.add_statement(mut program: InputProgram, mut context: Context, statement: Statement) {
+    if context.fact_of(statement) is .Some(fact) { program.add_fact(fact) } else {
+        program.blocks[program.current].added_statements.push(statement.clone())
+    }
+}
+
+pub fn ShownSignatures.add(mut shown: ShownSignatures, location: Location, signature: Signature) {
+    shown.is_active = true
+    shown.add_quietly(location, signature)
+}
+
+/// Shows the signature, but only if the program says what to show.
+fn ShownSignatures.add_quietly(mut shown: ShownSignatures, location: Location, signature: Signature) {
+    for item in shown.items { if item.signature == signature { return } }
+    shown.items.push(ShownSignature { location, signature })
+}
+
+/// The variables that stand for the parameters of a block, and what the block is known by while it is grounded.
+priv struct BlockTerm {
+    term: TermId
+    variables: Vec<TermId>
+    constants: Constants
+}
+
+priv fn Context.block_term(mut context: Context, block: Block) -> BlockTerm {
+    let variables: Vec<TermId> = []
+    let constants = Constants.new()
+    let count: u32 = 0
+    for parameter in block.parameters {
+        let variable = context.auxiliary_variable(mut count, "#Inc", 0, parameter.location)
+        variables.push(variable)
+        let constant = Constant {
+            name: parameter.name, location: parameter.location, value: variable, is_default: false
+        }
+        context.define_constant(mut constants, constant)
+    }
+    let term = if variables.len() == 0 {
+        context.terms.value(constant_symbol(block.name), block.location)
+    } else { context.terms.function(block.name, variables, block.location) }
+    BlockTerm { term, variables, constants }
+}
+
+/// Takes the facts that were added since the last time.
+priv fn InputProgram.prepare_facts(mut program: InputProgram, mut context: Context, index: u64, parameters: Constants) {
+    let added = std.mem.take(mut program.blocks[index].added_facts)
+    for fact in added { program.signatures.insert(context.symbols.signature(fact)) }
+    if program.constants.is_empty() && parameters.is_empty() {
+        if program.blocks[index].facts.len() == 0 { program.blocks[index].facts = move added } else {
+            program.blocks[index].facts.append_copy(added)
+        }
+        return
+    }
+    for original in added {
+        let fact = original
+        let is_fact = for step in 0..2 {
+            let replaced = context.replace_in_fact(if step == 0 { program.constants } else { parameters }, fact)
+            match replaced {
+                .Same => {}
+                .Fact(symbol) => fact = symbol
+                .Rule(term) => {
+                    let location = context.terms.location(term)
+                    let head: Head = .Single(atom_literal(location, .Positive, term))
+                    program.blocks[index].added_statements.push(Statement { location, head, body: [] })
+                    break false
+                }
+            }
+        } else { true }
+        if is_fact { program.blocks[index].facts.push(fact) }
+    }
+}
+
+/// Adds the statement to the block as one that is ready, or as a fact if that is what is left of it.
+priv fn InputProgram.finish_statement(
+    mut program: InputProgram
+    mut context: Context
+    index: u64
+    statement: Statement
+    block_term: TermId
+) {
+    if context.fact_of(statement) is .Some(fact) {
+        program.signatures.insert(context.symbols.signature(fact))
+        program.blocks[index].facts.push(fact)
+        return
+    }
+    let complete = statement.clone()
+    let marker = Literal {
+        location: program.blocks[index].location
+        kind: .Atom { negation: .Positive, atom: block_term, is_auxiliary: true }
+    }
+    complete.body.push(.Single(marker))
+    program.blocks[index].statements.push(context.rewrite_statement(complete))
+}
+
+priv fn InputProgram.prepare_statement(
+    mut program: InputProgram
+    mut context: Context
+    index: u64
+    statement: Statement
+    block: BlockTerm
+) {
+    let replaced = context.replace_statement(
+        block.constants, context.replace_statement(program.constants, statement)
+    )
+    context.terms.assign_levels(replaced, block.variables)
+    let unpooled: Vec<Statement> = if context.terms.has_pool_statement(replaced) {
+        context.terms.unpool_statement(replaced)
+    } else { [replaced.clone()] }
+    for single in unpooled {
+        let parsed = context.parse_theories(program.theories, single)
+        let .Some(simplified) = context.simplify_statement(mut program.simplifier, parsed) else { continue }
+        for part in context.terms.split_statement(simplified) {
+            program.finish_statement(mut context, index, part, block.term)
+        }
+    }
+}
+
+/// Makes everything that was added ready for grounding.
+pub fn InputProgram.prepare(mut program: InputProgram, mut context: Context) {
+    for index in 0..program.blocks.len() {
+        let block = context.block_term(program.blocks[index])
+        let arity = block.variables.len().to_u32()
+        program.signatures.insert(Signature { name: program.blocks[index].name, arity, is_negative: false })
+        program.prepare_facts(mut context, index, block.constants)
+        let added = std.mem.take(mut program.blocks[index].added_statements)
+        for statement in added {
+            program.prepare_statement(mut context, index, statement, block)
+            if context.messages.is_exhausted { return }
+        }
+    }
+    for projection in mut program.simplifier.projections.items {
+        if projection.is_added { continue }
+        projection.is_added = true
+        let location = context.terms.location(projection.atom)
+        let body: Vec<BodyItem> = [.Single(Literal { location, kind: .Projection { atom: projection.atom } })]
+        let head: Head = .Single(atom_literal(location, .Positive, projection.projected))
+        program.projection_statements.push(Statement { location, head, body })
+    }
+}
+
+pub fn InputProgram.check(program: InputProgram, mut context: Context) {
+    for block in program.blocks {
+        for statement in block.statements { context.check_statement(statement) }
+    }
+    context.check_theories(program.theories)
+}

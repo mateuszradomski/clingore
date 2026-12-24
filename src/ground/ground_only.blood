@@ -1,0 +1,91 @@
+/// Grounds a program without solving it, like gringo.
+namespace clok.ground
+
+/// What `Failure` means for the user, after the messages about it.
+pub fn Failure.text(failure: Failure) -> str {
+    match failure {
+        .None => ""
+        .Parsing => "parsing failed"
+        .Preparing => "grounding stopped because of errors"
+        .Script => "fatal error"
+        .TooManyMessages => "too many messages."
+    }
+}
+
+/// Gives the user the messages that came up since the last time.
+pub fn Session.flush_messages(mut session: Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let messages = std.mem.take(mut session.grounder.context.messages.out)
+    if messages.len() == 0 { return }
+    std.sys.Stdio.write_err_bytes(messages.view_of())?
+}
+
+/// Where the ground program goes. Only the writer for `format` is used.
+priv struct GroundPrinter {
+    format: OutputFormat
+    intermediate: clok.program.AspifWriter
+    reify: ReifyWriter
+    smodels: SmodelsWriter
+}
+
+priv fn GroundPrinter.new(options: GroundOptions, is_incremental: bool) -> GroundPrinter {
+    GroundPrinter {
+        format: options.format, intermediate: clok.program.AspifWriter.new(is_incremental)
+        reify: ReifyWriter.new(is_incremental, options.reifies_components, options.reifies_steps)
+        smodels: SmodelsWriter.new(is_incremental)
+    }
+}
+
+/// Prints the bytes and forgets them.
+priv fn print_all(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(out.view_of())?
+    out.clear()
+}
+
+priv fn GroundPrinter.print_step(
+    mut printer: GroundPrinter
+    mut output: Output
+) needs { std.sys.Stdio } fails { std.sys.IoError, UnsupportedOutput } {
+    match printer.format {
+        .Text => print_all(mut output.text)?
+        .Intermediate => {
+            printer.intermediate.write_step(output.program)
+            print_all(mut printer.intermediate.out)?
+        }
+        .Reify => {
+            printer.reify.write_step(output.program)
+            print_all(mut printer.reify.out)?
+        }
+        .Smodels => {
+            printer.smodels.write_step(output.program)?
+            print_all(mut printer.smodels.out)?
+        }
+    }
+}
+
+/// Grounds the program and prints every step of it.
+pub fn ground_only(
+    options: GroundOptions
+) -> Failure needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, UnsupportedOutput } {
+    let session = Session.open(options)
+    let read = session.read()
+    session.flush_messages()?
+    if !(read is .None) { return read }
+    let is_incremental = session.input.has_incmode
+    let printer = GroundPrinter.new(options, is_incremental && !options.is_single_shot)
+    if !is_incremental {
+        let failure = session.ground([Part { name: "base", arguments: [] }])
+        session.flush_messages()?
+        if failure is .None { printer.print_step(mut session.grounder.output)? }
+        return failure
+    }
+    let steps = IncrementalLoop.start(mut session)
+    // Without a solver nobody knows the result of a step.
+    while steps.has_next(.Unknown) {
+        let failure = steps.ground_step(mut session)
+        session.flush_messages()?
+        if !(failure is .None) { return failure }
+        printer.print_step(mut session.grounder.output)?
+        session.end_step()
+    }
+    .None
+}

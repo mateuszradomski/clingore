@@ -34,10 +34,12 @@ pub struct Problem {
     pub objective: Vec<ObjectiveLiteral>
     pub assumptions: Vec<Literal>
     pub edges: Vec<ConditionalEdge>
+    /// By the number of the atom. Only if there can be another step.
+    pub atoms: Vec<Literal>
 }
 
 pub fn Problem.new() -> Problem {
-    Problem { facts: [], shown: [], projections: [], objective: [], assumptions: [], edges: [] }
+    Problem { facts: [], shown: [], projections: [], objective: [], assumptions: [], edges: [], atoms: [] }
 }
 
 /// Preprocesses the program and gives everything to the solver, whose setup can be finished afterwards. The solver has
@@ -60,6 +62,13 @@ fn Solver.adopt_variables(mut solver: Solver, variables: Vec<u8>) {
         let variable = solver.add_variable(flags)
         if variables[i].to_u32() & VARIABLE_FROZEN != 0 { solver.set_frozen(variable, true) }
     }
+}
+
+/// The literals of all atoms.
+pub fn LogicProgram.atom_literals(mut program: LogicProgram, atom_max: u32) -> Vec<Literal> {
+    let literals: Vec<Literal> = []
+    for atom in 0..=atom_max { literals.push(program.literal_for(literal_of(atom, false))) }
+    literals
 }
 
 // Pass 1: preprocessing.

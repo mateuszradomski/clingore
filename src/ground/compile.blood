@@ -1,0 +1,209 @@
+/// Turns terms into what `Evaluator` runs.
+namespace clok.ground
+
+/// The slots of the variables of one ground statement.
+pub struct Slots {
+    priv by_name: Map<StringId, u32>
+}
+
+pub fn Slots.new() -> Slots { Slots { by_name: Map.new() } }
+
+pub fn Slots.len(slots: Slots) -> u32 { slots.by_name.len().to_u32() }
+
+pub fn Slots.of(mut slots: Slots, name: StringId) -> u32 {
+    if slots.by_name.lookup(name) is .Some(slot) { return slot }
+    let slot = slots.by_name.len().to_u32()
+    slots.by_name.insert(name, slot)
+    slot
+}
+
+/// Compiles the term for `Evaluator.evaluate`.
+pub fn Evaluator.compile_value(mut evaluator: Evaluator, terms: Terms, mut slots: Slots, id: TermId) -> CodeRange {
+    let start = evaluator.operations.len().to_u32()
+    let pending: Vec<(TermId, bool)> = [(id, false)]
+    while pending.try_pop() is .Some(entry) {
+        let term = entry.0
+        let children = terms.children_of(term)
+        let kind = terms.kind(term)
+        // The variable of a linear term is part of the operation.
+        if !entry.1 && children.len() > 0 && !(kind is .Linear { .. }) {
+            pending.push((term, true))
+            let index = children.len()
+            while index > 0 {
+                index -= 1
+                pending.push((children[index], false))
+            }
+            continue
+        }
+        let operation: Operation = match kind {
+            .Value(symbol) => .Constant(symbol)
+            .Variable { name, .. } => .Slot(slots.of(name))
+            .Linear { factor, offset } => .Linear { slot: slots.of_term(terms, children[0]), factor, offset, term }
+            .Unary(operator) => .Unary { operator, term }
+            .Binary(operator) => .Binary { operator, term }
+            .Function(name) => .Function { name, count: children.len().to_u32() }
+            // The passes before grounding remove all others.
+            _ => assert false
+        }
+        evaluator.operations.push(operation)
+    }
+    CodeRange { start, end: evaluator.operations.len().to_u32() }
+}
+
+priv fn Slots.of_term(mut slots: Slots, terms: Terms, variable: TermId) -> u32 {
+    let .Variable { name, .. } = terms.kind(variable) else {
+        assert false
+        return 0
+    }
+    slots.of(name)
+}
+
+/// What to do with the parts of a pattern that bind nothing.
+@derive(Copy, Eq)
+pub enum PatternUse {
+    /// The symbol may be any.
+    Filter
+    /// The symbol is known to match. The pattern is only for the variables that get their value from it.
+    Bind
+}
+
+@derive(Copy)
+priv struct PatternPart {
+    term: TermId
+    place: Place
+}
+
+/// Compiles the term for `Evaluator.matches`. Variables that are not in `bound` get their value from the first place in
+/// which they are, and are in `bound` afterwards.
+pub fn Evaluator.compile_pattern(
+    mut evaluator: Evaluator
+    terms: Terms
+    mut slots: Slots
+    mut bound: Set<StringId>
+    id: TermId
+    use: PatternUse
+) -> CodeRange {
+    let start = evaluator.patterns.len().to_u32()
+    let register_next: u32 = 1
+    let pending: Vec<PatternPart> = [PatternPart { term: id, place: Place { register: 0, index: INDEX_WHOLE } }]
+    while pending.try_pop() is .Some(part) {
+        let place = part.place
+        let children = terms.children_of(part.term)
+        match terms.kind(part.term) {
+            .Value(value) => if use is .Filter { evaluator.patterns.push(.CheckValue { place, value }) }
+            .Variable { name, .. } => {
+                if bound.insert(name) { evaluator.patterns.push(.Bind { place, slot: slots.of(name) }) } else {
+                    if use is .Filter { evaluator.patterns.push(.Check { place, slot: slots.of(name) }) }
+                }
+            }
+            .Linear { factor, offset } => {
+                let slot = slots.of_term(terms, children[0])
+                if terms.kind(children[0]) is .Variable { name, .. } && bound.insert(name) {
+                    evaluator.patterns.push(.BindLinear { place, slot, factor, offset })
+                } else if use is .Filter { evaluator.patterns.push(.CheckLinear { place, slot, factor, offset }) }
+            }
+            .Unary(.Negate) => {
+                if use is .Bind && !terms.has_unbound(bound, part.term) { continue }
+                evaluator.patterns.push(.Negate { place, register: register_next })
+                pending.push(PatternPart {
+                    term: children[0], place: Place { register: register_next, index: INDEX_WHOLE }
+                })
+                register_next += 1
+            }
+            .Function(name) => {
+                if use is .Bind && !terms.has_unbound(bound, part.term) { continue }
+                let register = place.register
+                // Atoms come from a domain, so there is no need to look at the signature.
+                if part.term != id || use is .Filter {
+                    let signature = Signature { name, arity: children.len().to_u32(), is_negative: false }
+                    register = register_next
+                    register_next += 1
+                    evaluator.patterns.push(.Open { place, signature, register })
+                }
+                let index = children.len()
+                while index > 0 {
+                    index -= 1
+                    pending.push(PatternPart {
+                        term: children[index], place: Place { register, index: index.to_u32() }
+                    })
+                }
+            }
+            _ => assert false
+        }
+    }
+    CodeRange { start, end: evaluator.patterns.len().to_u32() }
+}
+
+pub fn Terms.has_unbound(terms: Terms, bound: Set<StringId>, id: TermId) -> bool {
+    let walk = TermWalk.from_term(id)
+    while walk.next(terms) is .Some(part) {
+        if terms.kind(part) is .Variable { name, .. } { if !bound.contains(name) { return true } }
+    }
+    false
+}
+
+/// A pattern that finds the atoms for an index. Variables have slots of their own, numbered by the first place that they
+/// are in, so that the same pattern with other names is the same code.
+pub struct IndexPattern {
+    pub operations: Vec<PatternOperation>
+    /// Of all variables. gringo shares an index only between patterns whose levels agree, and an index that was filled
+    /// while atoms were still derived has another order than a new one.
+    pub levels: Vec<u32>
+    /// The slots of the variables that make up the key.
+    pub key_slots: Vec<u32>
+    pub slot_count: u32
+}
+
+/// `keys` are the variables that are known when the index is asked.
+pub fn Evaluator.compile_index(
+    mut evaluator: Evaluator
+    terms: Terms
+    id: TermId
+    keys: [StringId]
+) -> IndexPattern {
+    let slots = Slots.new()
+    let bound: Set<StringId> = Set.new()
+    let code = evaluator.compile_pattern(terms, mut slots, mut bound, id, .Filter)
+    let all = evaluator.patterns.view_of()[code.start.to_u64()..code.end.to_u64()].to_vec()
+    evaluator.patterns.truncate(code.start.to_u64())
+    let key_slots: Vec<u32> = []
+    for key in keys { key_slots.push(slots.of(key)) }
+    let is_needed: Vec<bool> = Vec.filled(slots.len().to_u64(), false)
+    for slot in key_slots { is_needed[slot.to_u64()] = true }
+    for operation in all {
+        match operation {
+            .Check { slot, .. } | .CheckLinear { slot, .. } => is_needed[slot.to_u64()] = true
+            _ => {}
+        }
+    }
+    let operations: Vec<PatternOperation> = []
+    for i in 0..all.len() {
+        // The atoms of a domain all have the same signature.
+        if i == 0 && all[0] is .Open { register: 1, .. } { continue }
+        if all[i] is .Bind { slot, .. } { if !is_needed[slot.to_u64()] { continue } }
+        operations.push(all[i].in_root_register(all[0] is .Open { .. }))
+    }
+    let levels: Vec<u32> = []
+    for part in terms.bottom_up(id) { if terms.kind(part) is .Variable { level, .. } { levels.push(level) } }
+    IndexPattern { operations, levels, key_slots, slot_count: slots.len() }
+}
+
+/// Without the first `Open`, its register is register 0.
+priv fn PatternOperation.in_root_register(operation: PatternOperation, is_opened: bool) -> PatternOperation {
+    if !is_opened { return operation }
+    match operation {
+        .Bind { place, slot } => .Bind { place: place.in_root_register(), slot }
+        .Check { place, slot } => .Check { place: place.in_root_register(), slot }
+        .CheckValue { place, value } => .CheckValue { place: place.in_root_register(), value }
+        .BindLinear { place, slot, factor, offset } => .BindLinear { place: place.in_root_register(), slot, factor, offset }
+        .CheckLinear { place, slot, factor, offset } => {
+            .CheckLinear { place: place.in_root_register(), slot, factor, offset }
+        }
+        .Open { place, signature, register } => .Open { place: place.in_root_register(), signature, register }
+        .Negate { place, register } => .Negate { place: place.in_root_register(), register }
+    }
+}
+
+priv fn Place.in_root_register(place: Place) -> Place {
+    if place.register == 1 { Place { register: 0, index: place.index } } else { place }
+}

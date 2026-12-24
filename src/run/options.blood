@@ -10,7 +10,10 @@ pub const MODE_GRINGO: u32 = 2
 pub struct RunOptions {
     pub mode: u32 = MODE_CLINGO
     pub report: ReportOptions = ReportOptions {}
-    pub ground: GroundOptions
+    pub ground: clok.ground.GroundOptions
+    /// `--text` or `--output` was given, which only grounds.
+    is_text_given: bool = false
+    is_output_given: bool = false
     pub solve: clok.solve.Options
     /// Files to read, `-` is the standard input, as is no file at all.
     pub inputs: Vec<str>
@@ -31,7 +34,9 @@ pub struct RunOptions {
 }
 
 fn RunOptions.new() -> RunOptions {
-    RunOptions { ground: GroundOptions.new(), solve: clok.solve.Options.new(), inputs: [], warnings: [], ignored: [] }
+    RunOptions {
+        ground: clok.ground.GroundOptions {}, solve: clok.solve.Options.new(), inputs: [], warnings: [], ignored: []
+    }
 }
 
 pub fn RunOptions.parse(arguments: Vec<str>) -> RunOptions fails { UsageError } {
@@ -82,18 +87,18 @@ fn has_option(given: Vec<GivenOption>, name: str) -> bool {
 }
 
 fn RunOptions.finish(mut options: RunOptions, given: Vec<GivenOption>) fails { UsageError } {
-    let ground = options.ground
-    if ground.is_text_given && ground.is_output_given {
+    if options.is_text_given && options.is_output_given {
         fail UsageError { message: "'--text' and '--output' are mutually exclusive!", exit: EXIT_NO_RUN, has_hint: false }
     }
-    if ground.is_text_given || ground.is_output_given {
+    if options.is_text_given || options.is_output_given {
         if has_option(given, "mode") && options.mode != MODE_GRINGO {
-            let name = if ground.is_text_given { "text" } else { "output" }
+            let name = if options.is_text_given { "text" } else { "output" }
             let message = "'--$name' can only be used with '--mode=gringo'!"
             fail UsageError { message, exit: EXIT_NO_RUN, has_hint: false }
         }
         options.mode = MODE_GRINGO
     }
+    options.ground.paths = options.inputs.clone()
     if options.report.format == FORMAT_COMPETITION && !has_option(given, "quiet") {
         options.report.models = PRINT_LAST
         options.report.costs = PRINT_LAST

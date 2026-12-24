@@ -1,0 +1,250 @@
+/// Grounds a program step by step: which blocks a step has, what it knows from earlier steps, and what it says about atoms
+/// that nothing derives.
+namespace clok.ground
+
+/// A block of the program with values for its parameters.
+pub struct Part {
+    pub name: str
+    pub arguments: Vec<Symbol>
+}
+
+/// Everything about a program that is grounded, from its text to its output.
+pub struct Session {
+    pub grounder: Grounder
+    pub input: InputProgram
+    pub loader: Loader
+    /// Statements were read that are not prepared yet.
+    priv has_new_statements: bool
+    priv name_count: u32
+    priv is_projection_known: bool
+    /// The heads of earlier steps.
+    priv normal_heads: Vec<TermId>
+    priv other_heads: Vec<TermId>
+    /// Where a message about an unknown atom was given.
+    priv reported_places: Vec<Location>
+}
+
+/// Why there is no ground program.
+@derive(Copy, Eq)
+pub enum Failure { None, Parsing, Preparing, Script, TooManyMessages }
+
+pub fn Session.new(message_limit: u32, options: OutputOptions) -> Session {
+    let context = Context.new(message_limit)
+    Session {
+        grounder: Grounder.new(move context, options), input: InputProgram.new(), loader: Loader.new()
+        has_new_statements: false, name_count: 0, is_projection_known: false, normal_heads: [], other_heads: []
+        reported_places: []
+    }
+}
+
+/// Reads all files that were added to the loader.
+pub fn Session.read(mut session: Session) -> Failure needs { std.sys.Fs, std.sys.Env } {
+    let is_done = session.loader.read(mut session.grounder.context, mut session.input)
+    if session.grounder.context.messages.is_exhausted { return .TooManyMessages }
+    if !is_done { return .Script }
+    session.grounder.context.resolve_constants(mut session.input.constants)
+    session.has_new_statements = true
+    if session.grounder.context.messages.has_error { .Parsing } else { .None }
+}
+
+/// The value of a constant of the program, if it has one.
+pub fn Session.constant(mut session: Session, name: str) -> Option<Symbol> {
+    let id = session.grounder.context.symbols.intern(std.bytes.of_str(name))
+    let .Some(term) = session.input.constants.lookup(id) else { return .None }
+    let slots = Slots.new()
+    let code = session.grounder.evaluator.compile_value(session.grounder.context.terms, mut slots, term)
+    let symbol = session.grounder.evaluator.evaluate(mut session.grounder.context, code)
+    if symbol.is_undefined() { .None } else { .Some(symbol) }
+}
+
+/// Grounds the parts and adds what comes out of them to the output.
+pub fn Session.ground(mut session: Session, parts: [Part]) -> Failure {
+    if session.has_new_statements {
+        session.input.prepare(mut session.grounder.context)
+        if session.grounder.context.messages.is_exhausted { return .TooManyMessages }
+        session.input.check(mut session.grounder.context)
+        if session.grounder.context.messages.is_exhausted { return .TooManyMessages }
+        if session.grounder.context.messages.has_error { return .Preparing }
+        session.has_new_statements = false
+    }
+    let blocks = session.requested_blocks(parts)
+    let components = session.start_program(blocks)
+    session.report_unknown_atoms()
+    session.prepare_domains(blocks, parts)
+    if session.grounder.context.messages.is_exhausted { return .TooManyMessages }
+    session.grounder.ground(components)
+    if session.grounder.context.messages.is_exhausted { return .TooManyMessages }
+    session.grounder.output.finish_step(
+        mut session.grounder.domains, mut session.grounder.context.symbols, session.input.shown
+    )
+    .None
+}
+
+/// Forgets what does not matter for the next step.
+pub fn Session.end_step(mut session: Session) { session.grounder.output.end_step() }
+
+/// Gives an external atom a value. An atom that is not in the program does not get one.
+pub fn Session.assign_external(mut session: Session, symbol: Symbol, value: clok.program.ExternalValue) {
+    let offset = session.grounder.domains.table.find(symbol)
+    if offset == OFFSET_NONE { return }
+    let signature = session.grounder.context.symbols.signature(symbol)
+    let .Some(domain) = session.grounder.domains.find_predicate(signature) else { return }
+    let atom = session.grounder.domains.items[domain.to_u64()].atoms[offset.to_u64()]
+    if !atom.is_defined() || atom.number == 0 { return }
+    session.grounder.output.program.externals.push(clok.program.External { atom: atom.number - 1, value })
+    session.grounder.output.program.sequence.push(.External)
+}
+
+/// The positions of the blocks that some part asks for, in the order of the program.
+priv fn Session.requested_blocks(session: Session, parts: [Part]) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for i in 0..session.input.blocks.len() {
+        let block = session.input.blocks[i]
+        let name = session.grounder.context.symbols.text(block.name)
+        for part in parts {
+            if block.parameters.len() != part.arguments.len() { continue }
+            // The names of blocks start with `#inc_`.
+            if name[5..] == std.bytes.of_str(part.name).view_of() {
+                found.push(i)
+                break
+            }
+        }
+    }
+    found
+}
+
+/// Turns the statements of the blocks into ground statements, in the order in which they have to be grounded.
+priv fn Session.start_program(mut session: Session, blocks: [u64]) -> Vec<Component> {
+    let converter = Converter.new(session.name_count, session.is_projection_known)
+    converter.add_known_heads(session.normal_heads, true)
+    converter.add_known_heads(session.other_heads, false)
+    let location = session.grounder.context.named_location("#external")
+    let external = constant_symbol(session.grounder.context.symbols.intern(std.bytes.of_str("#external")))
+    converter.add_known_heads([session.grounder.context.terms.value(external, location)], false)
+    for block in blocks {
+        for i in 0..session.input.blocks[block].statements.len() {
+            converter.convert(
+                mut session.grounder.context, mut session.grounder.domains, session.input.blocks[block].statements[i]
+            )
+        }
+    }
+    for statement in session.input.projection_statements {
+        converter.convert(mut session.grounder.context, mut session.grounder.domains, statement)
+    }
+    session.is_projection_known = true
+    session.name_count = converter.name_count
+    session.grounder.program = move converter.program
+    let analysis = session.grounder.context.analyze(mut session.grounder.program)
+    session.normal_heads = analysis.normal_heads.clone()
+    session.other_heads = analysis.other_heads.clone()
+    for signature in session.input.signatures.items_view() { session.grounder.domains.predicate(signature) }
+    analysis.components.clone()
+}
+
+/// Statements that derive nothing now but tell which atoms there are from earlier steps.
+priv fn Converter.add_known_heads(mut converter: Converter, terms: [TermId], is_normal: bool) {
+    if terms.len() == 0 { return }
+    let heads: Vec<u32> = []
+    for term in terms { heads.push(converter.program.add_head(term, .None)) }
+    converter.program.statements.push(new_statement(.Derived { is_normal }, heads, CODE_EMPTY, []))
+}
+
+/// Tells about atoms in bodies that nothing can derive.
+priv fn Session.report_unknown_atoms(mut session: Session) {
+    let unknown: Vec<TermId> = []
+    for literal in session.grounder.program.literals {
+        let .Atom { domain, term, .. } = literal.kind else { continue }
+        if literal.is_auxiliary { continue }
+        let .Some(occurrence) = literal.occurrence else { continue }
+        if session.grounder.program.occurrences[occurrence.to_u64()].defined_by.len() > 0 { continue }
+        if session.grounder.domains.items[domain.to_u64()].atoms.len() > 0 { continue }
+        let signature = session.grounder.context.terms.signature(session.grounder.context.symbols, term)
+        if session.input.signatures.contains(signature) { continue }
+        let location = session.grounder.context.terms.location(term)
+        if session.reported_places.contains(location) { continue }
+        session.reported_places.push(location)
+        unknown.push(term)
+    }
+    unknown.sort_by() { left, right => session.grounder.context.messages.compare_locations(
+        session.grounder.context.terms.location(left), session.grounder.context.terms.location(right)
+    ) }
+    for term in unknown {
+        let location = session.grounder.context.terms.location(term)
+        if !session.grounder.context.messages.start_at(.AtomUndefined, location) { continue }
+        session.grounder.context.messages.out.push_str(": info: atom does not occur in any rule head:\n  ")
+        session.grounder.context.terms.push_term(
+            session.grounder.context.symbols, mut session.grounder.context.messages.out, term
+        )
+        session.grounder.context.messages.out.push_byte('\n')
+        session.grounder.context.messages.finish()
+    }
+}
+
+/// Tells about signatures that are shown but do not exist.
+priv fn Session.report_unknown_signatures(mut session: Session) {
+    for item in session.input.shown.sorted(session.grounder.context.symbols) {
+        let name = session.grounder.context.symbols.text(item.signature.name)
+        if name.len() == 0 || session.grounder.domains.find_predicate(item.signature) is .Some(_) { continue }
+        if !session.grounder.context.messages.start_at(.AtomUndefined, item.location) { continue }
+        session.grounder.context.messages.out.push_str(": info: no atoms over signature occur in program:\n  ")
+        session.grounder.context.symbols.push_signature(mut session.grounder.context.messages.out, item.signature)
+        session.grounder.context.messages.out.push_byte('\n')
+        session.grounder.context.messages.finish()
+    }
+}
+
+/// Adds the facts of the blocks, and the atoms that say which parts are grounded.
+priv fn Session.prepare_domains(mut session: Session, blocks: [u64], parts: [Part]) {
+    for i in 0..session.grounder.domains.predicates.len() {
+        let domain = session.grounder.domains.predicates[i]
+        let name = session.grounder.context.symbols.text(session.grounder.domains.items[domain.to_u64()].signature.name)
+        if std.bytes.starts_with(name, "#p_") { session.grounder.renew_projection(domain) }
+        if std.bytes.starts_with(name, "#inc_") { session.grounder.domains.clear(domain) }
+        let count = session.grounder.domains.items[domain.to_u64()].atoms.len().to_u32()
+        session.grounder.domains.items[domain.to_u64()].step_start = count
+    }
+    session.report_unknown_signatures()
+    for block in blocks {
+        for i in 0..session.input.blocks[block].facts.len() {
+            session.grounder.add_fact(session.input.blocks[block].facts[i])
+        }
+    }
+    for part in parts {
+        let name = "#inc_"
+        name.push(part.name)
+        let id = session.grounder.context.symbols.intern(std.bytes.of_str(name))
+        let symbol = session.grounder.context.symbols.function(id, part.arguments)
+        let signature = session.grounder.context.symbols.signature(symbol)
+        let .Some(domain) = session.grounder.domains.find_predicate(signature) else { continue }
+        session.grounder.define_fact(domain, symbol)
+    }
+    for index in session.grounder.domains.predicates { session.grounder.domains.items[index.to_u64()].generation += 1 }
+}
+
+/// Returns whether the atom was no fact before.
+priv fn Grounder.define_fact(mut grounder: Grounder, domain: u32, symbol: Symbol) -> Option<u32> {
+    let offset = grounder.domains.define(domain, symbol).offset
+    let was_fact = grounder.domains.items[domain.to_u64()].atoms[offset.to_u64()].is_fact
+    grounder.domains.items[domain.to_u64()].atoms[offset.to_u64()].is_fact = true
+    if was_fact { .None } else { .Some(offset) }
+}
+
+priv fn Grounder.add_fact(mut grounder: Grounder, symbol: Symbol) {
+    let domain = grounder.domains.predicate(grounder.context.symbols.signature(symbol))
+    let .Some(offset) = grounder.define_fact(domain, symbol) else { return }
+    let head = literal_id(ATOM_PREDICATE, grounder.domains.items[domain.to_u64()].offset, offset)
+    grounder.output.add_fact(mut grounder.domains, grounder.context.symbols, head)
+}
+
+/// Atoms of projections can be derived again in this step, so they get new numbers that follow from the old ones.
+priv fn Grounder.renew_projection(mut grounder: Grounder, domain: u32) {
+    for i in 0..grounder.domains.items[domain.to_u64()].atoms.len() {
+        let atom = grounder.domains.items[domain.to_u64()].atoms[i]
+        if atom.is_fact || atom.number == 0 || !atom.is_defined() { continue }
+        let new = grounder.output.new_auxiliary()
+        let old = literal_id(ATOM_AUXILIARY, 0, atom.number - 1)
+        let rule = OutputRule { is_choice: false, heads: [new], body: [old] }
+        grounder.output.add_rule_statement(mut grounder.domains, grounder.context.symbols, mut rule)
+        grounder.domains.items[domain.to_u64()].atoms[i].number = new.offset() + 1
+    }
+}

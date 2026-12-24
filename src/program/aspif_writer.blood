@@ -1,0 +1,185 @@
+/// Writes a program as `aspif`, in the order in which its statements were made.
+namespace clok.program
+
+pub struct AspifWriter {
+    pub out: std.bytes.Bytes
+    priv cursor: StatementCursor
+}
+
+pub fn AspifWriter.new(is_incremental: bool) -> AspifWriter {
+    let out = std.bytes.Bytes.new()
+    out.push_str(if is_incremental { "asp 1 0 0 incremental\n" } else { "asp 1 0 0\n" })
+    AspifWriter { out, cursor: StatementCursor.new() }
+}
+
+priv fn AspifWriter.number(mut writer: AspifWriter, number: i32) {
+    writer.out.push_byte(' ')
+    writer.out.push_i64(number.to_i64())
+}
+
+priv fn AspifWriter.count(mut writer: AspifWriter, count: u64) {
+    writer.out.push_byte(' ')
+    writer.out.push_u64(count)
+}
+
+priv fn AspifWriter.literals(mut writer: AspifWriter, program: Program, range: Range) {
+    writer.count(range.len())
+    for literal in program.literals_of(range) { writer.number(literal) }
+}
+
+priv fn AspifWriter.weighted(mut writer: AspifWriter, program: Program, range: Range) {
+    writer.count(range.len())
+    for weighted in program.weighted_of(range) {
+        writer.number(weighted.literal)
+        writer.number(weighted.weight)
+    }
+}
+
+priv fn AspifWriter.identifiers(mut writer: AspifWriter, program: Program, range: Range) {
+    writer.count(range.len())
+    for id in program.theory_ids.view_of()[range.start.to_u64()..range.end.to_u64()] { writer.count(id.to_u64()) }
+}
+
+priv fn AspifWriter.string(mut writer: AspifWriter, program: Program, range: Range) {
+    writer.count(range.len())
+    writer.out.push_byte(' ')
+    writer.out.push_bytes(program.text_of(range))
+}
+
+priv fn AspifWriter.rule(mut writer: AspifWriter, program: Program, rule: Rule) {
+    writer.out.push_str(if rule.head_kind is .Choice { "1 1" } else { "1 0" })
+    writer.count(rule.head.len())
+    for atom in program.head_of(rule) { writer.count(atom.to_u64()) }
+    match rule.body_kind {
+        .Normal => {
+            writer.out.push_str(" 0")
+            writer.literals(program, rule.body)
+        }
+        .Sum { bound } => {
+            writer.out.push_str(" 1")
+            writer.number(bound)
+            writer.weighted(program, rule.body)
+        }
+    }
+}
+
+priv fn external_code(value: ExternalValue) -> str {
+    match value {
+        .Free => " 0"
+        .True => " 1"
+        .False => " 2"
+        .Release => " 3"
+    }
+}
+
+priv fn heuristic_code(modifier: HeuristicModifier) -> str {
+    match modifier {
+        .Level => "7 0"
+        .Sign => "7 1"
+        .Factor => "7 2"
+        .Init => "7 3"
+        .True => "7 4"
+        .False => "7 5"
+    }
+}
+
+priv fn AspifWriter.theory_term(mut writer: AspifWriter, program: Program, id: u32) {
+    match program.theory_terms[id.to_u64()] {
+        .Undefined => assert false
+        .Number(number) => {
+            writer.out.push_str("9 0")
+            writer.count(id.to_u64())
+            writer.number(number)
+        }
+        .Symbol(range) => {
+            writer.out.push_str("9 1")
+            writer.count(id.to_u64())
+            writer.string(program, range)
+        }
+        .Compound { base, arguments } => {
+            writer.out.push_str("9 2")
+            writer.count(id.to_u64())
+            writer.number(base)
+            writer.identifiers(program, arguments)
+        }
+    }
+}
+
+priv fn AspifWriter.theory_atom(mut writer: AspifWriter, program: Program, atom: TheoryAtom) {
+    writer.out.push_str(if atom.guard is .Some(_) { "9 6" } else { "9 5" })
+    writer.count(atom.atom.to_u64())
+    writer.count(atom.term.to_u64())
+    writer.identifiers(program, atom.elements)
+    if atom.guard is .Some(guard) {
+        writer.count(guard.operator.to_u64())
+        writer.count(guard.term.to_u64())
+    }
+}
+
+priv fn AspifWriter.statement(mut writer: AspifWriter, program: Program, placed: PlacedStatement) {
+    let index = placed.index
+    match placed.statement {
+        .Rule => {
+            writer.rule(program, program.rules[index])
+        }
+        .Minimize => {
+            let minimize = program.minimizes[index]
+            writer.out.push_byte('2')
+            writer.number(minimize.priority)
+            writer.weighted(program, minimize.literals)
+        }
+        .Projection => {
+            writer.out.push_str("3 1")
+            writer.count(program.projections[index].to_u64())
+        }
+        .Output => {
+            let output = program.outputs[index]
+            writer.out.push_byte('4')
+            writer.string(program, output.name)
+            writer.literals(program, output.condition)
+        }
+        .External => {
+            let external = program.externals[index]
+            writer.out.push_byte('5')
+            writer.count(external.atom.to_u64())
+            writer.out.push_str(external_code(external.value))
+        }
+        .Assumption => {
+            writer.out.push_str("6 1")
+            writer.number(program.assumptions[index])
+        }
+        .Heuristic => {
+            let heuristic = program.heuristics[index]
+            writer.out.push_str(heuristic_code(heuristic.modifier))
+            writer.count(heuristic.atom.to_u64())
+            writer.number(heuristic.bias)
+            writer.count(heuristic.priority.to_u64())
+            writer.literals(program, heuristic.condition)
+        }
+        .Edge => {
+            let edge = program.edges[index]
+            writer.out.push_byte('8')
+            writer.number(edge.source)
+            writer.number(edge.target)
+            writer.literals(program, edge.condition)
+        }
+        .TheoryTerm(id) => writer.theory_term(program, id)
+        .TheoryElement(id) => {
+            let element = program.theory_elements[id.to_u64()]
+            writer.out.push_str("9 4")
+            writer.count(id.to_u64())
+            writer.identifiers(program, element.terms)
+            writer.literals(program, element.condition)
+        }
+        .TheoryAtom => {
+            writer.theory_atom(program, program.theory_atoms[index])
+        }
+    }
+    writer.out.push_byte('\n')
+}
+
+/// Writes what is new since the last step.
+pub fn AspifWriter.write_step(mut writer: AspifWriter, program: Program) {
+    while writer.cursor.next(program) is .Some(placed) { writer.statement(program, placed) }
+    writer.out.push_str("0\n")
+}

@@ -1,0 +1,209 @@
+/// Reports variables that never get a value: `p(X) :- not q(X).` would hold for infinitely many `X`.
+namespace clok.ground
+
+/// A statement, or an element of one of its groups.
+priv struct CheckedLevel {
+    graph: SafetyGraph
+    /// The entity that the next variables belong to.
+    entity: u32
+    names: Vec<StringId>
+    /// The first occurrence of each variable.
+    terms: Vec<TermId>
+}
+
+priv fn CheckedLevel.new() -> CheckedLevel { CheckedLevel { graph: SafetyGraph.new(), entity: 0, names: [], terms: [] } }
+
+priv fn CheckedLevel.next_entity(mut level: CheckedLevel) { level.entity = level.graph.add_entity() }
+
+priv fn CheckedLevel.variable(mut level: CheckedLevel, occurrence: Occurrence) -> u32 {
+    for i in 0..level.names.len() { if level.names[i] == occurrence.name { return i.to_u32() } }
+    level.names.push(occurrence.name)
+    level.terms.push(occurrence.term)
+    level.graph.add_variable()
+}
+
+/// A variable of the statement can not get its value in an element.
+priv fn add_occurrences(mut levels: Vec<CheckedLevel>, occurrences: [Occurrence]) {
+    for occurrence in occurrences {
+        let index = occurrence.level.to_u64()
+        let variable = levels[index].variable(occurrence)
+        let entity = levels[index].entity
+        if occurrence.is_bound && levels.len() == index + 1 { levels[index].graph.add_provision(entity, variable) } else {
+            levels[index].graph.add_need(entity, variable)
+        }
+    }
+}
+
+priv fn Terms.add_literal(terms: Terms, mut levels: Vec<CheckedLevel>, literal: Literal, is_bound: bool) {
+    let last = levels.len() - 1
+    levels[last].next_entity()
+    let occurrences: Vec<Occurrence> = []
+    terms.collect_literal(literal, is_bound, mut occurrences)
+    add_occurrences(mut levels, occurrences)
+}
+
+priv fn Terms.add_clause(terms: Terms, mut levels: Vec<CheckedLevel>, clause: [Literal]) {
+    for literal in clause { terms.add_literal(mut levels, literal, true) }
+}
+
+priv fn Terms.add_tuple(terms: Terms, mut levels: Vec<CheckedLevel>, tuple: [TermId]) {
+    let last = levels.len() - 1
+    levels[last].next_entity()
+    let occurrences: Vec<Occurrence> = []
+    terms.collect_all(tuple, false, mut occurrences)
+    add_occurrences(mut levels, occurrences)
+}
+
+/// The variables of the level without a value, by name.
+priv fn Context.unsafe_variables(context: Context, mut level: CheckedLevel) -> Vec<u32> {
+    level.graph.propagate_all()
+    let unsafe_indices: Vec<u32> = []
+    for i in 0..level.names.len() { if !level.graph.is_bound[i] { unsafe_indices.push(i.to_u32()) } }
+    unsafe_indices.sort_by() { a, b =>
+        context.symbols.compare_strings(level.names[a.to_u64()], level.names[b.to_u64()])
+    }
+    unsafe_indices
+}
+
+priv fn Context.write_unsafe(mut context: Context, level: CheckedLevel, unsafe_indices: [u32]) {
+    context.messages.out.push_byte('\n')
+    for index in unsafe_indices {
+        context.messages.push_location(context.terms.location(level.terms[index.to_u64()]))
+        context.messages.out.push_str(": note: '")
+        context.messages.out.push_bytes(context.symbols.text(level.names[index.to_u64()]))
+        context.messages.out.push_str("' is unsafe\n")
+    }
+    context.messages.finish()
+}
+
+const TEXT_UNSAFE: str = ": error: unsafe variables in:\n  "
+
+/// Ends the level of an element.
+priv fn Context.finish_element(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+    assert levels.len() == 2
+    let level = levels.pop() catch { NotFound => return }
+    let unsafe_indices = context.unsafe_variables(mut level)
+    if unsafe_indices.len() == 0 { return }
+    if !context.messages.start_at(.Error, group.location) { return }
+    context.messages.out.push_str(TEXT_UNSAFE)
+    context.write_group(group, is_head)
+    context.write_unsafe(level, unsafe_indices)
+}
+
+priv fn Context.warn_global(mut context: Context, group: Group) {
+    let occurrences: Vec<Occurrence> = []
+    for element in group.elements { context.terms.collect_all(element.tuple, false, mut occurrences) }
+    let globals: Vec<Occurrence> = []
+    for occurrence in occurrences {
+        let is_known = occurrence.level > 0
+        for known in globals { if known.name == occurrence.name { is_known = true } }
+        if !is_known { globals.push(occurrence) }
+    }
+    globals.sort_by() { a, b => context.symbols.compare_strings(a.name, b.name) }
+    for occurrence in globals {
+        if !context.messages.start_at(.GlobalVariable, context.terms.location(occurrence.term)) { continue }
+        context.messages.out.push_str(": info: global variable in tuple of aggregate element:\n  ")
+        context.messages.out.push_bytes(context.symbols.text(occurrence.name))
+        context.messages.out.push_byte('\n')
+        context.messages.finish()
+    }
+}
+
+priv fn Context.check_tuples(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+    for element in group.elements {
+        levels.push(CheckedLevel.new())
+        context.terms.add_tuple(mut levels, element.tuple)
+        for alternative in element.alternatives {
+            context.terms.add_literal(mut levels, alternative.literal, false)
+        }
+        context.terms.add_clause(mut levels, element.condition)
+        context.finish_element(mut levels, group, is_head)
+    }
+    if group.kind is .Tuples { is_translated, .. } { if !is_translated { context.warn_global(group) } }
+}
+
+/// An aggregate that a variable is equal to gives it a value, and needs the variables of the other guards for it.
+priv fn Context.check_aggregate(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+    let has_assignment = false
+    let dependent: Option<u32> = .None
+    for guard in group.guards {
+        let is_assignment = !is_head && group.negation is .Positive && guard.relation is .Equal
+        if is_assignment { levels[0].next_entity() } else {
+            if dependent is .Some(entity) { levels[0].entity = entity } else { levels[0].next_entity() }
+            dependent = .Some(levels[0].entity)
+        }
+        let occurrences: Vec<Occurrence> = []
+        context.terms.collect(guard.term, is_assignment, mut occurrences)
+        add_occurrences(mut levels, occurrences)
+        if is_assignment {
+            context.check_tuples(mut levels, group, is_head)
+            has_assignment = true
+        }
+    }
+    if dependent is .Some(entity) { levels[0].entity = entity } else {
+        if has_assignment { return }
+        levels[0].next_entity()
+    }
+    context.check_tuples(mut levels, group, is_head)
+}
+
+priv fn Context.check_conditional(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+    levels[0].next_entity()
+    for element in group.elements {
+        levels.push(CheckedLevel.new())
+        context.terms.add_clause(mut levels, element.condition)
+        context.finish_element(mut levels, group, is_head)
+        for alternative in element.alternatives {
+            levels.push(CheckedLevel.new())
+            if is_head { context.terms.add_literal(mut levels, alternative.literal, false) }
+            context.terms.add_clause(mut levels, alternative.condition)
+            context.terms.add_clause(mut levels, element.condition)
+            context.finish_element(mut levels, group, is_head)
+        }
+    }
+}
+
+priv fn Context.check_theory(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+    levels[0].next_entity()
+    let occurrences: Vec<Occurrence> = []
+    context.terms.collect_outside(group, false, mut occurrences)
+    add_occurrences(mut levels, occurrences)
+    for element in group.elements {
+        levels.push(CheckedLevel.new())
+        context.terms.add_clause(mut levels, element.condition)
+        context.terms.add_tuple(mut levels, element.tuple)
+        context.finish_element(mut levels, group, is_head)
+    }
+}
+
+priv fn Context.check_group(mut context: Context, mut levels: Vec<CheckedLevel>, group: Group, is_head: bool) {
+    match group.kind {
+        .Tuples { .. } => context.check_aggregate(mut levels, group, is_head)
+        .Set(_) => assert false
+        .Conditional => context.check_conditional(mut levels, group, is_head)
+        .Theory { .. } => context.check_theory(mut levels, group, is_head)
+    }
+}
+
+/// Of a rewritten statement.
+pub fn Context.check_statement(mut context: Context, statement: Statement) {
+    let levels: Vec<CheckedLevel> = [CheckedLevel.new()]
+    match statement.head {
+        .Single(literal) => context.terms.add_literal(mut levels, literal, false)
+        .Many(group) => context.check_group(mut levels, group, true)
+        .Directive { terms, .. } => context.terms.add_tuple(mut levels, terms)
+    }
+    for item in statement.body {
+        match item {
+            .Single(literal) => context.terms.add_literal(mut levels, literal, true)
+            .Many(group) => context.check_group(mut levels, group, false)
+        }
+    }
+    let level = levels.pop() catch { NotFound => return }
+    let unsafe_indices = context.unsafe_variables(mut level)
+    if unsafe_indices.len() == 0 { return }
+    if !context.messages.start_at(.Error, statement.location) { return }
+    context.messages.out.push_str(TEXT_UNSAFE)
+    context.write_statement(statement)
+    context.write_unsafe(level, unsafe_indices)
+}

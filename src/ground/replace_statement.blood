@@ -1,0 +1,139 @@
+/// Replaces constants in whole statements and in facts.
+namespace clok.ground
+
+priv fn Context.replace_values(mut context: Context, constants: Constants, terms: [TermId]) -> Vec<TermId> {
+    let results: Vec<TermId> = []
+    for term in terms { results.push(context.replace_constants(constants, term, true)) }
+    results
+}
+
+priv fn Context.replace_guards(mut context: Context, constants: Constants, guards: [Guard]) -> Vec<Guard> {
+    let results: Vec<Guard> = []
+    for guard in guards {
+        results.push(Guard { relation: guard.relation, term: context.replace_constants(constants, guard.term, true) })
+    }
+    results
+}
+
+priv fn Context.replace_literal(mut context: Context, constants: Constants, literal: Literal) -> Literal {
+    let kind = literal.kind.clone()
+    match literal.kind {
+        .Atom { negation, atom, is_auxiliary } => {
+            kind = .Atom { negation, atom: context.replace_constants(constants, atom, false), is_auxiliary }
+        }
+        .Comparison { is_negated, left, right } => {
+            kind = .Comparison {
+                is_negated, left: context.replace_constants(constants, left, true)
+                right: context.replace_guards(constants, right)
+            }
+        }
+        _ => {}
+    }
+    Literal { location: literal.location, kind }
+}
+
+priv fn Context.replace_clause(mut context: Context, constants: Constants, clause: [Literal]) -> Vec<Literal> {
+    let results: Vec<Literal> = []
+    for literal in clause { results.push(context.replace_literal(constants, literal)) }
+    results
+}
+
+priv fn Context.replace_element(mut context: Context, constants: Constants, element: Element) -> Element {
+    let alternatives: Vec<Alternative> = []
+    for alternative in element.alternatives {
+        let literal = context.replace_literal(constants, alternative.literal)
+        alternatives.push(Alternative { literal, condition: context.replace_clause(constants, alternative.condition) })
+    }
+    let tuple = context.replace_values(constants, element.tuple)
+    Element { tuple, alternatives, condition: context.replace_clause(constants, element.condition) }
+}
+
+priv fn Context.replace_group(mut context: Context, constants: Constants, group: Group) -> Group {
+    let kind = group.kind
+    if group.kind is .Theory { name, operator, guard, place, is_rewritten } {
+        let replaced: Option<TermId> = .None
+        if guard is .Some(term) { replaced = .Some(context.replace_constants(constants, term, true)) }
+        let atom = context.replace_constants(constants, name, false)
+        kind = .Theory { name: atom, operator, guard: replaced, place, is_rewritten }
+    }
+    let elements: Vec<Element> = []
+    for element in group.elements { elements.push(context.replace_element(constants, element)) }
+    Group {
+        location: group.location, kind, negation: group.negation, guards: context.replace_guards(constants, group.guards)
+        elements
+    }
+}
+
+priv fn Context.replace_head(mut context: Context, constants: Constants, head: Head) -> Head {
+    match head {
+        .Single(literal) => .Single(context.replace_literal(constants, literal))
+        .Many(group) => .Many(context.replace_group(constants, group))
+        .Directive { kind, location, terms } => {
+            let has_atom = kind is .Project | .External | .Heuristic
+            let results: Vec<TermId> = []
+            for i in 0..terms.len() {
+                results.push(context.replace_constants(constants, terms[i], !has_atom || i > 0))
+            }
+            .Directive { kind, location, terms: results }
+        }
+    }
+}
+
+pub fn Context.replace_statement(mut context: Context, constants: Constants, statement: Statement) -> Statement {
+    if constants.is_empty() { return statement.clone() }
+    let body: Vec<BodyItem> = []
+    for item in statement.body {
+        body.push(match item {
+            .Single(literal) => .Single(context.replace_literal(constants, literal))
+            .Many(group) => .Many(context.replace_group(constants, group))
+        })
+    }
+    Statement { location: statement.location, head: context.replace_head(constants, statement.head), body }
+}
+
+/// What a fact is once its constants are replaced.
+@derive(Copy)
+pub enum ReplacedFact { Same, Fact(Symbol), Rule(TermId) }
+
+/// The names of facts are no constants, only what is in their arguments.
+pub fn Context.replace_in_fact(mut context: Context, constants: Constants, fact: Symbol) -> ReplacedFact {
+    if constants.is_empty() { return .Same }
+    // Pass 1: all symbols in the fact, each before its arguments.
+    let parts: Vec<Symbol> = [fact]
+    let has_constant = false
+    let location = Location { file: 0, start: 0, end: 0 }
+    loop (i: u64 = 0) {
+        if i == parts.len() { break }
+        let part = parts[i]
+        if i > 0 && part.kind() is .Constant && constants.lookup(context.symbols.signature(part).name) is .Some(value) {
+            if !has_constant { location = context.terms.location(value) }
+            has_constant = true
+        }
+        for argument in context.symbols.arguments_of(part) { parts.push(argument) }
+        continue(i + 1)
+    }
+    if !has_constant { return .Same }
+    // Pass 2: terms, from the arguments to the fact. Those of a part are at the end of all that are made so far, in
+    // reverse, as the parts are in the order of their depth.
+    let terms: Vec<TermId> = Vec.filled(parts.len(), NO_TERM)
+    let arguments_end = parts.len()
+    let index = parts.len()
+    while index > 0 {
+        index -= 1
+        let part = parts[index]
+        let count = if part.kind() is .Function { context.symbols.arguments_of(part).len() } else { 0 }
+        if count == 0 {
+            let value: Option<TermId> = if index > 0 && part.kind() is .Constant {
+                constants.lookup(context.symbols.signature(part).name)
+            } else { .None }
+            terms[index] = value ?? context.terms.value(part, location)
+            continue
+        }
+        let arguments = terms.view_of()[arguments_end - count..arguments_end].to_vec()
+        arguments_end -= count
+        terms[index] = context.terms.function(context.symbols.signature(part).name, arguments, location)
+    }
+    assert arguments_end == 1
+    if context.symbol_of(terms[0]) is .Some(symbol) { return .Fact(symbol) }
+    .Rule(terms[0])
+}

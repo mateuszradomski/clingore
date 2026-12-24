@@ -77,28 +77,35 @@ priv fn AspifReader.read_directive(mut reader: AspifReader, input: [u8], mut pro
         DIRECTIVE_MINIMIZE => {
             let priority = reader.integer(input)?
             let literals = reader.weighted(input, mut program, INTEGER_MIN)?
+            program.sequence.push(.Minimize)
             program.minimizes.push(Minimize { priority, literals })
         }
         DIRECTIVE_PROJECT => {
             let count = reader.count(input, "number of atoms expected")?
-            for _ in 0..count { program.projections.push(reader.atom(input, mut program)?) }
+            for _ in 0..count {
+                program.projections.push(reader.atom(input, mut program)?)
+                program.sequence.push(.Projection)
+            }
             program.has_projection = true
         }
         DIRECTIVE_OUTPUT => {
             let name = reader.text(input, mut program)?
             let condition = reader.literals(input, mut program)?
-            program.mark(.Output)
+            program.sequence.push(.Output)
             program.outputs.push(Output { name, condition })
         }
         DIRECTIVE_EXTERNAL => {
             let atom = reader.atom(input, mut program)?
             let value = external_value_of(reader.natural(input, 3, "value expected")?)
-            program.mark(.External)
+            program.sequence.push(.External)
             program.externals.push(External { atom, value })
         }
         DIRECTIVE_ASSUME => {
             let count = reader.count(input, "number of literals expected")?
-            for _ in 0..count { program.assumptions.push(reader.literal(input, mut program)?) }
+            for _ in 0..count {
+                program.assumptions.push(reader.literal(input, mut program)?)
+                program.sequence.push(.Assumption)
+            }
         }
         DIRECTIVE_HEURISTIC => {
             let modifier = modifier_of(reader.natural(input, 5, "invalid heuristic modifier")?)
@@ -106,14 +113,14 @@ priv fn AspifReader.read_directive(mut reader: AspifReader, input: [u8], mut pro
             let bias = reader.integer(input)?
             let priority = reader.natural(input, INTEGER_MAX, "invalid heuristic priority")?.to_u32()
             let condition = reader.literals(input, mut program)?
-            program.mark(.Heuristic)
+            program.sequence.push(.Heuristic)
             program.heuristics.push(Heuristic { modifier, atom, bias, priority, condition })
         }
         DIRECTIVE_EDGE => {
             let source = reader.natural(input, INTEGER_MAX, "invalid edge, start node expected")?.to_i32()
             let target = reader.natural(input, INTEGER_MAX, "invalid edge, end node expected")?.to_i32()
             let condition = reader.literals(input, mut program)?
-            program.mark(.Edge)
+            program.sequence.push(.Edge)
             program.edges.push(Edge { source, target, condition })
         }
         DIRECTIVE_THEORY => reader.read_theory(input, mut program)?
@@ -150,11 +157,13 @@ priv fn AspifReader.read_rule(mut reader: AspifReader, input: [u8], mut program:
     let head = Range { start, end: program.atoms.len().to_u32() }
     if reader.natural(input, 1, "invalid body type")? == 0 {
         let body = reader.literals(input, mut program)?
+        program.sequence.push(.Rule)
         program.rules.push(Rule { head_kind, body_kind: .Normal, head, body })
         return
     }
     let bound = reader.integer(input)?
     let body = reader.weighted(input, mut program, 0)?
+    program.sequence.push(.Rule)
     program.rules.push(Rule { head_kind, body_kind: .Sum { bound }, head, body })
 }
 
@@ -193,6 +202,7 @@ priv fn AspifReader.read_theory(mut reader: AspifReader, input: [u8], mut progra
             while program.theory_elements.len() <= id.to_u64() {
                 program.theory_elements.push(TheoryElement { terms: none, condition: none })
             }
+            program.sequence.push(.TheoryElement(id.to_u32()))
             program.theory_elements[id.to_u64()] = TheoryElement { is_defined: true, terms, condition }
         }
         THEORY_ATOM | THEORY_GUARDED_ATOM => {
@@ -207,6 +217,7 @@ priv fn AspifReader.read_theory(mut reader: AspifReader, input: [u8], mut progra
             if id > ATOMS_MAX { reader.reject("atom expected")? }
             let atom = id.to_u32()
             program.atom_max = std.num.max(program.atom_max, atom)
+            program.sequence.push(.TheoryAtom)
             program.theory_atoms.push(TheoryAtom { atom, term, elements, guard })
         }
         _ => reader.reject("unrecognized theory directive type")?
@@ -217,6 +228,7 @@ priv fn AspifReader.define_term(reader: AspifReader, mut program: Program, id: i
     if id > THEORY_IDS_MAX { reader.reject("theory term expected")? }
     while program.theory_terms.len() <= id.to_u64() { program.theory_terms.push(.Undefined) }
     program.theory_terms[id.to_u64()] = term
+    program.sequence.push(.TheoryTerm(id.to_u32()))
 }
 
 priv fn AspifReader.ids(mut reader: AspifReader, input: [u8], mut program: Program) -> Range fails { AspifError } {

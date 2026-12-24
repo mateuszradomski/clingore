@@ -126,11 +126,15 @@ fn CommandLine.push_given(mut line: CommandLine, option: u64, move value: str) f
 }
 
 /// The option with this name, or else all that start with it.
+///
+/// This goes through the table without an index, because `OPTIONS[i].name` copies all of it.
 fn options_like(name: str) -> Vec<u64> {
     let found: Vec<u64> = []
-    for i in 0..OPTIONS.len() {
-        if OPTIONS[i].name == name { return [i] }
-        if OPTIONS[i].name.starts_with(name) { found.push(i) }
+    let index: u64 = 0
+    for option in OPTIONS {
+        if option.name == name { return [index] }
+        if option.name.starts_with(name) { found.push(index) }
+        index += 1
     }
     // The only option with a second long name.
     if found.is_empty() && !name.is_empty() && "number".starts_with(name) { return options_like("models") }
@@ -144,7 +148,11 @@ fn option_index(name: str) -> u64 {
 }
 
 fn option_with_alias(alias: u8) -> Option<u64> {
-    for i in 0..OPTIONS.len() { if OPTIONS[i].alias == alias { return .Some(i) } }
+    let index: u64 = 0
+    for option in OPTIONS {
+        if option.alias == alias { return .Some(index) }
+        index += 1
+    }
     .None
 }
 

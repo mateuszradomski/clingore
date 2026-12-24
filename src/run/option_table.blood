@@ -111,7 +111,7 @@ pub const OPTIONS: [OptionSpec; 108] = [
     OptionSpec { name: "text", group: GROUP_GROUND, help: "Print plain text format" },
     OptionSpec { name: "const", alias: 'c', argument: "<id>=<term>", is_repeatable: true, group: GROUP_GROUND, help: "Replace term occurrences of <id> with <term>" },
     OptionSpec { name: "output", alias: 'o', argument: "<arg>", group: GROUP_GROUND, help: "Choose output format: {intermediate|text|reify|smodels}" },
-    OptionSpec { name: "output-debug", argument: "<arg>", group: GROUP_GROUND, help: "Print debug information during output: {none|text|translate|all}" },
+    OptionSpec { name: "output-debug", argument: "<arg>", group: GROUP_UNSUPPORTED, help: "Print debug information during output: {none|text|translate|all}" },
     OptionSpec { name: "warn", alias: 'W', argument: "<warn>", is_repeatable: true, group: GROUP_GROUND, help: "Enable/disable warnings: {none|all|[no-]atom-undefined|[no-]file-included|...}" },
     OptionSpec { name: "rewrite-minimize", group: GROUP_GROUND, help: "Rewrite minimize constraints into rules" },
     OptionSpec { name: "keep-facts", group: GROUP_GROUND, help: "Preserve facts in rule bodies" },

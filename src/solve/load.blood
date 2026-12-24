@@ -57,94 +57,68 @@ fn fill_weighted(literals: [clok.program.WeightedLiteral], mut goals: Vec<Litera
     }
 }
 
-/// How many statements of each kind are done.
-@derive(Copy)
-struct LoadProgress {
-    rules_len: u32 = 0
-    outputs_len: u32 = 0
-    externals_len: u32 = 0
-    heuristics_len: u32 = 0
-    edges_len: u32 = 0
-}
-
 /// The order matters because each condition with more than one literal gets a body of its own.
 fn LogicProgram.load_statements(mut program: LogicProgram, ground: clok.program.Program) {
-    let progress = LoadProgress {}
+    let cursor = clok.program.StatementCursor.new()
     let goals: Vec<Literal> = []
     let weights: Vec<i32> = []
-    for mark in ground.marks {
-        program.load_rules(ground, mut progress, mark.rules_len, mut goals, mut weights)
+    while cursor.next(ground) is .Some(placed) {
+        match placed.statement {
+            .Rule => program.load_rule(ground, ground.rules[placed.index], mut goals, mut weights)
+            .Output => program.load_output(ground, placed.index, mut goals)
+            .External => {
+                let external = ground.externals[placed.index]
+                program.add_external(external.atom, external_value(external.value))
+            }
+            .Heuristic => program.load_heuristic(ground, ground.heuristics[placed.index], mut goals)
+            .Edge => {
+                let edge = ground.edges[placed.index]
+                fill_goals(ground.literals_of(edge.condition), mut goals)
+                program.add_edge(edge.source, edge.target, goals)
+            }
+            // No theory asks for the condition, but clasp has a body for it, which changes the order of the search.
+            .TheoryElement(id) => {
+                fill_goals(ground.literals_of(ground.theory_elements[id].condition), mut goals)
+                let _ = program.add_condition(goals)
+            }
+            // Those are read apart from the others.
+            .Minimize | .Projection | .Assumption | .TheoryTerm(_) | .TheoryAtom => {}
+        }
         if !program.failure.is_empty() { return }
-        match mark.kind {
-            .Output => program.load_output(ground, mut progress, mut goals)
-            .External => program.load_external(ground, mut progress)
-            .Heuristic => program.load_heuristic(ground, mut progress, mut goals)
-            .Edge => program.load_edge(ground, mut progress, mut goals)
-        }
     }
-    program.load_rules(ground, mut progress, ground.rules.len().to_u32(), mut goals, mut weights)
-    if !program.failure.is_empty() { return }
-    while progress.externals_len < ground.externals.len() { program.load_external(ground, mut progress) }
-    while progress.outputs_len < ground.outputs.len() { program.load_output(ground, mut progress, mut goals) }
-    while progress.heuristics_len < ground.heuristics.len() { program.load_heuristic(ground, mut progress, mut goals) }
-    while progress.edges_len < ground.edges.len() { program.load_edge(ground, mut progress, mut goals) }
 }
 
-fn LogicProgram.load_rules(
-    mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress, rules_len: u32
-    mut goals: Vec<Literal>, mut weights: Vec<i32>
+fn LogicProgram.load_rule(
+    mut program: LogicProgram, ground: clok.program.Program, rule: clok.program.Rule, mut goals: Vec<Literal>
+    mut weights: Vec<i32>
 ) {
-    while progress.rules_len < rules_len {
-        let rule = ground.rules[progress.rules_len]
-        progress.rules_len += 1
-        let is_choice = rule.head_kind == .Choice
-        match rule.body_kind {
-            .Normal => {
-                fill_goals(ground.literals_of(rule.body), mut goals)
-                program.add_normal_rule(is_choice, ground.head_of(rule), goals)
-            }
-            .Sum { bound } => {
-                fill_weighted(ground.weighted_of(rule.body), mut goals, mut weights)
-                program.add_sum_rule(is_choice, ground.head_of(rule), bound, goals, weights)
-                if !program.failure.is_empty() { return }
-            }
+    let is_choice = rule.head_kind == .Choice
+    match rule.body_kind {
+        .Normal => {
+            fill_goals(ground.literals_of(rule.body), mut goals)
+            program.add_normal_rule(is_choice, ground.head_of(rule), goals)
+        }
+        .Sum { bound } => {
+            fill_weighted(ground.weighted_of(rule.body), mut goals, mut weights)
+            program.add_sum_rule(is_choice, ground.head_of(rule), bound, goals, weights)
         }
     }
 }
 
-fn LogicProgram.load_external(mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress) {
-    let external = ground.externals[progress.externals_len]
-    progress.externals_len += 1
-    program.add_external(external.atom, external_value(external.value))
-}
-
-fn LogicProgram.load_output(
-    mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress, mut goals: Vec<Literal>
-) {
-    let output = ground.outputs[progress.outputs_len]
+fn LogicProgram.load_output(mut program: LogicProgram, ground: clok.program.Program, index: u64, mut goals: Vec<Literal>) {
+    let output = ground.outputs[index]
     let name = ground.text_of(output.name)
     let is_hidden = program.options.hides_auxiliary && name.len() > 0 && name[0] == '_'
+    if is_hidden { return }
     fill_goals(ground.literals_of(output.condition), mut goals)
-    if !is_hidden { program.add_output(progress.outputs_len, goals) }
-    progress.outputs_len += 1
+    program.add_output(index.to_u32(), goals)
 }
 
 fn LogicProgram.load_heuristic(
-    mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress, mut goals: Vec<Literal>
+    mut program: LogicProgram, ground: clok.program.Program, heuristic: clok.program.Heuristic, mut goals: Vec<Literal>
 ) {
-    let heuristic = ground.heuristics[progress.heuristics_len]
-    progress.heuristics_len += 1
     fill_goals(ground.literals_of(heuristic.condition), mut goals)
     program.add_heuristic(heuristic.atom, heuristic_modifier(heuristic.modifier), heuristic.bias, heuristic.priority, goals)
-}
-
-fn LogicProgram.load_edge(
-    mut program: LogicProgram, ground: clok.program.Program, mut progress: LoadProgress, mut goals: Vec<Literal>
-) {
-    let edge = ground.edges[progress.edges_len]
-    progress.edges_len += 1
-    fill_goals(ground.literals_of(edge.condition), mut goals)
-    program.add_edge(edge.source, edge.target, goals)
 }
 
 fn LogicProgram.load_minimizes(mut program: LogicProgram, ground: clok.program.Program) {

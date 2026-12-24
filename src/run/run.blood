@@ -18,7 +18,7 @@ fn print_warning(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(
 
 /// Returns the exit status.
 pub fn run(arguments: Vec<str>) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } {
     try { run_options(arguments)? } catch {
         UsageError { message, exit, has_hint } => {
             print_error(message)
@@ -33,16 +33,18 @@ pub fn run(arguments: Vec<str>) -> u8
 }
 
 fn run_options(arguments: Vec<str>) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } fails { UsageError, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } fails { UsageError, std.sys.IoError } {
     let options = RunOptions.parse(arguments)?
     if options.help_level > 0 || options.shows_version || options.shows_presets {
         std.sys.Stdio.write_out(std.bytes.of_str(information(options)))?
         return 0
     }
+    if options.mode == MODE_GRINGO { return print_ground(options)? }
     // Input that can not be read at all is reported before anything is printed.
     let input = if options.mode == MODE_CLASP { read_ground_input(options.inputs)? } else { [] }
     let run = Run.new(move options)
     run.begin()
+    run.flush()?
     if run.options.mode == MODE_CLASP {
         solve_ground(mut run, input) catch {
             RunError { message, exit } => run.fail_with(message, exit)
@@ -126,5 +128,6 @@ fn clok.program.Program.compute(mut program: clok.program.Program, literal: i32)
     if literal == 0 { return }
     let body = program.push_literals([-literal])
     let head = program.push_atoms([])
+    program.sequence.push(.Rule)
     program.rules.push(clok.program.Rule { head_kind: .Disjunction, head, body_kind: .Normal, body })
 }

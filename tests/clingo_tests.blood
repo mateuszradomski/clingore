@@ -1,0 +1,300 @@
+/// What clingo 5.8.0 prints for a few programs, to the byte. The wider comparison with clingo needs its binary; these
+/// tests keep what it found. Where clingo is wrong, so is clok, on purpose.
+namespace clok.run
+
+/// The program is in `/program.lp`.
+priv fn assert_prints(options: str, source: str, expected: str) needs { std.test.Asserts } {
+    assert output_of("$source\n", options) == "$expected\n"
+}
+
+test "arithmetics is that of clingo" {
+    assert_prints("--text", """
+    p(-7/2, -7\\2, 7/-2, 2**10, 2**-1, 5&3, 5?3, 5^3, ~5, |-4|).
+    q(2147483647+1). r(X) :- X = (1..3)*2. s(1/0).
+    t(X,Y) :- X = (a;"b";f(1);#sup;#inf;-1;(1,2);-g), Y = 1, X > 0.
+    """, """
+    p(-3,-1,-3,1024,0,1,7,6,-6,4).
+    q(-2147483648).
+    t(-g,1).
+    t((1,2),1).
+    t(#sup,1).
+    t(f(1),1).
+    t("b",1).
+    t(a,1).
+    r(2).
+    r(4).
+    r(6).
+    /program.lp:2:42-45: info: operation undefined:
+      (1/0)
+
+    """)
+}
+
+test "aggregates are simplified as in gringo" {
+    assert_prints("--text", """
+    { a(1..3) }. b(1..2).
+    c(S) :- S = #sum { X : b(X) }.
+    d :- #sum { X : a(X) } > 2, #max { X : b(X) } = 2.
+    e :- not #count { X : a(X), X > 1 } < 2.
+    f(X) : b(X), not a(X).
+    2 { g(X) : a(X) } :- d.
+    """, """
+    b(1).
+    b(2).
+    {a(1)}.
+    {a(2)}.
+    {a(3)}.
+    d:-2<#sum{1:a(1);2:a(2);3:a(3)}.
+    #delayed(1):-d.
+    #delayed(2).
+    e:-not 2>#count{2:a(2);3:a(3)}.
+    c(3).
+    #delayed(1) <=> 2<=#count{0,g(1):g(1):a(1);0,g(2):g(2):a(2);0,g(3):g(3):a(3)}
+    #delayed(2) <=> f(1):not a(1);f(2):not a(2)
+    """)
+}
+
+test "all answers in the order of clingo" {
+    assert_prints("0 -V0", """
+    #const colors = 3.
+    node(1..3). edge(1,2;2,3).
+    { color(N, 1..colors) } = 1 :- node(N).
+    :- edge(X, Y), color(X, C), color(Y, C).
+    #show color/2.
+    """, """
+    color(1,1) color(2,2) color(3,3)
+    color(2,2) color(1,3) color(3,3)
+    color(1,1) color(2,2) color(3,1)
+    color(2,2) color(1,3) color(3,1)
+    color(1,2) color(2,3) color(3,1)
+    color(1,1) color(2,3) color(3,1)
+    color(1,2) color(2,3) color(3,2)
+    color(1,1) color(2,3) color(3,2)
+    color(2,1) color(1,3) color(3,3)
+    color(2,1) color(1,2) color(3,3)
+    color(2,1) color(1,3) color(3,2)
+    color(2,1) color(1,2) color(3,2)
+    SATISFIABLE
+    """)
+}
+
+test "optimization finds the same answers on its way" {
+    assert_prints("0 -V0 --opt-mode=optN", """
+    item(a, 5, 4). item(b, 4, 3). item(c, 3, 2). item(d, 2, 1).
+    { in(I) : item(I, _, _) }.
+    :- #sum { W, I : in(I), item(I, _, W) } > 6.
+    #maximize { V@2, I : in(I), item(I, V, _) }.
+    :~ in(I). [1@1, I]
+    #show in/1.
+    """, """
+
+    Optimization: 0 0
+    in(c)
+    Optimization: -3 1
+    in(c) in(d)
+    Optimization: -5 2
+    in(b) in(c)
+    Optimization: -7 2
+    in(b) in(c) in(d)
+    Optimization: -9 3
+    in(b) in(c) in(d)
+    Optimization: -9 3
+    OPTIMUM FOUND
+    """)
+}
+
+test "terms, conditions and constants are shown" {
+    assert_prints("0 -V0 -c n=2", """
+    #const n = 5.
+    { p(1..n) } 1. -q :- not p(1).
+    #show. #show f(X, "s\\n") : p(X). #show -q/0. #show none : not p(_).
+    """, """
+    -q none
+    f(2,"s\\n") -q
+    f(1,"s\\n")
+    SATISFIABLE
+    """)
+}
+
+test "an incremental program is solved step by step" {
+    assert_prints("0 -V0 -c imax=5", """
+    #include <incmode>.
+    #program base. at(0, 0).
+    #program step(t). { at(X+1, t); at(X-1, t) } = 1 :- at(X, t-1).
+    #program check(t). :- query(t), not at(3, t).
+    #show at/2.
+    """, """
+    at(0,0) at(1,1) at(2,2) at(3,3)
+    SATISFIABLE
+    """)
+}
+
+test "theory atoms are grounded" {
+    assert_prints("--mode=gringo", """
+    #theory t {
+      term { + : 1, binary, left; - : 2, unary; * : 3, binary, left };
+      &sum/1 : term, { <= }, term, head;
+      &here/0 : term, any
+    }.
+    { x(1..2) }.
+    &sum(b) { X*v(X) + -1, X : x(X) } <= 7 + a :- x(2).
+    c :- &here { }.
+    """, """
+    asp 1 0 0
+    1 0 1 2 0 1 1
+    1 1 1 3 0 0
+    1 1 1 4 0 0
+    1 0 1 5 0 1 4
+    9 1 0 4 here
+    9 5 1 0 0
+    9 1 1 1 b
+    9 1 2 3 sum
+    9 2 3 2 1 1
+    9 0 10 1
+    9 1 11 1 v
+    9 2 12 11 1 10
+    9 1 9 1 *
+    9 2 13 9 2 10 12
+    9 1 14 1 -
+    9 2 15 14 1 10
+    9 1 4 1 +
+    9 2 16 4 2 13 15
+    9 4 0 2 16 10 1 3
+    9 0 17 2
+    9 2 18 11 1 17
+    9 2 19 9 2 17 18
+    9 2 20 4 2 19 15
+    9 4 1 2 20 17 1 4
+    9 1 8 2 <=
+    9 0 5 7
+    9 1 6 1 a
+    9 2 7 4 2 5 6
+    9 6 5 3 2 0 1 8 7
+    4 4 x(1) 1 3
+    4 4 x(2) 1 4
+    4 1 c 1 2
+    0
+    """)
+}
+
+test "edges and heuristics" {
+    assert_prints("0 -V0 --heuristic=Domain", """
+    { e(1,2); e(2,3); e(3,1) }. #edge (X, Y) : e(X, Y).
+    #heuristic e(X, Y) : X < Y. [X, true]
+    :- not 2 #count { X, Y : e(X, Y) }.
+    """, """
+    e(1,2) e(2,3)
+    e(2,3) e(3,1)
+    e(1,2) e(3,1)
+    SATISFIABLE
+    """)
+}
+
+test "externals are false and projection counts what it names" {
+    assert_prints("0 -V0 --project", """
+    #external x(1..2). { a; b; c } 2. d :- x(1). #project a. #project b : a.
+    #show a/0. #show b/0. #show d/0.
+    """, """
+
+    a
+    b
+    b a
+    SATISFIABLE
+    """)
+}
+
+test "the program is reified" {
+    assert_prints("--output=reify --reify-sccs", """
+    { a }. b :- c. c :- b. c :- a, not b. #minimize { 3@2, x : a }.
+    """, """
+    atom_tuple(0).
+    atom_tuple(0,1).
+    literal_tuple(0).
+    rule(choice(0),normal(0)).
+    atom_tuple(1).
+    atom_tuple(1,2).
+    literal_tuple(1).
+    literal_tuple(1,-3).
+    literal_tuple(1,1).
+    rule(disjunction(1),normal(1)).
+    atom_tuple(2).
+    atom_tuple(2,3).
+    literal_tuple(2).
+    literal_tuple(2,2).
+    rule(disjunction(2),normal(2)).
+    literal_tuple(3).
+    literal_tuple(3,3).
+    rule(disjunction(1),normal(3)).
+    weighted_literal_tuple(0).
+    weighted_literal_tuple(0,1,3).
+    minimize(2,0).
+    literal_tuple(4).
+    literal_tuple(4,1).
+    output(a,4).
+    output(c,2).
+    output(b,3).
+    scc(1,2).
+    scc(1,3).
+    """)
+}
+
+test "the program is written for lparse" {
+    assert_prints("--output=smodels", """
+    1 { a; b } 2. c :- a, not b. :- 2 { a; b; c }. #minimize { 2, 1 : a; 1, 2 : not c }.
+    """, """
+    1 2 0 0
+    1 3 2 1 4 5
+    2 6 3 0 2 5 4 3
+    1 1 1 0 6
+    3 2 5 4 1 0 2
+    2 7 2 0 1 5 4
+    1 1 2 1 7 2
+    6 0 2 1 3 5 1 2
+    0
+    3 c
+    4 b
+    5 a
+    0
+    B+
+    0
+    B-
+    1
+    0
+    1
+    """)
+}
+
+test "mistakes are reported as by gringo" {
+    assert_prints("--text", """
+    p(X) :- q(X), not r(Y). 
+    """, """
+    /program.lp:1:1-24: error: unsafe variables in:
+      p(X):-[#inc_base];q(X);not r(Y).
+    /program.lp:1:21-22: note: 'Y' is unsafe
+
+    *** ERROR: (clingo): grounding stopped because of errors
+    """)
+}
+
+test "bugs of clingo: a disjunction that its condition depends on loses its elements" {
+    assert_prints("--text", """
+    { r(1) }. r(Z+1) : r(Z) :- r(1).
+    """, """
+    {r(1)}.
+    #delayed(1):-r(1).
+    #delayed(1) <=> #false
+    """)
+}
+
+test "bugs of clingo: a disjunction over elements in a recursion loses other rules" {
+    assert_prints("--text", """
+    { d(1..2); q(1) }. q(Z) : d(Z) :- r(X).
+    r(X) :- d(X); q(X); #count { Z, X : d(Z) } >= 1.
+    """, """
+    #delayed(1).
+    #delayed(1) <=> #count{0,d(1):d(1);0,d(2):d(2);0,q(1):q(1)}
+    /program.lp:2:33-34: info: global variable in tuple of aggregate element:
+      X
+
+    """)
+}

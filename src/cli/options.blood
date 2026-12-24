@@ -6,6 +6,12 @@ priv const CONFIG_NAME: str = "clok.json"
 
 @derive(cli.Command)
 priv enum Command {
+    /// Only for the help: `clok.main` takes it before, because its options are those of clingo.
+    @cli.Command(help: "Ground and solve clingo programs, with the options of clingo")
+    Run {
+        @cli.Command(positional: true, value_name: "OPTION|FILE", help: "See clok run --help")
+        arguments: Vec<str>,
+    }
     @cli.Command(help: "Format clingo programs (.lp files)")
     Format {
         @cli.Command(help: "Write the formatted files instead of showing a diff")
@@ -108,6 +114,7 @@ pub fn parse_options(arguments: Vec<str>) -> Request
         }
     }
     match move command {
+        .Run { .. } => fail OptionError.Usage("clok: run has to be the first argument.")
         .Format { write, stdin_file_path, line_width, indent_width, indent_style, config_path, color, paths } => {
             let config = load_config(config_path_of(config_path))?
             let flags = clok.config.FormatterConfig { line_width, indent_width, indent_style }
