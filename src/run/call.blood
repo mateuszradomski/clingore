@@ -20,6 +20,8 @@ pub struct Run {
     total: CallSummary = CallSummary {}
     last: CallSummary = CallSummary {}
     solving: clok.solve.Solving
+    /// Whether the last call began without a conflict. If not, more rules would not help.
+    pub is_consistent: bool = true
     call_start_ns: u64 = 0
     call_processor_ns: u64 = 0
     /// Of an error that ended the run early.
@@ -66,13 +68,14 @@ pub fn Run.deadline_ns(run: Run) -> u64 {
     if limit == 0 { clok.solve.U64_MAX } else { run.reporter.start_ns + limit * NS_PER_SECOND }
 }
 
-/// Solves the program and reports everything about that, after `begin_call`. Whether there may be another call.
+/// Solves the program and reports everything about that, after `begin_call`. Whether nothing stopped it, so that there
+/// may be another call.
 pub fn Run.call(mut run: Run, ground: clok.program.Program) -> bool
     needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, ProcessClock } fails { RunError } {
     let prepare_ns = std.sys.Clock.now()
     run.reporter.phase("Reading", prepare_ns - run.call_start_ns)
     run.solving = clok.solve.Solving.start(ground, run.options.solve)
-    let is_consistent = !run.solving.solver.has_conflict()
+    run.is_consistent = !run.solving.solver.has_conflict()
     if run.calls_len == 0 { for warning in run.options.warnings { print_warning(warning) } }
     for warning in run.solving.warnings { print_warning(warning) }
     if !run.solving.failure.is_empty() { fail RunError { message: run.solving.failure.clone() } }
@@ -85,7 +88,20 @@ pub fn Run.call(mut run: Run, ground: clok.program.Program) -> bool
     run.end_call(ground, mut summary)
     run.flush_or_fail()?
     if !run.solving.failure.is_empty() { fail RunError { message: run.solving.failure.clone() } }
-    summary.stopped == STOPPED_NOT && is_consistent
+    summary.stopped == STOPPED_NOT
+}
+
+/// A call that clasp counts, but that has nothing to solve because the program was inconsistent before.
+fn Run.skip_call(mut run: Run) needs { std.sys.Clock, ProcessClock } {
+    assert !run.is_consistent
+    run.begin_call()
+    let summary = CallSummary { call: run.calls_len, result: clok.solve.RESULT_UNSATISFIABLE, is_exhausted: true }
+    run.calls_len += 1
+    summary.total_ns = std.sys.Clock.now() - run.call_start_ns
+    summary.processor_ns = processor_ns() - run.call_processor_ns
+    run.last = summary
+    run.total.add(summary)
+    run.reporter.end_call(run.solving, clok.program.Program.new(), summary)
 }
 
 /// Solves until the end, a signal or the time limit. Without a watcher, signals just end the process.

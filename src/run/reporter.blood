@@ -68,7 +68,8 @@ pub fn CallSummary.add(mut total: CallSummary, later: CallSummary) {
     total.is_exhausted = later.is_exhausted
     total.stopped = later.stopped
     total.models_len += later.models_len
-    total.optimal_len += later.optimal_len
+    // clasp adds these up, but then reports those of the last call.
+    total.optimal_len = later.optimal_len
     total.total_ns += later.total_ns
     total.solve_ns += later.solve_ns
     total.first_model_ns += later.first_model_ns

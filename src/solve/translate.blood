@@ -331,8 +331,9 @@ fn LogicProgram.collect_assumptions(mut program: LogicProgram, mut problem: Prob
         let atom = program.root_atom(program.frozen_atoms[i])
         let head = program.atoms[atom]
         program.set_variable_flag(head.node.literal.variable(), VARIABLE_FROZEN)
-        if head.freeze == FREEZE_TRUE { problem.assumptions.push(head.node.literal) }
-        if head.freeze == FREEZE_FALSE { problem.assumptions.push(head.node.literal.not()) }
+        if head.freeze != FREEZE_TRUE && head.freeze != FREEZE_FALSE { continue }
+        let assumed = if head.freeze == FREEZE_TRUE { head.node.literal } else { head.node.literal.not() }
+        if assumed != LITERAL_TRUE { problem.assumptions.push(assumed) }
     }
     for i in 0..program.assumptions.len() {
         let literal = program.literal_for(program.assumptions[i])
