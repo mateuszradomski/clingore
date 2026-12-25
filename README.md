@@ -1,7 +1,7 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" width="378" height="84" alt="clingore">
+    <img src="assets/logo-light.svg" width="423" height="120" alt="clingore">
   </picture>
 </h1>
 
