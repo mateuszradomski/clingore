@@ -298,3 +298,27 @@ test "bugs of clingo: a disjunction over elements in a recursion loses other rul
 
     """)
 }
+
+test "bugs of clingo: a negated aggregate in a recursion can get lost" {
+    assert_prints("--text", """
+    { d(1..2); q(1) }.
+    p(X) :- d(X); d(Y); #count { Z, X : d(Z), p(X) } >= 1.
+    { p(X) : q(3-Z) } :- d(X); d(Y); not #max { Z : d(Z), Z != X } >= 1.
+    """, """
+    #delayed(1).
+    {p(1)}:-q(1),d(1),d(1),not 1<=#max{2:d(2)}.
+    {p(2)}:-q(1),d(1),d(2).
+    {p(1)}:-q(1),d(2),d(1),not 1<=#max{2:d(2)}.
+    {p(2)}:-q(1),d(2),d(2).
+    p(1):-d(1),d(1),#delayed(2).
+    p(1):-d(2),d(1),#delayed(2).
+    p(2):-d(1),d(2),#delayed(3).
+    p(2):-d(2),d(2),#delayed(3).
+    #delayed(1) <=> #count{0,d(1):d(1);0,d(2):d(2);0,q(1):q(1)}
+    #delayed(2) <=> 1<=#count{1,1:d(1),p(1);2,1:p(1),d(2)}
+    #delayed(3) <=> 1<=#count{1,2:d(1),p(2);2,2:d(2),p(2)}
+    /program.lp:2:33-34: info: global variable in tuple of aggregate element:
+      X
+
+    """)
+}

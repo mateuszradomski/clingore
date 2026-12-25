@@ -6,6 +6,8 @@ struct JsonState {
     needs_comma: bool = false
     /// `{` or `[`.
     open: Vec<u8> = []
+    /// A call has begun and has no `Stop` yet.
+    is_in_call: bool = false
 }
 
 fn Reporter.json_indent(mut reporter: Reporter) {
@@ -99,11 +101,13 @@ fn Reporter.begin_json_call(mut reporter: Reporter) {
     reporter.close_json_until(2)
     reporter.open_json("", '{', false)
     reporter.json_number("Start", seconds(reporter.now_ns))
+    reporter.json.is_in_call = true
 }
 
 fn Reporter.end_json_call(mut reporter: Reporter) {
     reporter.close_json_until(3)
     reporter.json_number("Stop", seconds(reporter.now_ns))
+    reporter.json.is_in_call = false
     if reporter.options.calls != PRINT_LAST { reporter.close_json() }
 }
 
@@ -187,6 +191,8 @@ fn Reporter.push_json_bound(mut reporter: Reporter, solving: clok.solve.Solving)
 fn Reporter.push_json_summary(
     mut reporter: Reporter, solving: clok.solve.Solving, summary: CallSummary, is_final: bool
 ) {
+    // After an error, nothing else ends the call.
+    if is_final && reporter.json.is_in_call { reporter.end_json_call() }
     reporter.close_json_until(if is_final { 1 } else { 3 })
     reporter.json_text("Result", result_text(FORMAT_TEXT, solving, summary))
     if reporter.options.verbosity == 0 { return }

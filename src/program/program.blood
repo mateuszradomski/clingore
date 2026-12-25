@@ -220,16 +220,6 @@ pub fn Program.push_literals(mut program: Program, literals: [i32]) -> Range {
     Range { start, end: program.literals.len().to_u32() }
 }
 
-pub fn Program.push_weighted(mut program: Program, literals: [WeightedLiteral]) -> Range {
-    let start = program.weighted.len().to_u32()
-    for weighted in literals {
-        assert weighted.literal != 0
-        program.atom_max = std.num.max(program.atom_max, atom_of(weighted.literal))
-        program.weighted.push(weighted)
-    }
-    Range { start, end: program.weighted.len().to_u32() }
-}
-
 pub fn Program.push_text(mut program: Program, text: [u8]) -> Range {
     let start = program.text.len().to_u32()
     program.text.push_bytes(text)

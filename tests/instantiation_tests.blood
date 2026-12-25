@@ -61,7 +61,8 @@ priv fn random_list(mut t: std.Tape) -> (str, str, str) {
         0 => ("", "${atom_with(mut t, "Z", "Y")} : $condition", "")
         1 => ("#count { ", "Z,X : $condition", " } $relation")
         2 => ("#sum { ", "Z-Y,Z : $condition", " } $relation")
-        3 => ("not #max { ", "Z : $condition", " } $relation")
+        // Not negated: clingo can lose a negated aggregate in a recursion, and clok with it.
+        3 => ("#max { ", "Z : $condition", " } $relation")
         _ => ("X = #min { ", "Z : $condition; 3 :", " }")
     }
 }
