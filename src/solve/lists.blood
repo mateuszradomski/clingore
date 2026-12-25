@@ -5,11 +5,9 @@ namespace clok.solve
 pub struct Span {
     pub start: u32
     pub len: u32
-    /// 0 or a power of two.
-    cap: u32
 }
 
-const SPAN_EMPTY: Span = Span { start: 0, len: 0, cap: 0 }
+const SPAN_EMPTY: Span = Span { start: 0, len: 0 }
 const CAP_FIRST: u32 = 4
 /// No list can start here, because the first word of the buffer is never used.
 const NO_BLOCK: u32 = 0
@@ -17,27 +15,34 @@ const NO_BLOCK: u32 = 0
 pub struct Lists {
     pub words: Vec<u32>
     pub spans: Vec<Span>
+    /// Propagation reads four spans per literal. Only writers need the capacity.
+    capacities: Vec<u32>
     /// By the logarithm of the capacity: the first free block, whose first word is the next one.
     free: Vec<u32>
 }
 
 pub fn Lists.new() -> Lists {
-    Lists { words: [0], spans: [], free: Vec.filled(32, NO_BLOCK) }
+    Lists { words: [0], spans: [], capacities: [], free: Vec.filled(32, NO_BLOCK) }
 }
 
 /// New lists are empty; those at the end go away.
 pub fn Lists.resize(mut lists: Lists, count: u32) {
     while lists.spans.len() > count {
         lists.release((lists.spans.len() - 1).to_u32())
+        lists.capacities.truncate(lists.spans.len() - 1)
         lists.spans.truncate(lists.spans.len() - 1)
     }
-    while lists.spans.len() < count { lists.spans.push(SPAN_EMPTY) }
+    while lists.spans.len() < count {
+        lists.spans.push(SPAN_EMPTY)
+        lists.capacities.push(0)
+    }
+    assert lists.capacities.len() == lists.spans.len()
 }
 
 @inline(always)
 pub fn Lists.push(mut lists: Lists, list: u32, word: u32) {
     let span = lists.spans[list]
-    if span.len == span.cap {
+    if span.len == lists.capacities[list] {
         lists.grow(list)
         span = lists.spans[list]
     }
@@ -48,7 +53,7 @@ pub fn Lists.push(mut lists: Lists, list: u32, word: u32) {
 @inline(always)
 pub fn Lists.push_pair(mut lists: Lists, list: u32, first: u32, second: u32) {
     let span = lists.spans[list]
-    if span.len + 2 > span.cap {
+    if span.len + 2 > lists.capacities[list] {
         lists.grow(list)
         span = lists.spans[list]
     }
@@ -60,11 +65,13 @@ pub fn Lists.push_pair(mut lists: Lists, list: u32, first: u32, second: u32) {
 @inline(never)
 priv fn Lists.grow(mut lists: Lists, list: u32) {
     let span = lists.spans[list]
-    let cap = if span.cap == 0 { CAP_FIRST } else { span.cap * 2 }
+    let previous = lists.capacities[list]
+    let cap = if previous == 0 { CAP_FIRST } else { previous * 2 }
     let start = lists.allocate(cap)
     if span.len > 0 { lists.words.copy_within(start.to_u64(), span.start.to_u64(), span.len.to_u64()) }
-    lists.free_block(span)
-    lists.spans[list] = Span { start, len: span.len, cap }
+    lists.free_block(span, previous)
+    lists.spans[list] = Span { start, len: span.len }
+    lists.capacities[list] = cap
 }
 
 priv fn Lists.allocate(mut lists: Lists, cap: u32) -> u32 {
@@ -81,16 +88,17 @@ priv fn Lists.allocate(mut lists: Lists, cap: u32) -> u32 {
     end.to_u32()
 }
 
-priv fn Lists.free_block(mut lists: Lists, span: Span) {
-    if span.cap == 0 { return }
-    let class = span.cap.trailing_zeros()
+priv fn Lists.free_block(mut lists: Lists, span: Span, cap: u32) {
+    if cap == 0 { return }
+    let class = cap.trailing_zeros()
     lists.words[span.start] = lists.free[class]
     lists.free[class] = span.start
 }
 
 /// Empties the list and gives its memory back.
 pub fn Lists.release(mut lists: Lists, list: u32) {
-    lists.free_block(lists.spans[list])
+    lists.free_block(lists.spans[list], lists.capacities[list])
+    lists.capacities[list] = 0
     lists.spans[list] = SPAN_EMPTY
 }
 
