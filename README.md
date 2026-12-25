@@ -395,8 +395,8 @@ clock:
 
 | | clingo | clok | `clok run --legacy` |
 | --- | --- | --- | --- |
-| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.87 MB, linter and formatter included | |
-| Compressed with gzip | 1.83 MB; 2.23 MB | 1.39 MB | |
+| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.23 MB, linter and formatter included | |
+| Compressed with gzip | 1.83 MB; 2.23 MB | 1.15 MB | |
 | A program with one fact | 1.7 ms | 1.0 ms | |
 | 23 public programs that take clingo 0.25 to 3 s | 26.3 s | 11.6 s | 20.5 s |
 | Times as fast, geometric mean | | 3.1 | 2.0 |
@@ -440,12 +440,15 @@ What makes the difference:
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh    # Blood 0.0.19
 blood pkg fetch                                      # Blood's `verify`, only for the tests
-blood build --opt 2                                  # writes ./clok
+blood build --opt 2 --strip-blame                    # writes ./clok
 blood test --release
 blood check
 blood lint src tests
 blood lint --dead --entry clok.main --entry clok.wasm.format_into --entry clok.wasm.lint_into src    # what nothing uses
 ```
+
+`--strip-blame` makes the binary 0.64 MB smaller, but then a crash does not name the function and line. Build without it to
+find out where a crash comes from.
 
 The WebAssembly build needs Clang 19 or later and `wasm-ld`, which comes with LLVM's `lld`. `BLOOD_CC` and `BLOOD_WASM_LD` say
 where they are when Blood does not find them:
