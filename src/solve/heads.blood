@@ -44,14 +44,12 @@ fn LogicProgram.set_dirty(mut program: LogicProgram, head: Edge, is_dirty: bool)
 /// Removes all edges that are equal to `support`.
 fn LogicProgram.remove_support(mut program: LogicProgram, head: Edge, support: Edge) {
     if program.head(head).node.is_relevant() {
-        let kept: u32 = 0
-        for i in 0..program.supports_len(head) {
-            let edge = program.support(head, i)
-            if edge.code == support.code { continue }
-            if kept != i { program.set_support(head, kept, edge) }
-            kept += 1
+        // An atom can have a hundred thousand supports that go one by one, so this must not visit each on its own.
+        if head.is_atom() {
+            while program.atom_supports.remove(head.node(), support.code) {}
+        } else {
+            while program.disjunction_supports.remove(head.node(), support.code) {}
         }
-        program.truncate_supports(head, kept)
     }
     program.set_dirty(head, true)
 }
