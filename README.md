@@ -390,18 +390,21 @@ What a valid program means is the same. This is different:
 - **Syntax errors** are found in the same places but described in clok's words.
 - `#shows/3.`, which clingo reads as `#show s/3.`, is an error.
 
-Size and speed, against a release build of clingo 5.8.0 without scripts, on one core of a Ryzen 5 5600H:
+Size and speed, against a release build of clingo 5.8.0 without scripts, on a Ryzen 5 5600H with 6 cores. Times are by the
+clock:
 
-| | clingo | clok |
-| --- | --- | --- |
-| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.97 MB, linter and formatter included |
-| Compressed with gzip | 1.83 MB; 2.23 MB | 1.44 MB |
-| A program with one fact | 2.1 ms | 1.4 ms |
-| 23 public programs that take clingo 0.25 to 3 s | 26.1 s | 26.7 s |
+| | clingo | clok | `clok run --legacy` |
+| --- | --- | --- | --- |
+| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.87 MB, linter and formatter included | |
+| Compressed with gzip | 1.83 MB; 2.23 MB | 1.39 MB | |
+| A program with one fact | 1.7 ms | 1.0 ms | |
+| 23 public programs that take clingo 0.25 to 3 s | 26.3 s | 11.6 s | 20.5 s |
+| Times as fast, geometric mean | | 3.1 | 2.0 |
 
-For one of these programs clok takes 0.89 times as long as clingo in the geometric mean, from 0.22 to 1.49 times. Programs
-that are mostly grounding are faster, those that are mostly search about a tenth slower, and sums with many literals slower
-still. Memory is 1.2 times that of clingo in the mean, and up to 1.9 times for large groundings.
+A single program is between 0.64 and 34 times as fast. Grounding is as fast or faster, by up to 15 times where an equality
+picks from many atoms. Of the searches those with costs gain most. Where the strategy of clingo is the best one, a race is
+up to twice as slow as `--legacy`, because the searches share the caches. It also takes the memory of up to four searches
+and more processor time: 27.9 s for the 23 programs.
 
 ## Speed of the formatter and linter
 
