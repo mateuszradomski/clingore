@@ -387,8 +387,8 @@ Size and speed, against a release build of clingo 5.8.0 without scripts, on one 
 
 | | clingo | clok |
 | --- | --- | --- |
-| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 3.91 MB, linter and formatter included |
-| Compressed with gzip | 1.83 MB; 2.23 MB | 1.90 MB |
+| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.97 MB, linter and formatter included |
+| Compressed with gzip | 1.83 MB; 2.23 MB | 1.44 MB |
 | A program with one fact | 2.1 ms | 1.4 ms |
 | 23 public programs that take clingo 0.25 to 3 s | 26.1 s | 26.7 s |
 
