@@ -25,6 +25,8 @@ fn ground_and_solve(mut run: Run)
         solve_ground(mut run, input)?
         return
     }
+    // clingo gives rules to clasp one by one, and stops when clasp has a conflict.
+    run.options.solve.program.stops_at_conflict = true
     let read = session.read()
     finish_grounding(mut session, read)?
     if session.input.has_incmode { return solve_steps(mut run, mut session)? }

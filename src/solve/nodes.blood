@@ -357,6 +357,8 @@ pub struct ProgramOptions {
     pub tests_all_as_disjunctive: bool = false
     /// Leaves out atoms that start with `_`.
     pub hides_auxiliary: bool = false
+    /// Reads no further once there is a conflict. That shows in how many rules there are.
+    pub stops_at_conflict: bool = false
 }
 
 // Which extended rules to translate into normal ones, in the order of `--trans-ext`.

@@ -13,12 +13,14 @@ pub fn load_program(ground: clok.program.Program, options: ProgramOptions) -> Lo
     }
     for theory_atom in ground.theory_atoms { program.add_theory_atom(theory_atom.atom) }
     program.load_statements(ground)
-    if !program.failure.is_empty() { return program }
+    if !program.failure.is_empty() || program.is_closed() { return program }
     program.load_minimizes(ground)
     if ground.has_projection { program.add_projection(ground.projections) }
     for literal in ground.assumptions { program.assumptions.push(goal_of(literal)) }
     program
 }
+
+fn LogicProgram.is_closed(program: LogicProgram) -> bool { program.has_conflict && program.options.stops_at_conflict }
 
 fn goal_of(literal: i32) -> Literal { literal_of(clok.program.atom_of(literal), literal < 0) }
 
@@ -84,7 +86,7 @@ fn LogicProgram.load_statements(mut program: LogicProgram, ground: clok.program.
             // Those are read apart from the others.
             .Minimize | .Projection | .Assumption | .TheoryTerm(_) | .TheoryAtom => {}
         }
-        if !program.failure.is_empty() { return }
+        if !program.failure.is_empty() || program.is_closed() { return }
     }
 }
 
