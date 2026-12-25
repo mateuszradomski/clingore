@@ -373,10 +373,17 @@ What a valid program means is the same. This is different:
 - **No scripts.** `#script (python)` and `#script (lua)` are errors, as in a clingo that was built without them.
   `#include <incmode>` works.
 - **Incremental programs are solved from the start in each step.** The answers are the same, the first one that is found
-  can be another one, what was learnt in earlier steps is lost, and `--stats` has other numbers. For all other programs clok
-  searches in the same steps as clingo.
-- **One thread.** `--parallel-mode` and the options that only matter with it, such as `--share` and `--distribute`, are
-  accepted with a warning and have no effect. So are `--parse-ext`, `--parse-maxsat`, `--fast-exit` and `--forget-on-step`.
+  can be another one, what was learnt in earlier steps is lost, and `--stats` has other numbers.
+- **Long searches get help.** The search begins in the same steps as clingo's. If it has not ended after about 25 ms, up to
+  three searches with other strategies join on other threads, and the first to finish wins. So the first answer, the
+  answers on the way to an optimum and `--stats` can differ from clingo's, but not which answers there are or what the
+  optimum is. First means the least work, not the least time: the same command always prints the same answer on
+  machines with at least four threads.
+  - `--legacy` searches alone, in the steps of clingo.
+  - `--parallel-mode=<n>` sets how many search at once, up to 6. More than 4 seldom help, because they slow each other down.
+  - With an option for the strategy, such as `--configuration` or `--heuristic`, there is only that search.
+- **Options without effect:** `--share`, `--distribute`, `--integrate`, `--global-restarts`, `--update-mode`, `--parse-ext`,
+  `--parse-maxsat`, `--fast-exit` and `--forget-on-step` are accepted with a warning.
 - **Refused options:** `--lemma-in`, `--lemma-out`, `--pre` and `--output-debug`.
 - **Two bugs of clasp are left out**, where it runs past its own assertion and prints a wrong answer: `--backprop`, also in the
   configurations `handy` and `crafty`, can lose an atom, and `--enum-mode=query` a consequence.
@@ -387,8 +394,8 @@ Size and speed, against a release build of clingo 5.8.0 without scripts, on one 
 
 | | clingo | clok |
 | --- | --- | --- |
-| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 3.91 MB, linter and formatter included |
-| Compressed with gzip | 1.83 MB; 2.23 MB | 1.90 MB |
+| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.97 MB, linter and formatter included |
+| Compressed with gzip | 1.83 MB; 2.23 MB | 1.44 MB |
 | A program with one fact | 2.1 ms | 1.4 ms |
 | 23 public programs that take clingo 0.25 to 3 s | 26.1 s | 26.7 s |
 
@@ -430,7 +437,7 @@ What makes the difference:
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh    # Blood 0.0.19
 blood pkg fetch                                      # Blood's `verify`, only for the tests
-blood build                                          # writes ./clok
+blood build --opt 2                                  # writes ./clok
 blood test --release
 blood check
 blood lint src tests

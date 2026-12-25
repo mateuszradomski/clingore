@@ -1,0 +1,20 @@
+/// The one place that uses threads.
+namespace clok.cli
+
+/// What a task has made. One type for all, because each type that threads return is 8 KB of code.
+enum TaskResult {
+    Listed { listing: Listing }
+    Formatted { report: FileReport }
+    Linted { report: LintReport }
+    Summarized { summary: clok.lint.Summary }
+    Assembled { program: clok.lint.Program }
+}
+
+/// Runs `work` for each index below `count` on any thread, `per_thread` at a time. The results are in order.
+fn run_tasks(count: u64, per_thread: u64, work: |u64| -> TaskResult from {}) -> Vec<TaskResult> needs { std.tasks.Tasks } {
+    let indices: Vec<u64> = Vec.with_capacity(count)
+    for index in 0..count { indices.push(index) }
+    let results = std.tasks.par_map_dynamic(indices.view_of(), per_thread, work)
+    assert results.len() == count
+    results
+}

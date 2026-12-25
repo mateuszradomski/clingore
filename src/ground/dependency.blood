@@ -21,7 +21,8 @@ priv struct AtomRequests {
     items: Vec<AtomRequest>
     by_term: Map<Vec<u64>, u32>
     /// The latest first.
-    by_signature: Map<Signature, Vec<u32>>
+    by_signature: Map<Signature, u32>
+    same_signature: Vec<Vec<u32>>
 }
 
 priv struct Node {
@@ -64,7 +65,13 @@ priv fn AtomRequests.add(mut requests: AtomRequests, symbols: Symbols, term: Gro
     }
     let index = requests.items.len().to_u32()
     requests.by_term.insert(term.key.clone(), index)
-    requests.by_signature.push_entry(term.signature(symbols), index)
+    let signature = term.signature(symbols)
+    if requests.by_signature.lookup(signature) is .Some(same) {
+        requests.same_signature[same.to_u64()].push(index)
+    } else {
+        requests.by_signature.insert(signature, requests.same_signature.len().to_u32())
+        requests.same_signature.push([index])
+    }
     requests.items.push(AtomRequest { term: term.clone(), occurrences: [occurrence] })
 }
 
@@ -72,7 +79,8 @@ priv fn AtomRequests.add(mut requests: AtomRequests, symbols: Symbols, term: Gro
 /// then those without.
 priv fn AtomRequests.matching(requests: AtomRequests, symbols: Symbols, head: GroundTerm) -> Vec<u32> {
     let found: Vec<u32> = []
-    let .Some(same) = requests.by_signature.get_view(head.signature(symbols)) else { return found }
+    let .Some(same_index) = requests.by_signature.lookup(head.signature(symbols)) else { return found }
+    let same = requests.same_signature[same_index.to_u64()].view_of()
     for is_value in [false, true] {
         if is_value && head.value() is .Some(_) {
             if requests.by_term.lookup(head.key) is .Some(index) { found.push(index) }
@@ -103,7 +111,7 @@ priv fn AtomRequest.ordered(request: AtomRequest) -> Vec<u32> {
 /// The nodes of the statements, each with the statements that derive what it asks for.
 priv fn Context.dependency_nodes(mut context: Context, mut program: GroundProgram) -> Vec<Node> {
     let nodes: Vec<Node> = []
-    let requests = AtomRequests { items: [], by_term: Map.new(), by_signature: Map.new() }
+    let requests = AtomRequests { items: [], by_term: Map.new(), by_signature: Map.new(), same_signature: [] }
     // The node and the position in it of each occurrence.
     let places: Vec<(u32, u32)> = Vec.filled(program.occurrences.len(), (0, 0))
     for i in 0..program.statements.len() {
@@ -156,15 +164,15 @@ priv fn is_positive_component(program: GroundProgram, nodes: [Node], members: [u
 /// Splits a component by the dependencies that are not negative, and numbers the parts.
 priv fn positive_parts(program: GroundProgram, mut nodes: Vec<Node>, members: [u32], component: u32) -> Vec<Vec<u32>> {
     let graph = Graph.new()
-    let position_of: Map<u32, u32> = Map.new()
-    for member in members { position_of.insert(member, graph.add_node()) }
+    let position_of: Map<u64, u64> = Map.new()
+    for member in members { position_of.insert(member.to_u64(), graph.add_node().to_u64()) }
     for member in members {
-        let from = position_of.lookup(member) ?? 0
+        let from = (position_of.lookup(member.to_u64()) ?? 0).to_u32()
         for i in 0..nodes[member.to_u64()].occurrences.len() {
             if program.occurrences[nodes[member.to_u64()].occurrences[i].to_u64()].is_negative { continue }
             for provider in nodes[member.to_u64()].providers[i] {
                 if nodes[provider.to_u64()].component != component { continue }
-                graph.add_edge(from, position_of.lookup(provider) ?? 0)
+                graph.add_edge(from, (position_of.lookup(provider.to_u64()) ?? 0).to_u32())
             }
         }
     }
@@ -195,14 +203,16 @@ priv fn occurrence_type_of(nodes: [Node], node: Node, position: u64, part: u32, 
 /// The heads that later steps can refer to.
 priv struct KeptHeads {
     terms: Vec<TermId>
-    keys: Set<Vec<u64>>
+    keys: Map<Vec<u64>, u32>
 }
 
 priv fn KeptHeads.add(mut kept: KeptHeads, mut context: Context, term: TermId) {
     let ground = context.ground_term(term)
     let name = ground.signature(context.symbols).name
     if context.symbols.text(name).len() > 0 && context.symbols.text(name)[0] == '#' { return }
-    if kept.keys.insert(ground.key.clone()) { kept.terms.push(term) }
+    if kept.keys.contains(ground.key) { return }
+    kept.keys.insert(ground.key.clone(), kept.terms.len().to_u32())
+    kept.terms.push(term)
 }
 
 /// Puts the statements into the order in which they are grounded.
@@ -216,8 +226,8 @@ pub fn Context.analyze(mut context: Context, mut program: GroundProgram) -> Anal
     let components: Vec<Component> = []
     // Component 0 stands for no component.
     let is_positive: Vec<bool> = [true]
-    let normal = KeptHeads { terms: [], keys: Set.new() }
-    let other = KeptHeads { terms: [], keys: Set.new() }
+    let normal = KeptHeads { terms: [], keys: Map.new() }
+    let other = KeptHeads { terms: [], keys: Map.new() }
     for members in graph.components() {
         let component = is_positive.len().to_u32()
         for member in members { nodes[member.to_u64()].component = component }

@@ -188,7 +188,7 @@ fn is_protected(info: u32, strategy: ReduceStrategy) -> bool {
 
 fn Solver.sort_learnts(mut solver: Solver, kind: u32) {
     let scored = solver.scored_learnts(kind)
-    scored.sort_by { left, right => left.key.cmp(right.key) }
+    clok.sort.sort_by(mut scored, |left, right| left.key.cmp(right.key))
     let sorted: Vec<Reference> = []
     for learnt in scored { sorted.push(solver.learnts[learnt.index]) }
     solver.learnts = move sorted

@@ -28,14 +28,15 @@ pub struct Output {
     /// An auxiliary atom that never holds, negated.
     priv true_literal: LiteralId
     /// The literals that stand for clauses, by the clause and by how it was translated.
-    priv clause_literals: Map<(ArrayId, u8), LiteralId>
+    priv clause_literals: Map<u64, u64>
     priv minimize: Vec<WeakLiteral>
     /// What stands for each tuple in earlier steps.
-    priv minimize_literals: Map<ArrayId, LiteralId>
+    priv minimize_literals: Map<u64, u64>
     /// The conditions of each `#show term: body.` in this step.
-    priv shown_terms: Map<Symbol, Vec<ArrayId>>
-    priv shown_literals: Map<Symbol, LiteralId>
-    priv node_ids: Map<Symbol, u32>
+    priv shown_terms: Vec<ShownTerm>
+    priv shown_term_indices: Map<u64, u64>
+    priv shown_literals: Map<u64, u64>
+    priv node_ids: Map<u64, u64>
 }
 
 /// A tuple of `#minimize` with the literal that adds its weight.
@@ -43,6 +44,12 @@ pub struct Output {
 priv struct WeakLiteral {
     tuple: ArrayId
     literal: LiteralId
+}
+
+/// A term of `#show` with all conditions that show it.
+priv struct ShownTerm {
+    term: Symbol
+    conditions: Vec<ArrayId>
 }
 
 pub struct OutputRule {
@@ -56,7 +63,7 @@ pub fn Output.new(options: OutputOptions) -> Output {
         options, text: std.bytes.Bytes.new(), program: clok.program.Program.new(), atom_count: 0
         tuples: ArraySet.new(), clauses: ArraySet.new(), compounds: Compounds.new(), theory: TheoryData.new()
         delayed: [], true_literal: LITERAL_NONE, clause_literals: Map.new(), minimize: []
-        minimize_literals: Map.new(), shown_terms: Map.new(), shown_literals: Map.new(), node_ids: Map.new()
+        minimize_literals: Map.new(), shown_terms: [], shown_term_indices: Map.new(), shown_literals: Map.new(), node_ids: Map.new()
     }
 }
 
@@ -186,7 +193,12 @@ pub fn Output.add_shown_term(
     }
     output.translate_literals(mut domains, symbols, mut body)
     let clause = output.insert_clause(body)
-    output.shown_terms.push_entry(term, clause)
+    if output.shown_term_indices.lookup(term.bits) is .Some(index) {
+        output.shown_terms[index].conditions.push(clause)
+        return
+    }
+    output.shown_term_indices.insert(term.bits, output.shown_terms.len())
+    output.shown_terms.push(ShownTerm { term, conditions: [clause] })
 }
 
 pub fn Output.add_projection(mut output: Output, mut domains: Domains, symbols: Symbols, atom: LiteralId) {
@@ -252,9 +264,9 @@ pub fn Output.add_edge(
 }
 
 priv fn Output.node_id(mut output: Output, node: Symbol) -> i32 {
-    if output.node_ids.lookup(node) is .Some(id) { return id.to_i32() }
-    let id = output.node_ids.len().to_u32()
-    output.node_ids.insert(node, id)
+    if output.node_ids.lookup(node.bits) is .Some(id) { return id.to_i32() }
+    let id = output.node_ids.len()
+    output.node_ids.insert(node.bits, id)
     id.to_i32()
 }
 
@@ -377,8 +389,8 @@ pub fn Output.end_step(mut output: Output) {
 pub fn Output.clean_up(mut output: Output, domains: Domains, offsets: Vec<Vec<u32>>) {
     if output.minimize_literals.is_empty() && output.shown_literals.is_empty() { return }
     let is_true = output.true_literal()
-    output.minimize_literals.for_each_mut() { _, mut literal => literal = literal.moved(domains, offsets, is_true) }
-    output.shown_literals.for_each_mut() { _, mut literal => literal = literal.moved(domains, offsets, is_true) }
+    output.minimize_literals.for_each_mut() { _, mut bits => bits = LiteralId { bits }.moved(domains, offsets, is_true).bits }
+    output.shown_literals.for_each_mut() { _, mut bits => bits = LiteralId { bits }.moved(domains, offsets, is_true).bits }
 }
 
 priv fn LiteralId.moved(literal: LiteralId, domains: Domains, offsets: Vec<Vec<u32>>, is_true: LiteralId) -> LiteralId {
@@ -394,7 +406,7 @@ priv fn LiteralId.moved(literal: LiteralId, domains: Domains, offsets: Vec<Vec<u
 
 fn ShownSignatures.sorted(shown: ShownSignatures, symbols: Symbols) -> Vec<ShownSignature> {
     let sorted = shown.items.clone()
-    sorted.sort_by() { left, right => symbols.compare_signatures(left.signature, right.signature) }
+    clok.sort.sort_by(mut sorted, |left, right| symbols.compare_signatures(left.signature, right.signature))
     sorted
 }
 
@@ -435,19 +447,22 @@ priv fn Output.write_domain(mut output: Output, mut domains: Domains, symbols: S
 
 priv fn Output.write_shown_terms(mut output: Output, mut domains: Domains, symbols: Symbols) {
     let shown = std.mem.take(mut output.shown_terms)
-    for term in shown.keys_view() {
-        let conditions = shown.lookup(term) ?? []
+    output.shown_term_indices = Map.new()
+    for item in shown {
+        let term = item.term
+        let conditions = item.conditions.clone()
         let condition: LiteralId = LITERAL_NONE
-        if output.shown_literals.lookup(term) is .Some(old) {
+        if output.shown_literals.lookup(term.bits) is .Some(old_bits) {
+            let old = LiteralId { bits: old_bits }
             let new = output.equal_formula(mut domains, symbols, conditions, false, false)
             let either = output.insert_clause([old, new])
             let combined = output.equal_clause(mut domains, either, false, false)
             let only_new = output.insert_clause([old.negated(), new])
             condition = output.equal_clause(mut domains, only_new, true, false)
-            output.shown_literals.insert(term, combined)
+            output.shown_literals.insert(term.bits, combined.bits)
         } else {
             condition = output.equal_formula(mut domains, symbols, conditions, false, false)
-            output.shown_literals.insert(term, condition)
+            output.shown_literals.insert(term.bits, condition.bits)
         }
         let literals: Vec<LiteralId> = [condition]
         output.translate_literals(mut domains, symbols, mut literals)
@@ -476,7 +491,7 @@ priv fn compare_numbers(left: u64, right: u64) -> Ordering {
 
 priv fn Output.translate_minimize(mut output: Output, mut domains: Domains, symbols: Symbols) {
     let weak = std.mem.take(mut output.minimize)
-    weak.sort_by() { left, right => output.is_weak_before(symbols, left, right) }
+    clok.sort.sort_by(mut weak, |left, right| output.is_weak_before(symbols, left, right))
     let i: u64 = 0
     while i < weak.len() {
         let priority = output.tuple_symbol(weak[i].tuple, 1).number()
@@ -490,14 +505,15 @@ priv fn Output.translate_minimize(mut output: Output, mut domains: Domains, symb
                 i += 1
             }
             let weight = output.tuple_symbol(tuple, 0).number()
-            if output.minimize_literals.lookup(tuple) is .Some(old) {
+            if output.minimize_literals.lookup(tuple.bits) is .Some(old_bits) {
+                let old = LiteralId { bits: old_bits }
                 literals.push(old)
                 weights.push(0i32.wrapping_sub(weight))
                 conditions.push(old)
             }
             let clause = output.insert_clause(conditions)
             let literal = output.equal_clause(mut domains, clause, false, false)
-            output.minimize_literals.insert(tuple, literal)
+            output.minimize_literals.insert(tuple.bits, literal.bits)
             literals.push(literal)
             weights.push(weight)
         }

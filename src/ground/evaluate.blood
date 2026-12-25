@@ -162,7 +162,7 @@ priv fn Context.apply_binary(
     context.undefined_operation(term)
 }
 
-@inline
+@inline(always)
 fn Evaluator.set_register(mut evaluator: Evaluator, symbols: Symbols, register: u32, symbol: Symbol) {
     let index = register.to_u64()
     while evaluator.registers.len() <= index {
@@ -171,7 +171,7 @@ fn Evaluator.set_register(mut evaluator: Evaluator, symbols: Symbols, register: 
     evaluator.registers[index] = Register { symbol, arguments_start: symbols.arguments_start(symbol) }
 }
 
-@inline
+@inline(always)
 fn Evaluator.symbol_at(evaluator: Evaluator, symbols: Symbols, place: Place) -> Symbol {
     let register = evaluator.registers[place.register.to_u64()]
     if place.index == INDEX_WHOLE { return register.symbol }

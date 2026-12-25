@@ -435,7 +435,7 @@ pub fn Reader.read_statement(
         .OptimizeStatement => reader.read_optimize(mut context, mut program, tree, source, nodes)
         .ShowStatement => reader.read_show(mut context, mut program, tree, source, nodes)
         .DefinedStatement => {
-            program.signatures.insert(read_signature(mut context.symbols, tree, source, nodes.first))
+            program.signatures.insert(read_signature(mut context.symbols, tree, source, nodes.first), 0)
         }
         .EdgeStatement => reader.read_edges(mut context, mut program, tree, source, nodes)
         .HeuristicStatement => reader.read_heuristic(mut context, mut program, tree, source, nodes)

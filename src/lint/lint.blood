@@ -94,7 +94,7 @@ priv fn lint_once(job: Job, needs_summary: bool) -> Outcome {
     linter.suppressions.finish(job.rules, rules_that_judged(job, has_judged_alone), mut linter.diagnostics)
     let diagnostics = move linter.diagnostics
     diagnostics.append_move(move parser.diagnostics)
-    diagnostics.sort_by_key { diagnostic => diagnostic.span.start }
+    clok.sort.sort_by(mut diagnostics, |left, right| left.span.start.cmp(right.span.start))
     Outcome { diagnostics, alone }
 }
 

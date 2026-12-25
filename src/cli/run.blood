@@ -94,9 +94,10 @@ priv fn format_files(paths: Vec<str>, options: FormatOptions) -> u8
     while start < files.len() {
         let end = std.num.min(start + BATCH_FILES_MAX, files.len())
         // Sizes differ wildly, so a free thread takes one file at a time.
-        let reports = std.tasks.par_map_dynamic(files.view_of()[start..end], 1, |path| format_file(path, settings))
+        let reports = run_tasks(end - start, 1, |index| .Formatted(format_file(files[start + index], settings)))
         assert reports.len() == end - start
-        for report in reports {
+        for result in reports {
+            let .Formatted(report) = result else { continue }
             totals.checked += 1
             match report {
                 .Unchanged => ()

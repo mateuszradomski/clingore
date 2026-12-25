@@ -219,13 +219,13 @@ test "a program is judged as a whole, but only the given files are reported" {
 test "an entry that several programs share is looked up once" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         write_program([("/p/a.lp", "a."), ("/p/sub/b.lp", "b."), ("/p/sub/deep/c.lp", "c.")])?
-        let expanded: Map<str, Vec<str>> = Map.new()
+        let expanded = ExpandedEntries {}
         assert expand_program(["sub/**/*.lp", "a.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/a.lp", "/p/sub/b.lp", "/p/sub/deep/c.lp"]
         // Looking again would not find it.
         std.sys.Fs.remove("/p/sub/b.lp")?
         assert expand_program(["sub/**/*.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/sub/b.lp", "/p/sub/deep/c.lp"]
         assert expand_program(["sub/*/*.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/sub/deep/c.lp"]
-        assert expanded.len() == 3
+        assert expanded.paths.len() == 3
     }
 }
 
@@ -534,4 +534,37 @@ test "a diff shows changes with their context" {
     push_diff(mut out, palette, "f.lp", "1\n2\n3\n4\n5\n6\n", "1\n2\n3\n4\nx\n6\n")
     assert std.text.from_utf8_lossy(out.view_of())
         == "--- f.lp\n+++ f.lp (formatted)\n@@ -2,5 +2,5 @@\n 2\n 3\n 4\n-5\n+x\n 6\n"
+}
+
+priv fn usage_problem(arguments: Vec<str>) -> str needs { std.sys.Fs } {
+    try { let _ = parse_options(arguments)? } catch {
+        OptionError.Usage(text) => return text
+        OptionError.Message(text) => return text
+    }
+    ""
+}
+
+test "usage errors say what is wrong and what may have been meant" {
+    provide { std.sys.MemFs } {
+        for item in [
+            ("format --wrte", "a similar argument exists: '--write'"), ("lint --write", "use '-- --write'")
+            ("formt", "a similar subcommand exists: 'format'"), ("format --line-width", "a value is required for '--line-width <COLUMNS>'")
+            ("format --line-width x", "invalid value 'x' for '--line-width <COLUMNS>': expected a number")
+            ("lint --color a --color b", "cannot be used multiple times"), ("format --write=1", "unexpected value '1' for '--write'")
+            ("--foo", "unexpected argument '--foo' found"), ("lint -x", "unexpected argument '-x' found")
+            ("lint --help", "Usage: clok lint [OPTIONS] [PATH]..."), ("format -hV", "Usage: clok format"), ("-V", VERSION)
+        ] {
+            let problem = usage_problem(item.0.split(" "))
+            assert problem.contains(item.1)
+        }
+        assert usage_problem([]).contains("requires a subcommand")
+        assert usage_problem(["format", "--config-path", "", "--", "--write"]) == ""
+    }
+}
+
+test "the help has all flags" {
+    for spec in FLAGS {
+        assert FORMAT_HELP.contains("${spec.name} ")
+        assert LINT_HELP.contains("${spec.name} ") == spec.is_for_lint
+    }
 }

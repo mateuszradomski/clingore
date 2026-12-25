@@ -14,7 +14,7 @@ pub struct Projection {
 pub struct Projections {
     pub items: Vec<Projection>
     /// By what the head of the rule looks like.
-    priv index_by_text: Map<Vec<u8>, u64>
+    priv index_by_text: Map<Vec<u64>, u32>
 }
 
 pub fn Projections.new() -> Projections { Projections { items: [], index_by_text: Map.new() } }
@@ -77,9 +77,10 @@ pub fn Context.project(mut context: Context, mut projections: Projections, atom:
     let projected_atom = context.renamed_projection(context.terms.replace_leaves(atom, projected))
     let out = std.bytes.Bytes.new()
     context.terms.push_term(context.symbols, mut out, projected_atom)
-    let text = std.bytes.Bytes.into_vec(move out)
+    let text: Vec<u64> = []
+    for byte in out.view_of() { text.push(byte.to_u64()) }
     if !projections.index_by_text.contains(text) {
-        projections.index_by_text.insert(text, projections.items.len())
+        projections.index_by_text.insert(text, projections.items.len().to_u32())
         let kept_atom = context.terms.replace_leaves(atom, kept)
         projections.items.push(Projection { projected: projected_atom, atom: kept_atom, is_added: false })
     }

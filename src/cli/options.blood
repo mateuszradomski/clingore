@@ -4,46 +4,6 @@ namespace clok.cli
 pub const VERSION: str = "clok 0.1.0"
 priv const CONFIG_NAME: str = "clok.json"
 
-@derive(cli.Command)
-priv enum Command {
-    /// Only for the help: `clok.main` takes it before, because its options are those of clingo.
-    @cli.Command(help: "Ground and solve clingo programs, with the options of clingo")
-    Run {
-        @cli.Command(positional: true, value_name: "OPTION|FILE", help: "See clok run --help")
-        arguments: Vec<str>,
-    }
-    @cli.Command(help: "Format clingo programs (.lp files)")
-    Format {
-        @cli.Command(help: "Write the formatted files instead of showing a diff")
-        write: bool,
-        @cli.Command(long: "stdin-file-path", value_name: "PATH", help: "Format stdin to stdout; PATH names it in messages")
-        stdin_file_path: Option<str>,
-        @cli.Command(long: "line-width", value_name: "COLUMNS", help: "Longest line to aim for (default: 80)")
-        line_width: Option<u64>,
-        @cli.Command(long: "indent-width", value_name: "COLUMNS", help: "Columns per indentation level (default: 2)")
-        indent_width: Option<u64>,
-        @cli.Command(long: "indent-style", value_name: "STYLE", help: "space or tab (default: space)")
-        indent_style: Option<str>,
-        @cli.Command(long: "config-path", value_name: "FILE", help: "Read this file instead of looking for clok.json")
-        config_path: Option<str>,
-        @cli.Command(value_name: "WHEN", help: "auto, always or never (default: auto)")
-        color: Option<str>,
-        @cli.Command(positional: true, value_name: "PATH", help: "Files and directories; - is stdin (default: .)")
-        paths: Vec<str>,
-    }
-    @cli.Command(help: "Look for mistakes in clingo programs (.lp files)")
-    Lint {
-        @cli.Command(long: "stdin-file-path", value_name: "PATH", help: "Lint stdin; PATH names it in messages")
-        stdin_file_path: Option<str>,
-        @cli.Command(long: "config-path", value_name: "FILE", help: "Read this file instead of looking for clok.json")
-        config_path: Option<str>,
-        @cli.Command(value_name: "WHEN", help: "auto, always or never (default: auto)")
-        color: Option<str>,
-        @cli.Command(positional: true, value_name: "PATH", help: "Files and directories; - is stdin (default: .)")
-        paths: Vec<str>,
-    }
-}
-
 @derive(std.Json) @std.Json(deny_unknown_fields)
 priv struct ConfigFile {
     @std.Json(rename: "$$schema")
@@ -103,41 +63,30 @@ pub enum OptionError {
 
 pub fn parse_options(arguments: Vec<str>) -> Request
     needs { std.sys.Fs } fails { OptionError } {
-    let command = try {
-        let spec = cli.with_version(cli.describe<Command>("clok"), VERSION)
-        let matches = cli.matches(move spec, arguments)?
-        cli.Command.decode<Command>(matches, cli.ROOT_CMD)?
-    } catch {
-        cli.Usage { message, kind, .. } => {
-            if kind is .Error(_) { fail OptionError.Usage(message) }
-            fail OptionError.Message(message)
-        }
+    let parsed = Arguments.parse(arguments)?
+    let line_width = parsed.number_of(.LineWidth)?
+    let indent_width = parsed.number_of(.IndentWidth)?
+    let config_path = config_path_of(parsed.value_of(.ConfigPath))
+    let config = load_config(config_path)?
+    let stdin_file_path = parsed.value_of(.StdinFilePath)
+    if parsed.command is .Lint {
+        let linter = move config.linter ?? ConfigLinter {}
+        let programs = ProgramPatterns { lists: linter.programs.clone() ?? [], config_path }
+        let levels = resolve_levels(linter.rules.clone() ?? Map.new())?
+        let input = resolve_input(stdin_file_path, parsed.paths.clone())?
+        return Request.Lint(LintOptions { input, levels, programs, color: parse_color(parsed.value_of(.Color))? })
     }
-    match move command {
-        .Run { .. } => fail OptionError.Usage("clok: run has to be the first argument.")
-        .Format { write, stdin_file_path, line_width, indent_width, indent_style, config_path, color, paths } => {
-            let config = load_config(config_path_of(config_path))?
-            let flags = clok.config.FormatterConfig { line_width, indent_width, indent_style }
-            let formatter = move config.formatter ?? clok.config.FormatterConfig {}
-            let style = clok.config.resolve_style(flags, formatter) catch {
-                clok.config.ConfigError.Wrong(text) => fail OptionError.Usage("clok: $text")
-            }
-            if write && reads_stdin(stdin_file_path, paths) {
-                fail OptionError.Usage("clok: --write needs files; stdin is formatted to stdout.")
-            }
-            let input = resolve_input(stdin_file_path, move paths)?
-            Request.Format(FormatOptions { input, should_write: write, style, color: parse_color(color)? })
-        }
-        .Lint { stdin_file_path, config_path, color, paths } => {
-            let path = config_path_of(config_path)
-            let config = load_config(path)?
-            let linter = move config.linter ?? ConfigLinter {}
-            let programs = ProgramPatterns { lists: linter.programs.clone() ?? [], config_path: path.clone() }
-            let levels = resolve_levels(linter.rules.clone() ?? Map.new())?
-            let input = resolve_input(stdin_file_path, move paths)?
-            Request.Lint(LintOptions { input, levels, programs, color: parse_color(color)? })
-        }
+    assert parsed.command is .Format
+    let flags = clok.config.FormatterConfig { line_width, indent_width, indent_style: parsed.value_of(.IndentStyle) }
+    let style = clok.config.resolve_style(flags, config.formatter.clone() ?? clok.config.FormatterConfig {}) catch {
+        clok.config.ConfigError.Wrong(text) => fail OptionError.Usage("clok: $text")
     }
+    let should_write = parsed.has(.Write)
+    if should_write && reads_stdin(stdin_file_path, parsed.paths) {
+        fail OptionError.Usage("clok: --write needs files; stdin is formatted to stdout.")
+    }
+    let input = resolve_input(stdin_file_path, parsed.paths.clone())?
+    Request.Format(FormatOptions { input, should_write, style, color: parse_color(parsed.value_of(.Color))? })
 }
 
 priv fn reads_stdin(stdin_name: Option<str>, paths: Vec<str>) -> bool {

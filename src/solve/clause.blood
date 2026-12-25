@@ -257,7 +257,7 @@ fn Solver.new_clause(mut solver: Solver, mut literals: Vec<Literal>, info: u32, 
 /// Literals from `start` on, those of the highest level first.
 fn sort_by_level(solver: Solver, mut literals: Vec<Literal>, start: u64) {
     let tail: Vec<Literal> = literals.slice(start, literals.len())
-    tail.sort_by { left, right => solver.level_of(right).cmp(solver.level_of(left)) }
+    clok.sort.sort_by(mut tail, |left, right| solver.level_of(right).cmp(solver.level_of(left)))
     for i in 0..tail.len() { literals[start + i] = tail[i] }
 }
 

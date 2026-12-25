@@ -393,7 +393,7 @@ fn LogicProgram.add_non_hcf_component(mut program: LogicProgram, component: u32)
         if other == component { return }
     }
     program.non_hcf_components.push(component)
-    program.non_hcf_components.sort()
+    clok.sort.sort_indices(mut program.non_hcf_components)
 }
 
 /// A goal that is true if one of the bodies is: `literal` is the literal of the disjunction.

@@ -1,36 +1,39 @@
 /// Several ways to search the same program at once.
 ///
-/// How long a search takes depends on its strategy, and no strategy is best for all programs. So after some work without an
-/// answer, others join. They run in rounds of the same amount of work, not of time, and whoever needed the least work wins,
-/// so that the same command always gives the same answer.
+/// How long a search takes depends on its strategy, and no strategy is best for all programs. So after some work without
+/// an answer, others join. They run in rounds of the same amount of work, not of time, and whoever needed the least work
+/// wins, so that the same command always gives the same answer.
 namespace clok.run
 
-/// The options of each rival. The first search is the default of clasp.
-priv const RIVAL_STRATEGIES: [str; 7] = [
+/// The options of each rival, the most useful first. The first search is the default of clasp. Nobody simplifies the
+/// clauses before the search, because that can take longer than the search of everybody else.
+priv const RIVAL_STRATEGIES: [str; 5] = [
     "--sign-def=pos"
-    "--config=trendy"
-    "--config=jumpy --sign-def=pos"
-    "--config=frumpy"
-    "--config=handy"
-    "--config=trendy --sign-def=pos"
-    "--heuristic=Vmtf --sign-def=rnd"
+    "--config=jumpy --sign-def=pos --sat-prepro=no"
+    "--config=trendy --sign-def=pos --sat-prepro=no"
+    "--config=crafty --sat-prepro=no"
+    "--config=frumpy --sign-def=pos --sat-prepro=no"
 ]
 
-/// For programs with costs: a proof from below often needs less than finding better answers.
-priv const OPTIMIZING_RIVALS: [str; 7] = [
+/// For programs with costs: a proof from below often needs far less than better and better answers.
+priv const OPTIMIZING_RIVALS: [str; 5] = [
     "--opt-strategy=usc"
-    "--config=frumpy"
-    "--config=trendy --opt-strategy=usc"
-    "--config=handy"
-    "--config=trendy"
-    "--config=jumpy --opt-strategy=usc,stratify"
-    "--sign-def=pos"
+    "--config=frumpy --sat-prepro=no"
+    "--config=jumpy --opt-strategy=usc,stratify --sat-prepro=no"
+    "--config=trendy --opt-strategy=usc --sat-prepro=no"
+    "--config=trendy --sign-def=pos --sat-prepro=no"
 ]
 
-const RIVALS_MAX: u64 = 7
+const RIVALS_MAX: u64 = 5
 
-/// About 5 ms.
-priv const WORK_OF_ROUND: u64 = 200_000
+/// More compete for the caches, and slow each other down by more than they help. It also makes the answer the same on
+/// all machines with this many threads.
+priv const SEARCHES_DEFAULT: u64 = 4
+
+/// About 5 ms, and later a share of all the work, because at the end of a round everybody waits for the slowest.
+priv const WORK_OF_ROUND_MIN: u64 = 200_000
+priv const ROUNDS_SHARE: u64 = 16
+priv const WORK_OF_ROUND_MAX: u64 = 20_000_000
 
 /// Before the others join: about 25 ms, and more for each rule, because every rival reads the program again.
 const WORK_BEFORE_RACE: u64 = 1_000_000
@@ -104,7 +107,9 @@ fn Run.start_race_if_due(mut run: Run, ground: clok.program.Program) needs { std
     let is_optimizing = run.solving.solver.is_optimizing()
     let is_open = if is_optimizing { run.solving.finds_one_optimum() } else { run.solving.models_len == 0 }
     if !is_open { return }
-    let threads = if run.options.threads > 0 { run.options.threads.to_u64() } else { std.tasks.Tasks.width() }
+    let threads = run.options.threads.to_u64()
+    if threads == 0 { threads = std.num.min(std.tasks.Tasks.width(), SEARCHES_DEFAULT) }
+    assert threads > 0
     let rivals_len = std.num.min(threads - 1, RIVALS_MAX)
     if rivals_len == 0 { return }
     let race = Race.new()
@@ -122,13 +127,13 @@ fn Run.start_race_if_due(mut run: Run, ground: clok.program.Program) needs { std
 }
 
 /// Searches for as much work as a round has. An optimization goes on after a better answer.
-fn Racer.advance(mut racer: Racer, ground: clok.program.Program, is_optimizing: bool) {
+fn Racer.advance(mut racer: Racer, ground: clok.program.Program, is_optimizing: bool, work_max: u64) {
     if !racer.is_started {
         racer.solving = clok.solve.Solving.start(ground, racer.options)
         racer.is_started = true
     }
     let start = racer.solving.solver.work
-    racer.solving.solver.work_end = start + WORK_OF_ROUND
+    racer.solving.solver.work_end = start + work_max
     racer.has_new_model = false
     racer.event = clok.solve.EVENT_PROGRESS
     while racer.event == clok.solve.EVENT_PROGRESS || (is_optimizing && racer.event == clok.solve.EVENT_MODEL) {
@@ -145,7 +150,11 @@ fn Racer.is_out(racer: Racer) -> bool { !racer.solving.failure.is_empty() }
 fn Run.race_round(mut run: Run, ground: clok.program.Program) -> u32 needs { std.tasks.Tasks } {
     assert run.race.is_on()
     let is_optimizing = run.race.is_optimizing
-    std.tasks.par_for_chunks_mut(mut run.race.racers, 1) { _, mut racers => racers[0].advance(ground, is_optimizing) }
+    let share = run.race.racers[0].solving.solver.work / ROUNDS_SHARE
+    let work_max = std.num.clamp(share, WORK_OF_ROUND_MIN, WORK_OF_ROUND_MAX)
+    std.tasks.par_for_chunks_mut(mut run.race.racers, 1) { _, mut racers =>
+        racers[0].advance(ground, is_optimizing, work_max)
+    }
     if is_optimizing { run.race.find_news() }
     let winner: Option<u64> = .None
     for index in 0..run.race.racers.len() {

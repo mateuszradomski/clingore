@@ -296,9 +296,9 @@ pub fn Context.solve_inequalities(
     solver.propagate_all()
     let order: Vec<u32> = []
     for i in 0..solver.found.names.len() { order.push(i.to_u32()) }
-    order.sort_by() { a, b =>
+    clok.sort.sort_by(mut order, |a, b|
         context.symbols.compare_strings(solver.found.names[a.to_u64()], solver.found.names[b.to_u64()])
-    }
+    )
     let literals: Vec<Literal> = []
     for position in order {
         let index = position.to_u64()

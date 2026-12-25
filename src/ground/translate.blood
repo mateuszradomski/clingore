@@ -60,10 +60,13 @@ pub fn Output.equal_clause(
     is_equivalent: bool
 ) -> LiteralId {
     if clause.size() < 2 { return output.derive_clause(mut domains, clause, is_conjunction, is_equivalent) }
-    let way: u8 = (if is_conjunction { 1 } else { 0 }) | (if is_equivalent { 2 } else { 0 })
-    if output.clause_literals.lookup((clause, way)) is .Some(known) { return known }
+    let way: u64 = (if is_conjunction { 1 } else { 0 }) | (if is_equivalent { 2 } else { 0 })
+    // The size of the clause is in the lower half, which leaves room for the way.
+    assert clause.size() < 1 << 30
+    let key = clause.bits | way << 30
+    if output.clause_literals.lookup(key) is .Some(bits) { return LiteralId { bits } }
     let literal = output.derive_clause(mut domains, clause, is_conjunction, is_equivalent)
-    output.clause_literals.insert((clause, way), literal)
+    output.clause_literals.insert(key, literal.bits)
     literal
 }
 
@@ -373,7 +376,7 @@ priv fn Output.sorted_heads(output: Output, index: u64) -> Vec<ConditionedHead> 
     for element in output.compounds.items[index].aggregate_elements {
         heads.push(ConditionedHead { condition: element.condition, tuple: element.tuple, head: element.head })
     }
-    heads.sort_by() { left, right => compare_conditioned(left, right) }
+    clok.sort.sort_by(mut heads, |left, right| compare_conditioned(left, right))
     let distinct: Vec<ConditionedHead> = []
     for head in heads {
         if distinct.len() > 0 && compare_conditioned(distinct[distinct.len() - 1], head) is .Equal { continue }
@@ -389,7 +392,7 @@ priv fn Output.translate_head_aggregate(mut output: Output, mut domains: Domains
         return
     }
     let sorted = output.sorted_heads(index)
-    let positions: Map<ArrayId, u64> = Map.new()
+    let positions: Map<u64, u64> = Map.new()
     let elements: Vec<GroupedElement> = []
     let i: u64 = 0
     while i < sorted.len() {
@@ -407,11 +410,11 @@ priv fn Output.translate_head_aggregate(mut output: Output, mut domains: Domains
                 heads.push(sorted[i].head)
                 clause.push(sorted[i].head)
             }
-            if !positions.contains(tuple) {
-                positions.insert(tuple, elements.len())
+            if !positions.contains(tuple.bits) {
+                positions.insert(tuple.bits, elements.len())
                 elements.push(GroupedElement { tuple, heads: [], conditions: [] })
             }
-            elements[positions.lookup(tuple) ?? 0].conditions.push(output.insert_clause(clause))
+            elements[positions.lookup(tuple.bits) ?? 0].conditions.push(output.insert_clause(clause))
             i += 1
         }
         if heads.len() == 0 { continue }

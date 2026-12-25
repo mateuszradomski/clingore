@@ -5,14 +5,16 @@ pub fn is_pattern(path: str) -> bool { path.contains("*") }
 
 /// The directory before the first `*`: everything that can match is below it.
 pub fn pattern_base(pattern: str) -> str {
-    let base: Vec<str> = []
+    let base: str = ""
+    let parts_len: u64 = 0
     for part in pattern.split("/") {
         if is_pattern(part) { break }
-        base.push(part.clone())
+        if parts_len > 0 { base.push("/") }
+        base.push(part)
+        parts_len += 1
     }
-    if base.len() == 0 { return "." }
-    if base.len() == 1 && base[0].is_empty() { return "/" }
-    std.text.join(base, "/")
+    if parts_len == 0 { return "." }
+    if base.is_empty() { "/" } else { base }
 }
 
 /// Remembers only the last `**`: whatever an earlier one could take over, the last one can as well.

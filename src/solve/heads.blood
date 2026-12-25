@@ -303,7 +303,7 @@ fn LogicProgram.new_disjunction(mut program: LogicProgram, atoms: Vec<u32>) -> u
     let disjunction = program.disjunctions.len().to_u32()
     assert disjunction < NODE_NONE
     let sorted = atoms.clone()
-    sorted.sort()
+    clok.sort.sort_indices(mut sorted)
     let atoms_start = program.disjunction_atoms.len().to_u32()
     for atom in sorted { program.disjunction_atoms.push(atom) }
     program.disjunctions.push(Head { node: Node { id: disjunction }, atoms_start, atoms_len: sorted.len().to_u32() })

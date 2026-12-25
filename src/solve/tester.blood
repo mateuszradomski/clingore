@@ -360,14 +360,11 @@ fn start_tests(mut solver: Solver) {
 
 fn simplify_testers(mut solver: Solver) {
     let components = std.mem.take(mut solver.tester.components)
-    let kept: u64 = 0
-    for i in 0..components.len() {
-        if !components[i].simplify(solver) { continue }
-        if kept != i { components.swap(kept, i) }
-        kept += 1
+    let kept: Vec<Component> = Vec.with_capacity(components.len())
+    for component in move components {
+        if component.simplify(solver) { kept.push(move component) }
     }
-    components.truncate(kept)
-    solver.tester.components = move components
+    solver.tester.components = move kept
     solver.tester.front = 0
 }
 

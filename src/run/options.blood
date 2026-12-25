@@ -33,7 +33,7 @@ pub struct RunOptions {
     ignored: Vec<str>
     /// `--legacy`: every step like clasp.
     pub is_legacy: bool = false
-    /// How many searches may run at once. 0 is one for each thread of the processor.
+    /// How many searches may run at once. 0 leaves it to clok.
     pub threads: u32 = 0
     /// Whether other strategies may join, and the command line for them.
     can_race: bool = false

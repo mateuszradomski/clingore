@@ -160,6 +160,8 @@ fn candidates_of(name: str, found: Vec<u64>) -> str {
     let names: Vec<str> = []
     for option in found { names.push("  ${OPTIONS[option].name}\n") }
     if "opt-sat".starts_with(name) { names.push("  opt-sat\n") }
-    names.sort()
-    " could be:\n${std.text.join(names, "")}"
+    clok.sort.sort_texts(mut names)
+    let text: str = " could be:\n"
+    for name in names { text.push(name) }
+    text
 }

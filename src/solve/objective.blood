@@ -216,9 +216,9 @@ pub fn Solver.build_objective(mut solver: Solver, items: Vec<ObjectiveLiteral>) 
         objective.adjust.push(0)
     }
     if weights.is_empty() {
-        merged.sort_by { left, right => right.weight.cmp(left.weight) }
+        clok.sort.sort_by(mut merged, |left, right| right.weight.cmp(left.weight))
     } else {
-        merged.sort_by { left, right => compare_weights(weights, left.weight, right.weight) }
+        clok.sort.sort_by(mut merged, |left, right| compare_weights(weights, left.weight, right.weight))
     }
     let last: u64 = 0
     let index: i32 = 0
@@ -264,7 +264,7 @@ fn compare_by_literal(left: ObjectiveItem, right: ObjectiveItem) -> Ordering {
 /// One entry for each variable and priority, with a positive weight.
 fn Solver.merge_priorities(mut solver: Solver, items: Vec<ObjectiveLiteral>, mut objective: Objective) -> Vec<ObjectiveItem> {
     let sorted = items.clone()
-    sorted.sort_by(compare_by_priority)
+    clok.sort.sort_by(mut sorted, compare_by_priority)
     let merged: Vec<ObjectiveItem> = []
     let at: u64 = 0
     while at < sorted.len() {
@@ -308,7 +308,7 @@ fn Solver.merge_priorities(mut solver: Solver, items: Vec<ObjectiveLiteral>, mut
 
 /// One entry for each variable, with the literal that its most important level has.
 fn merge_levels(mut items: Vec<ObjectiveItem>, mut objective: Objective, mut weights: Vec<LevelWeight>) {
-    items.sort_by(compare_by_literal)
+    clok.sort.sort_by(mut items, compare_by_literal)
     let kept: u64 = 0
     let at: u64 = 0
     while at < items.len() {

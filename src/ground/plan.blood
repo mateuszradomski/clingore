@@ -296,7 +296,7 @@ priv fn Grounder.plan_steps(
 }
 
 priv fn distinct_steps(mut steps: Vec<u32>) -> Vec<u32> {
-    steps.sort()
+    clok.sort.sort_indices(mut steps)
     let distinct: Vec<u32> = []
     for step in steps { if distinct.len() == 0 || distinct[distinct.len() - 1] != step { distinct.push(step) } }
     distinct

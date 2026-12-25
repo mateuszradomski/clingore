@@ -50,7 +50,7 @@ priv struct GroundBuilder {
     /// The number of each variable and of each term that is calculated, by what it looks like.
     numbers: Map<Vec<u64>, u32>
     /// The number of each name, in the order in which they are first seen.
-    names: Map<StringId, u64>
+    names: Map<StringId, u32>
 }
 
 /// Parts after their children, except for what is calculated, which stays whole.
@@ -139,9 +139,9 @@ priv fn Context.variable_number(context: Context, mut builder: GroundBuilder, id
                 shape.push(symbol.bits)
             }
             .Variable { name, level } => {
-                if !builder.names.contains(name) { builder.names.insert(name, builder.names.len()) }
+                if !builder.names.contains(name) { builder.names.insert(name, builder.names.len().to_u32()) }
                 shape.push(2)
-                shape.push(builder.names.lookup(name) ?? 0)
+                shape.push((builder.names.lookup(name) ?? 0).to_u64())
                 shape.push(level.to_u64())
             }
             .Linear { factor, offset } => {

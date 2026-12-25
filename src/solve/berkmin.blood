@@ -168,7 +168,7 @@ fn Solver.finish_berkmin(mut solver: Solver) {
 }
 
 fn Berkmin.fill_cache(mut berkmin: Berkmin, mut keys: Vec<u64>) {
-    keys.sort()
+    clok.sort.sort_numbers(mut keys)
     berkmin.cache.clear()
     berkmin.cache_front = 0
     for key in keys { berkmin.cache.push((key & 0xFFFF_FFFF).to_u32()) }

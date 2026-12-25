@@ -59,10 +59,11 @@ priv fn unknown_rule(name: str) -> ConfigError { ConfigError.Wrong("there is no 
 pub fn check_rule_names(linter: std.json.Cursor) fails { std.json.Bad, ConfigError } {
     let .Some(rules) = linter.opt_field("rules")? else { return }
     let known = clok.lint.rules()
-    let names: Set<str> = Set.new()
+    let names: Map<str, u32> = Map.new()
     while rules.next_field()? is .Some(rule) {
         let name = rule.key_str()?
         if clok.lint.index_of_rule(known, name) is .None { fail unknown_rule(name) }
-        if !names.insert(name.clone()) { fail ConfigError.Wrong("the rule `$name` is listed more than once.") }
+        if names.contains(name) { fail ConfigError.Wrong("the rule `$name` is listed more than once.") }
+        names.insert(name.clone(), 0)
     }
 }

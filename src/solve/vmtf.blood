@@ -103,7 +103,7 @@ fn Solver.finish_vmtf(mut solver: Solver) {
         let score = if solver.settings.uses_moms { solver.moms_score(variable) } else { 0 }
         keys.push((U32_MAX - score).to_u64() << 32 | variable.to_u64())
     }
-    keys.sort()
+    clok.sort.sort_numbers(mut keys)
     for key in keys {
         let variable = (key & 0xFFFF_FFFF).to_u32()
         solver.order.vmtf.append(variable)

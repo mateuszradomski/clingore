@@ -16,20 +16,21 @@ pub fn collect_files(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.tasks.
     // One level of the tree at a time, because what a directory holds is only known once it is read. Reading
     // one takes few microseconds, so a thread takes several.
     while directories.len() > 0 {
-        let listings = std.tasks.par_map_dynamic(directories.view_of(), DIRECTORIES_PER_TASK, |directory| list_directory(directory))
+        let listings = run_tasks(directories.len(), DIRECTORIES_PER_TASK, |index| .Listed(list_directory(directories[index])))
         directories.clear()
-        for listing in listings {
+        for result in listings {
+            let .Listed(listing) = result else { continue }
             if listing.failure is .Some(error) { fail std.sys.io(error, listing.path) }
             for path in listing.directories { directories.push(path.clone()) }
             for path in listing.files { files.push(path.clone()) }
         }
     }
-    files.sort()
+    clok.sort.sort_texts(mut files)
     without_repeats(files)
 }
 
 /// What one directory has for us. Made on any thread, so a failure waits here for its turn.
-priv struct Listing {
+struct Listing {
     path: str
     directories: Vec<str>
     files: Vec<str>

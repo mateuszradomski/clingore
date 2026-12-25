@@ -34,7 +34,7 @@ jobs:
         run: blood test --release
 
       - name: Build
-        run: blood build -o clok
+        run: blood build --opt 2 -o clok
 
       - name: Run a program
         run: |

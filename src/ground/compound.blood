@@ -220,7 +220,7 @@ pub struct Compounds {
     /// For aggregates 1 if the element holds whatever the other atoms are, for others the position of the element.
     pub table: ElementTable
     /// The data of aggregates that are assigned, by their symbols without the value.
-    priv assignments: Map<Symbol, u32>
+    priv assignments: Map<u64, u64>
     /// Whether the tuple of the element that was added last to an aggregate in a head was there before.
     priv is_head_promoted: bool
 }
@@ -231,14 +231,14 @@ pub fn Compounds.new() -> Compounds {
 
 /// The index of the data of an aggregate that is assigned.
 pub fn Compounds.assignment(mut compounds: Compounds, symbol: Symbol, function: AggregateFunction) -> u32 {
-    if compounds.assignments.lookup(symbol) is .Some(index) { return index }
+    if compounds.assignments.lookup(symbol.bits) is .Some(index) { return index.to_u32() }
     let index = compounds.items.len().to_u32()
     let data = new_compound()
     data.symbol = symbol
     data.function = function
     data.values.push(neutral_symbol(function))
     compounds.items.push(move data)
-    compounds.assignments.insert(symbol, index)
+    compounds.assignments.insert(symbol.bits, index.to_u64())
     index
 }
 
@@ -323,18 +323,20 @@ priv fn Compound.add_value(mut compound: Compound, symbols: Symbols, weight: Sym
 pub fn Compound.possible_values(compound: Compound, symbols: Symbols) -> Vec<Symbol> {
     if is_extremum(compound.function) {
         let sorted = compound.values.clone()
-        sorted.sort_by() { left, right => symbols.compare(left, right) }
+        clok.sort.sort_by(mut sorted, |left, right| symbols.compare(left, right))
         let distinct: Vec<Symbol> = []
         for value in sorted { if distinct.len() == 0 || distinct[distinct.len() - 1] != value { distinct.push(value) } }
         return distinct
     }
-    let sums: Set<Symbol> = Set.new()
+    let sums: Map<u64, u64> = Map.new()
     let ordered: Vec<Symbol> = [compound.values[0]]
-    sums.insert(compound.values[0])
+    sums.insert(compound.values[0].bits, 0)
     for i in 1..compound.values.len() {
         for k in 0..ordered.len() {
             let sum = number_symbol(ordered[k].number().wrapping_add(compound.values[i].number()))
-            if sums.insert(sum) { ordered.push(sum) }
+            if sums.contains(sum.bits) { continue }
+            sums.insert(sum.bits, ordered.len())
+            ordered.push(sum)
         }
     }
     ordered
