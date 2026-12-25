@@ -202,7 +202,7 @@ priv fn SmodelsWriter.statement(
         .Output => {
             let output = program.outputs[index]
             let number = writer.named_atom(program.literals_of(output.condition))
-            writer.add_name(number, program.text_of(output.name))
+            writer.add_name(number, program.name_of(output))
         }
         .External => {
             let place = writer.place_of(program.externals[index].atom)

@@ -109,9 +109,7 @@ fn LogicProgram.load_rule(
 
 fn LogicProgram.load_output(mut program: LogicProgram, ground: clok.program.Program, index: u64, mut goals: Vec<Literal>) {
     let output = ground.outputs[index]
-    let name = ground.text_of(output.name)
-    let is_hidden = program.options.hides_auxiliary && name.len() > 0 && name[0] == '_'
-    if is_hidden { return }
+    if program.options.hides_auxiliary && ground.is_hidden(output) { return }
     fill_goals(ground.literals_of(output.condition), mut goals)
     program.add_output(index.to_u32(), goals)
 }

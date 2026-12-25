@@ -12,6 +12,8 @@ pub struct OutputOptions {
     pub keeps_facts: bool
     /// Show facts with their atoms.
     pub preserves_facts: bool
+    /// Leave names as symbols, for a solver that has the symbols at hand.
+    pub keeps_symbols: bool = false
 }
 
 pub struct Output {
@@ -424,6 +426,22 @@ priv fn Output.write_shown_atoms(mut output: Output, mut domains: Domains, symbo
     }
 }
 
+@inline
+priv fn Output.name_of(mut output: Output, symbols: Symbols, symbol: Symbol) -> clok.program.OutputName {
+    if output.options.keeps_symbols { return .Symbol { bits: symbol.bits, is_hidden: symbols.is_hidden(symbol) } }
+    let start = output.program.text.len().to_u32()
+    symbols.push_symbol(mut output.program.text, symbol)
+    .Text(clok.program.Range { start, end: output.program.text.len().to_u32() })
+}
+
+/// Whether its text begins with `_`.
+priv fn Symbols.is_hidden(symbols: Symbols, symbol: Symbol) -> bool {
+    if !symbol.is_function() { return false }
+    let signature = symbols.signature(symbol)
+    let name = symbols.text(signature.name)
+    !signature.is_negative && name.len() > 0 && name[0] == '_'
+}
+
 /// Shows the atoms that were not shown in an earlier step.
 priv fn Output.write_domain(mut output: Output, mut domains: Domains, symbols: Symbols, domain: u32) {
     let index = domain.to_u64()
@@ -433,9 +451,7 @@ priv fn Output.write_domain(mut output: Output, mut domains: Domains, symbols: S
         let literal = literal_id(ATOM_PREDICATE, domains.items[index].offset, offset.to_u32())
         // An atom gets its number even if it is a fact and shown without it.
         output.number_of(mut domains, literal)
-        let start = output.program.text.len().to_u32()
-        symbols.push_symbol(mut output.program.text, atom.symbol)
-        let name = clok.program.Range { start, end: output.program.text.len().to_u32() }
+        let name = output.name_of(symbols, atom.symbol)
         let condition: Vec<LiteralId> = []
         if !atom.is_fact || output.options.preserves_facts { condition.push(literal) }
         let range = output.write_condition(mut domains, condition)
@@ -466,9 +482,7 @@ priv fn Output.write_shown_terms(mut output: Output, mut domains: Domains, symbo
         }
         let literals: Vec<LiteralId> = [condition]
         output.translate_literals(mut domains, symbols, mut literals)
-        let start = output.program.text.len().to_u32()
-        symbols.push_symbol(mut output.program.text, term)
-        let name = clok.program.Range { start, end: output.program.text.len().to_u32() }
+        let name = output.name_of(symbols, term)
         let range = output.write_condition(mut domains, literals)
         output.program.outputs.push(clok.program.Output { name, condition: range })
         output.program.sequence.push(.Output)

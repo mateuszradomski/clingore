@@ -37,6 +37,8 @@ pub struct Reporter {
     is_updated: bool = false
     is_solving: bool = false
     json: JsonState
+    /// What the names of outputs that are symbols refer to.
+    pub symbols: clok.ground.Symbols
 }
 
 /// Why the search ended early.
@@ -83,7 +85,7 @@ pub fn Reporter.new(options: ReportOptions) -> Reporter {
         kept.atom_suffix = "."
     }
     if kept.format == FORMAT_JSON { kept.verbosity = std.num.min(kept.verbosity, 1) }
-    Reporter { options: kept, out: std.bytes.Bytes.new(), json: JsonState {} }
+    Reporter { options: kept, out: std.bytes.Bytes.new(), json: JsonState {}, symbols: clok.ground.Symbols.new() }
 }
 
 fn Reporter.comment(mut reporter: Reporter, verbosity: u32) -> bool {
@@ -215,7 +217,10 @@ fn Reporter.push_atom(mut reporter: Reporter, ground: clok.program.Program, outp
     if !is_first { reporter.out.push_byte(reporter.options.separator) }
     is_first = false
     reporter.out.push_str(reporter.options.atom_prefix)
-    reporter.out.push_bytes(ground.text_of(ground.outputs[output].name))
+    match ground.outputs[output].name {
+        .Text(range) => reporter.out.push_bytes(ground.text_of(range))
+        .Symbol { bits, .. } => reporter.symbols.push_symbol(mut reporter.out, clok.ground.Symbol { bits })
+    }
     reporter.out.push_str(reporter.options.atom_suffix)
 }
 

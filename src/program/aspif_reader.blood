@@ -92,7 +92,7 @@ priv fn AspifReader.read_directive(mut reader: AspifReader, input: [u8], mut pro
             let name = reader.text(input, mut program)?
             let condition = reader.literals(input, mut program)?
             program.sequence.push(.Output)
-            program.outputs.push(Output { name, condition })
+            program.outputs.push(Output { name: .Text(name), condition })
         }
         DIRECTIVE_EXTERNAL => {
             let atom = reader.atom(input, mut program)?

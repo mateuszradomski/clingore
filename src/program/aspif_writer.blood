@@ -41,9 +41,13 @@ priv fn AspifWriter.identifiers(mut writer: AspifWriter, program: Program, range
 }
 
 priv fn AspifWriter.string(mut writer: AspifWriter, program: Program, range: Range) {
-    writer.count(range.len())
+    writer.text(program.text_of(range))
+}
+
+priv fn AspifWriter.text(mut writer: AspifWriter, text: [u8]) {
+    writer.count(text.len())
     writer.out.push_byte(' ')
-    writer.out.push_bytes(program.text_of(range))
+    writer.out.push_bytes(text)
 }
 
 priv fn AspifWriter.rule(mut writer: AspifWriter, program: Program, rule: Rule) {
@@ -135,7 +139,7 @@ priv fn AspifWriter.statement(mut writer: AspifWriter, program: Program, placed:
         .Output => {
             let output = program.outputs[index]
             writer.out.push_byte('4')
-            writer.string(program, output.name)
+            writer.text(program.name_of(output))
             writer.literals(program, output.condition)
         }
         .External => {

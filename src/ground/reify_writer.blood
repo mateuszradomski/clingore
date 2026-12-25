@@ -285,7 +285,7 @@ priv fn ReifyWriter.statement(mut writer: ReifyWriter, program: clok.program.Pro
         }
         .Output => {
             let output = program.outputs[index]
-            writer.output(program.text_of(output.name), program.literals_of(output.condition))
+            writer.output(program.name_of(output), program.literals_of(output.condition))
         }
         .External => {
             writer.begin("external")

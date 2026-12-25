@@ -52,10 +52,18 @@ pub struct Minimize {
 /// What to print when `condition` holds.
 @derive(Copy)
 pub struct Output {
-    /// Of `text`.
-    pub name: Range
+    pub name: OutputName
     /// Of `literals`.
     pub condition: Range
+}
+
+@derive(Copy)
+pub enum OutputName {
+    /// Of `text`.
+    Text(Range)
+    /// The bits of a symbol of the grounder. Most atoms of a large program hold in no answer that anybody prints, so
+    /// their names are only written on demand.
+    Symbol { bits: u64, is_hidden: bool }
 }
 
 /// In the order of `aspif`.
@@ -198,6 +206,24 @@ pub fn Program.weighted_of(program: Program, range: Range) -> [WeightedLiteral] 
 @inline
 pub fn Program.text_of(program: Program, range: Range) -> [u8] from { program } {
     program.text.view_of()[range.start.to_u64()..range.end.to_u64()]
+}
+
+/// The name as text, which a program that is written has.
+@inline
+pub fn Program.name_of(program: Program, output: Output) -> [u8] from { program } {
+    let .Text(range) = output.name else { return program.text.view_of()[0..0] }
+    program.text_of(range)
+}
+
+/// clingo hides atoms whose name begins with `_` from the projection of answers.
+pub fn Program.is_hidden(program: Program, output: Output) -> bool {
+    match output.name {
+        .Text(range) => {
+            let name = program.text_of(range)
+            name.len() > 0 && name[0] == '_'
+        }
+        .Symbol { is_hidden, .. } => is_hidden
+    }
 }
 
 pub fn Program.push_atoms(mut program: Program, atoms: [u32]) -> Range {

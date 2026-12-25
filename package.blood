@@ -5,6 +5,6 @@ Package {
     src: "."
     entry: "clok.main"
     // What `src/wasm/exports.blood` exports, and the processor time from the C library.
-    ffi: Ffi { symbols: ["clok_format", "clok_lint", "clock"] }
+    ffi: Ffi { symbols: ["clok_format", "clok_lint", "clock", "mallopt", "malloc", "free", "sbrk", "madvise"] }
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

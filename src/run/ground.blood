@@ -25,6 +25,7 @@ fn ground_and_solve(mut run: Run)
         solve_ground(mut run, input)?
         return
     }
+    session.grounder.output.options.keeps_symbols = true
     // clingo gives rules to clasp one by one, and stops when clasp has a conflict.
     run.options.solve.program.stops_at_conflict = true
     let read = session.read()
@@ -32,7 +33,16 @@ fn ground_and_solve(mut run: Run)
     if session.input.has_incmode { return solve_steps(mut run, mut session)? }
     let grounded = session.ground([clok.ground.Part { name: "base", arguments: [] }])
     finish_grounding(mut session, grounded)?
-    let _ = run.call(session.grounder.output.program)?
+    let _ = run.call_with_symbols(mut session)?
+}
+
+/// Lends the symbols to the reporter, which prints the names of atoms.
+fn Run.call_with_symbols(mut run: Run, mut session: clok.ground.Session) -> bool
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { RunError } {
+    run.reporter.symbols = std.mem.replace(mut session.grounder.context.symbols, clok.ground.Symbols.new())
+    let is_over = run.call(session.grounder.output.program)?
+    session.grounder.context.symbols = std.mem.replace(mut run.reporter.symbols, clok.ground.Symbols.new())
+    is_over
 }
 
 /// Like clasp, goes on without grounding once the program is inconsistent, because no further rule can help.
@@ -57,7 +67,7 @@ fn solve_steps(mut run: Run, mut session: clok.ground.Session)
         is_first = false
         let grounded = steps.ground_step(mut session)
         finish_grounding(mut session, grounded)?
-        if !run.call(session.grounder.output.program)? { return }
+        if !run.call_with_symbols(mut session)? { return }
         session.end_step()
         result = run.step_result()
     }

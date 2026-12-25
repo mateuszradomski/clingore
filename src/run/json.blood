@@ -157,7 +157,14 @@ fn Reporter.push_json_atoms(mut reporter: Reporter, solving: clok.solve.Solving,
 fn Reporter.push_json_atom(mut reporter: Reporter, ground: clok.program.Program, output: u32, mut is_first: bool) {
     if !is_first { reporter.out.push_str(", ") }
     is_first = false
-    reporter.push_json_text(ground.text_of(ground.outputs[output].name))
+    match ground.outputs[output].name {
+        .Text(range) => reporter.push_json_text(ground.text_of(range))
+        .Symbol { bits, .. } => {
+            let name = std.bytes.Bytes.new()
+            reporter.symbols.push_symbol(mut name, clok.ground.Symbol { bits })
+            reporter.push_json_text(name.view_of())
+        }
+    }
 }
 
 fn Reporter.json_consequences(mut reporter: Reporter, solving: clok.solve.Solving) {

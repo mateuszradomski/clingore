@@ -145,9 +145,8 @@ fn visible_of(ground: clok.program.Program, problem: Problem) -> Visible {
         projections: problem.projections.clone()
     }
     for shown in problem.shown {
-        let name = ground.text_of(ground.outputs[shown.output].name)
         visible.literals.push(shown.literal)
-        visible.is_hidden.push(name.len() > 0 && name[0] == '_')
+        visible.is_hidden.push(ground.is_hidden(ground.outputs[shown.output]))
     }
     visible
 }
