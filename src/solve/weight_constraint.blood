@@ -219,11 +219,6 @@ fn bound_of(solver: Solver, block: u32, which: u32) -> i32 {
 }
 
 @inline(always)
-fn set_bound(mut solver: Solver, block: u32, which: u32, bound: i32) {
-    solver.arena.words[block + WEIGHT_BOUND + which] = bound.cast_unsigned()
-}
-
-@inline(always)
 fn is_weight_seen(solver: Solver, block: u32, index: u32) -> bool {
     solver.arena.words[block + WEIGHT_UNDO + index] & 1 != 0
 }
