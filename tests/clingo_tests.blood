@@ -322,3 +322,9 @@ test "bugs of clingo: a negated aggregate in a recursion can get lost" {
 
     """)
 }
+
+test "bugs of clingo: an answer of a disjunctive program can have an atom that nothing supports" {
+    let source = "b; c :- a, d. 1 { a; b } :- not not a. b; a. a; d."
+    assert answers(source, "0 --eq=0") == "a\na b\nb d"
+    assert answers(source, "0") == "a b\na c\nb d"
+}

@@ -229,11 +229,6 @@ fn is_weight_seen(solver: Solver, block: u32, index: u32) -> bool {
 }
 
 @inline(always)
-fn toggle_weight_seen(mut solver: Solver, block: u32, index: u32) {
-    solver.arena.words[block + WEIGHT_UNDO + index] = solver.arena.words[block + WEIGHT_UNDO + index] ^ 1
-}
-
-@inline(always)
 fn undo_start(solver: Solver, block: u32) -> u32 { if is_weighted(solver, block) { 1 } else { 0 } }
 
 /// The literals before this index are decided or too light to be implied.
@@ -251,6 +246,30 @@ fn watch_weight(mut solver: Solver, reference: Reference, index: u32, which: u32
     let block = reference.offset()
     if which ^ 1 == active_of(solver, block) { return }
     solver.watch(weight_literal(solver, block, index, which).not(), reference, index << 1 | which)
+}
+
+/// Where the literals of a block are. Read once per visit, because every write to the arena could change it for all the
+/// compiler knows.
+@derive(Copy)
+struct WeightLayout {
+    first: u32
+    /// 1 if a weight follows each literal.
+    shift: u32
+}
+
+@inline(always)
+fn layout_of(words: [u32], block: u32) -> WeightLayout {
+    let shift = words[block + WEIGHT_FLAGS] / WEIGHT_WEIGHTED
+    assert shift <= 1
+    WeightLayout { first: block + WEIGHT_UNDO + words[block + WEIGHT_CAP] + shift, shift }
+}
+
+@inline(always)
+fn WeightLayout.at(layout: WeightLayout, index: u32) -> u32 { layout.first + (index << layout.shift) }
+
+@inline(always)
+fn WeightLayout.weight(layout: WeightLayout, words: [u32], index: u32) -> i32 {
+    if layout.shift == 0 { 1 } else { words[layout.at(index) + 1].cast_signed() }
 }
 
 fn highest_undo_level(solver: Solver, block: u32) -> u32 {
@@ -291,12 +310,14 @@ fn propagate_weight(mut solver: Solver, reference: Reference, literal: Literal, 
 
 /// Without any of the literals that are too heavy now, the bound is out of reach.
 fn force_weights(mut solver: Solver, block: u32, which: u32, bound: i32, antecedent: Antecedent) -> bool {
+    let layout = layout_of(solver.arena.words, block)
     let index = backward_index(solver, block)
     let end = weight_size(solver, block)
-    while index != end && bound - weight_of(solver, block, index) < 0 {
+    while index != end && bound - layout.weight(solver.arena.words, index) < 0 {
         if !is_weight_seen(solver, block, index) {
             set_active(mut solver, block, which)
-            if !solver.force(weight_literal(solver, block, index, which), antecedent) { return false }
+            let literal = Literal { code: solver.arena.words[layout.at(index)] ^ which << 1 }
+            if !solver.force(literal, antecedent) { return false }
         }
         index += 1
     }
@@ -305,16 +326,32 @@ fn force_weights(mut solver: Solver, block: u32, which: u32, bound: i32, anteced
 }
 
 /// The literal lost its chance to contribute.
+@inline
 fn process_weight(mut solver: Solver, reference: Reference, level: u32, index: u32, which: u32) {
     let block = reference.offset()
-    set_bound(mut solver, block, which, bound_of(solver, block, which) - weight_of(solver, block, index))
-    if highest_undo_level(solver, block) != level { solver.add_undo(level, reference) }
-    let up = solver.arena.words[block + WEIGHT_UP]
+    let highest = lower_weight(mut solver.arena.words, solver.assignment.assigned, block, index, which)
+    if highest != level { solver.add_undo(level, reference) }
+}
+
+/// The level of the literal that was processed before this one, or 0.
+@inline
+fn lower_weight(mut words: [u32], assigned: [u32], block: u32, index: u32, which: u32) -> u32 {
+    let layout = layout_of(words, block)
+    let bound = words[block + WEIGHT_BOUND + which].cast_signed() - layout.weight(words, index)
+    words[block + WEIGHT_BOUND + which] = bound.cast_unsigned()
+    let up = words[block + WEIGHT_UP]
     let at = block + WEIGHT_UNDO + up
-    solver.arena.words[at] = index << 2 | which << 1 | solver.arena.words[at] & 1
-    solver.arena.words[block + WEIGHT_UP] = up + 1
-    assert !is_weight_seen(solver, block, index)
-    toggle_weight_seen(mut solver, block, index)
+    let highest: u32 = 0
+    if up != layout.shift {
+        let last = Literal { code: words[layout.at(words[at - 1] >> 2)] }
+        highest = assigned[last.variable()] >> 4
+    }
+    words[at] = index << 2 | which << 1 | words[at] & 1
+    words[block + WEIGHT_UP] = up + 1
+    let seen_at = block + WEIGHT_UNDO + index
+    assert words[seen_at] & 1 == 0
+    words[seen_at] = words[seen_at] | 1
+    highest
 }
 
 /// How much of the undo stack was there when the antecedent was.
@@ -345,22 +382,31 @@ fn is_weight_redundant(mut solver: Solver, antecedent: Antecedent, literal: Lite
     true
 }
 
+/// Takes back what `lower_weight` did for the literals that are open again.
+@inline
+fn raise_weights(mut words: [u32], assigned: [u32], block: u32) {
+    let layout = layout_of(words, block)
+    let up = words[block + WEIGHT_UP]
+    assert up >= layout.shift
+    while up != layout.shift {
+        let entry = words[block + WEIGHT_UNDO + up - 1]
+        let index = entry >> 2
+        let literal = Literal { code: words[layout.at(index)] }
+        if assigned[literal.variable()] & 3 != VALUE_FREE { break }
+        let seen_at = block + WEIGHT_UNDO + index
+        assert words[seen_at] & 1 == 1
+        words[seen_at] = words[seen_at] ^ 1
+        let bound_at = block + WEIGHT_BOUND + (entry >> 1 & 1)
+        words[bound_at] = (words[bound_at].cast_signed() + layout.weight(words, index)).cast_unsigned()
+        up -= 1
+    }
+    words[block + WEIGHT_UP] = up
+}
+
 fn undo_weight(mut solver: Solver, reference: Reference) {
     let block = reference.offset()
     set_backward_index(mut solver, block, 1)
-    let up = solver.arena.words[block + WEIGHT_UP]
-    let start = undo_start(solver, block)
-    while up != start {
-        let entry = solver.arena.words[block + WEIGHT_UNDO + up - 1]
-        let index = entry >> 2
-        if !solver.is_free(weight_literal(solver, block, index, 0)) { break }
-        assert is_weight_seen(solver, block, index)
-        toggle_weight_seen(mut solver, block, index)
-        let which = entry >> 1 & 1
-        set_bound(mut solver, block, which, bound_of(solver, block, which) + weight_of(solver, block, index))
-        up -= 1
-    }
-    solver.arena.words[block + WEIGHT_UP] = up
+    raise_weights(mut solver.arena.words, solver.assignment.assigned, block)
     if is_weight_seen(solver, block, 0) { return }
     set_active(mut solver, block, NOT_ACTIVE)
     let watched = watched_of(solver, block)

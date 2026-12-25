@@ -238,6 +238,24 @@ fn push_open_clause(mut solver: Solver, clause: u32, mut open: Vec<Literal>) -> 
     true
 }
 
+const IS_SATISFIED: u32 = U32_MAX
+
+/// Moves the free literals to the front. Returns where they end, or `IS_SATISFIED` if a literal is true.
+fn keep_free_literals(mut words: [u32], assigned: [u32], start: u32, end: u32) -> u32 {
+    let kept = start
+    // Most clauses have only free literals. Without a write their memory need not go back to the main memory.
+    while kept < end && assigned[Literal { code: words[kept] }.variable()] & 3 == VALUE_FREE { kept += 1 }
+    for at in kept..end {
+        let literal = Literal { code: words[at] }
+        let value = assigned[literal.variable()] & 3
+        if value == literal.true_value() { return IS_SATISFIED }
+        if value != VALUE_FREE { continue }
+        words[kept] = literal.code
+        kept += 1
+    }
+    kept
+}
+
 /// On level 0. Whether the clause can go; it is detached then.
 fn simplify_clause(mut solver: Solver, reference: Reference, does_shuffle: bool) -> bool {
     assert solver.level() == 0
@@ -248,19 +266,11 @@ fn simplify_clause(mut solver: Solver, reference: Reference, does_shuffle: bool)
     }
     let tail = tail_of(solver.arena.words, clause)
     let is_long_clause = is_long(solver.arena.words, clause)
-    let at = if is_long_clause { tail.start - 1 } else { tail.start }
-    let kept = at
-    while at < tail.end {
-        let literal = solver.arena.literal(at)
-        if solver.is_true(literal) {
-            detach_clause(mut solver, reference)
-            return true
-        }
-        if solver.is_free(literal) {
-            solver.arena.words[kept] = literal.code
-            kept += 1
-        }
-        at += 1
+    let start = if is_long_clause { tail.start - 1 } else { tail.start }
+    let kept = keep_free_literals(mut solver.arena.words, solver.assignment.assigned, start, tail.end)
+    if kept == IS_SATISFIED {
+        detach_clause(mut solver, reference)
+        return true
     }
     for i in kept..tail.end { solver.arena.words[i] = LITERAL_FALSE.code }
     let head = clause + CLAUSE_HEAD
