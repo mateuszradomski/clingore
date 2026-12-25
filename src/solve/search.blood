@@ -16,6 +16,9 @@ struct SearchLimits {
 }
 
 fn Solver.is_restart_reached(solver: Solver, limits: SearchLimits) -> bool {
+    if solver.settings.is_modern {
+        return solver.modern.should_restart(solver.statistics.analyzed, solver.trail_len())
+    }
     let is_global = !limits.is_restart_local || solver.conflict_stamps.is_empty()
     let count = if is_global {
         limits.used
@@ -46,7 +49,11 @@ fn Solver.search(mut solver: Solver, mut limits: SearchLimits, random_probabilit
     solver.is_paused = false
     if !is_resumed { solver.begin_search(limits) }
     while true {
-        let is_conflict = !is_resumed && (solver.has_conflict() || !solver.propagate() || !solver.simplify())
+        let is_conflict = if is_resumed {
+            solver.has_conflict() || (solver.queue_len() > 0 && !solver.propagate())
+        } else {
+            solver.has_conflict() || !solver.propagate() || !solver.simplify()
+        }
         is_resumed = false
         while true {
             if is_conflict {
@@ -356,7 +363,7 @@ fn Search.begin_run(search: Search, mut solver: Solver, allowed: SolveLimits) ->
 }
 
 fn Search.set_limits(search: Search, settings: Settings, mut run: SearchRun) {
-    run.open.restart = if run.limits.is_restart_local { U64_MAX } else { run.limits.restart_conflicts }
+    run.open.restart = if run.limits.is_restart_local || settings.is_modern { U64_MAX } else { run.limits.restart_conflicts }
     run.limits.used = 0
     let more = if settings.does_glue_count { search.pinned.to_f64() } else { 0.0 }
     run.limits.learnts = std.num.min(search.learnt_max + more, search.learnt_high).to_u32()
@@ -418,6 +425,7 @@ fn Search.restart(
         restarts.next()
     }
     let _ = solver.undo_until_with(0, UNDO_DEFAULT)
+    if settings.is_modern { solver.modern_on_restart() }
     solver.statistics.restarts += 1
     solver.learned_info = with_bumped_activity(solver.learned_info)
     if settings.reduce_on_restart_percent > 0 {

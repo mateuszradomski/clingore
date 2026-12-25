@@ -178,6 +178,17 @@ fn saturating_difference(left: i64, right: i64) -> i64 {
     left - right
 }
 
+/// Whether `sums` is strictly cheaper than the current upper bound.
+fn Objective.is_better_upper(objective: Objective, sums: [i64]) -> bool {
+    let count = objective.levels_len()
+    for i in 0..count {
+        let upper = objective.upper_at(i)
+        if upper == NO_BOUND { return true }
+        if sums[i.to_u64()] != upper { return sums[i.to_u64()] < upper }
+    }
+    false
+}
+
 /// The sums of a model that is better than all others.
 fn Objective.set_optimum(mut objective: Objective, sums: Vec<i64>) {
     if objective.optimal_generation != 0 { return }

@@ -328,6 +328,8 @@ pub struct Settings {
     pub cores: CoreSettings = CoreSettings {}
     pub sign_from_objective: bool = false
     pub sign_from_model: bool = false
+    /// Modern CDCL enhancements (target phases, rephasing, stable/focused, 3-tier LBD, binary minimization).
+    pub is_modern: bool = false
 }
 
 /// What clasp calls `tester`, for the solvers of components with head cycles.

@@ -62,6 +62,7 @@ fn push_clause_reason(mut solver: Solver, clause: u32, literal: Literal, mut out
 /// The info of a learned constraint that is part of a conflict.
 fn Solver.updated_info(mut solver: Solver, info: u32, literal: Literal, reason: Vec<Literal>) -> u32 {
     let result = with_bumped_activity(info)
+    if solver.settings.is_modern { result = with_bumped(result) }
     let mode = solver.settings.update_lbd
     if mode != LBD_FIXED && reason.len() > 0 {
         let lbd = lbd_of(result)

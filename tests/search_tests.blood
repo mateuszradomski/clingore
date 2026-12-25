@@ -168,6 +168,22 @@ test "a race gives the same answer each time, and the right one" {
     assert raced[raced.find(cost)?..raced.len()] == alone[alone.find(cost)?..alone.len()]
 }
 
+test "modern search and 4-thread cooperative race agree with legacy and repeat identically" {
+    let holes = HOLES.replace("1..6", "1..8").replace("1..7", "1..9")
+    let cost = "Optimization : "
+    let alone = output_of(TOUR, "--legacy")
+    let expected_cost = alone[alone.find(cost)?..alone.len()].clone()
+    for options in ["-t 1", "--race-after=0 -t 4"] {
+        let unsat = output_of(holes, "--stats $options")
+        assert unsat.contains("UNSATISFIABLE")
+        assert output_of(holes, "--stats $options") == unsat
+        let opt = output_of(TOUR, options)
+        assert opt.contains("OPTIMUM FOUND")
+        assert opt[opt.find(cost)?..opt.len()] == expected_cost
+        assert output_of(TOUR, "--stats $options") == output_of(TOUR, "--stats $options")
+    }
+}
+
 test "options without effect say so once, but not those of a preset" {
     let warning = "*** Warn : (clingo): option 'parallel-mode' has no effect in clok"
     assert first_line("--parallel-mode=4") == ""

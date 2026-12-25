@@ -1,0 +1,171 @@
+/// Deterministic sharing of units, short clauses, and optimization bounds between racing solvers.
+namespace clok.solve
+
+/// Caps exported words per racer per round so imports never overwhelm a receiver.
+const SHARED_WORDS_MAX: u64 = 512
+const SHARED_SIZE_MAX: u64 = 2
+const SHARED_LBD_MAX: u32 = 2
+const SHARED_ANY_LBD_SIZE: u64 = 2
+
+/// Records the just-learned clause for sharing if it is short, valid for all racers, and within budget.
+pub fn Solver.export_learned(mut solver: Solver) {
+    if solver.learned_info & (INFO_AUXILIARY | INFO_TAGGED) != 0 { return }
+    let size = solver.learned.len()
+    let lbd = lbd_of(solver.learned_info)
+    if size < 2 || size > SHARED_SIZE_MAX { return }
+    if size > SHARED_ANY_LBD_SIZE && lbd > SHARED_LBD_MAX { return }
+    if solver.shared_out.len() + size + 2 > SHARED_WORDS_MAX { return }
+    solver.shared_out.push(size.to_u32())
+    solver.shared_out.push(lbd)
+    for literal in solver.learned { solver.shared_out.push(literal.unflagged().code) }
+}
+
+/// Appends level-0 facts discovered since the last call that use only problem variables.
+pub fn Solver.export_units(mut solver: Solver, mut out: Vec<Literal>) {
+    if solver.shared_trail == 0 { solver.shared_trail = solver.top_level_len }
+    let end = if solver.level() > 0 { solver.level_start(1) } else { solver.trail_len() }
+    for i in solver.shared_trail..end {
+        let literal = solver.assignment.trail[i]
+        if !solver.is_auxiliary(literal.variable()) { out.push(literal.unflagged()) }
+    }
+    if end > solver.shared_trail { solver.shared_trail = end }
+}
+
+/// Imports level-0 facts from other racers. False if a conflict occurs.
+pub fn Solver.import_units(mut solver: Solver, units: [Literal]) -> bool {
+    if solver.has_conflict() || units.len() == 0 { return !solver.has_conflict() }
+    let any_new = false
+    for literal in units {
+        if solver.is_auxiliary(literal.variable()) || solver.assignment.is_eliminated(literal.variable()) { continue }
+        if solver.top_value(literal.variable()) == literal.true_value() { continue }
+        any_new = true
+        if !solver.force_fact(literal) { return false }
+    }
+    if any_new && solver.queue_len() > 0 { return solver.propagate() }
+    !solver.has_conflict()
+}
+
+/// Whether `from => to` is already stored as a binary implication.
+fn Solver.has_binary(solver: Solver, from: Literal, to: Literal) -> bool {
+    let id = from.id()
+    if id >= solver.binary.spans.len() { return false }
+    let span = solver.binary.spans[id]
+    let target = to.code >> 1
+    for i in 0u32..span.len {
+        if solver.binary.words[span.start + i] >> 1 == target { return true }
+    }
+    false
+}
+
+/// Whether `from => (first v second)` is already stored as a ternary implication.
+fn Solver.has_ternary(solver: Solver, from: Literal, first: Literal, second: Literal) -> bool {
+    let id = from.id()
+    if id >= solver.ternary.spans.len() { return false }
+    let span = solver.ternary.spans[id]
+    let a = first.code >> 1
+    let b = second.code >> 1
+    let at: u32 = 0
+    while at + 1 < span.len {
+        let x = solver.ternary.words[span.start + at] >> 1
+        let y = solver.ternary.words[span.start + at + 1] >> 1
+        if (x == a && y == b) || (x == b && y == a) { return true }
+        at += 2
+    }
+    false
+}
+
+/// Imports short learned clauses encoded as `[size, lbd, lit0, ...]` from another racer.
+pub fn Solver.import_clauses(mut solver: Solver, words: [u32]) {
+    if solver.has_conflict() || words.len() == 0 { return }
+    let buf: Vec<Literal> = Vec.with_capacity(SHARED_SIZE_MAX)
+    let at: u64 = 0
+    while at + 2 <= words.len() && !solver.has_conflict() {
+        let size = words[at].to_u64()
+        let lbd = words[at + 1]
+        at += 2
+        if at + size > words.len() { break }
+        if solver.filter_shared_clause(words[at..at + size], mut buf) {
+            solver.attach_shared_clause(mut buf, lbd)
+        }
+        at += size
+    }
+}
+
+/// Filters level-0 false literals into `buf`. False if the clause is already satisfied or invalid.
+fn Solver.filter_shared_clause(solver: Solver, codes: [u32], mut buf: Vec<Literal>) -> bool {
+    buf.clear()
+    for code in codes {
+        let literal = Literal { code }
+        let variable = literal.variable()
+        if solver.is_auxiliary(variable) || solver.assignment.is_eliminated(variable) { return false }
+        let top = solver.top_value(variable)
+        if top == literal.true_value() { return false }
+        if top != VALUE_FREE { continue }
+        buf.push(literal)
+    }
+    true
+}
+
+fn Solver.attach_shared_clause(mut solver: Solver, mut buf: Vec<Literal>, lbd: u32) {
+    if buf.is_empty() {
+        let _ = solver.force_fact(LITERAL_FALSE)
+        return
+    }
+    if buf.len() == 1 {
+        let _ = solver.force_fact(buf[0])
+        return
+    }
+    if buf.len() == 2 && solver.has_binary(buf[0].not(), buf[1]) { return }
+    if buf.len() == 3 && solver.has_ternary(buf[0].not(), buf[1], buf[2]) { return }
+    let info = with_score(info_of(TYPE_CONFLICT), 1, std.num.min(lbd, LBD_MAX))
+    let flags = CLAUSE_SIMPLIFY | CLAUSE_NO_HEURISTIC | CLAUSE_NOT_ROOT_SATISFIED
+    let created = solver.create_clause(mut buf, info, flags)
+    if created.status & (STATUS_UNIT | STATUS_UNSATISFIED) != 0 && !solver.has_conflict() && solver.queue_len() > 0 {
+        let _ = solver.propagate()
+    }
+}
+
+/// Imports a strictly cheaper global cost vector into an optimizing solver. Returns true if the solver immediately
+/// proves that no better model exists (i.e. the imported cost is optimal).
+pub fn Solving.import_upper_bound(mut solving: Solving, costs: [i64]) -> bool {
+    if !solving.solver.minimize.is_active || solving.solver.has_conflict() { return false }
+    let count = solving.solver.minimize.objective.levels_len()
+    if costs.len() != count.to_u64() { return false }
+    let sums: Vec<i64> = Vec.with_capacity(count.to_u64())
+    for i in 0..count { sums.push(costs[i.to_u64()] - solving.solver.minimize.objective.adjust[i]) }
+    if !solving.solver.minimize.objective.is_better_upper(sums) { return false }
+    solving.solver.minimize.objective.set_optimum(sums)
+    if !solving.solver.cores.is_active {
+        let _ = solving.solver.undo_until_with(solving.solver.root_level, UNDO_DEFAULT)
+        return !solving.solver.integrate_bound()
+    }
+    solving.solver.apply_core_upper_bound()
+}
+
+/// Updates USC's active upper bound from `objective`. Returns true if optimality is immediately proven on all levels.
+fn Solver.apply_core_upper_bound(mut solver: Solver) -> bool {
+    let level = solver.cores.level
+    solver.cores.generation = solver.minimize.objective.generation
+    solver.cores.upper = solver.minimize.objective.upper_at(level)
+    if solver.is_core_bound_valid() { return false }
+    if level == solver.last_objective_level() { return true }
+    solver.cores.has_next = true
+    solver.set_stop_conflict()
+    false
+}
+
+/// Raises the level-0 lower bound of a branch-and-bound solver (never touches USC's internal core lower bound).
+pub fn Solving.import_lower_bound(mut solving: Solving, lower0: i64) {
+    if !solving.solver.minimize.is_active || solving.solver.cores.is_active { return }
+    let sum_low = lower0 - solving.solver.minimize.objective.adjust[0]
+    let _ = solving.solver.minimize.objective.raise_lower(0, sum_low)
+}
+
+/// Marks this solving (which already holds the optimal model) as finished and optimal.
+pub fn Solving.mark_optimal(mut solving: Solving, models_len: u64) {
+    solving.set_models_len(models_len)
+    solving.solver.enumeration.is_optimal = true
+    solving.is_over = true
+    solving.is_exhausted = true
+    solving.optimal_len = 1
+}

@@ -139,10 +139,15 @@ pub struct Solver {
     /// An estimate of the time that does not depend on the machine. A search with `work_end` pauses there instead.
     pub work: u64 = 0
     pub work_end: u64 = 0
+    /// Whether this solver records short learned clauses for cooperative racing.
+    pub is_sharing: bool = false
+    pub shared_out: Vec<u32>
+    pub shared_trail: u32 = 0
     /// What the other propagators are allowed to do yet.
     has_propagators: bool = false
 
     pub order: Order
+    pub modern: Modern
     pub limiter: Limiter
     pub blocker: RestartBlocker
     pub minimize: Minimize
@@ -165,7 +170,7 @@ pub fn Solver.new(settings: Settings) -> Solver {
         arena: Arena.new(), constraints: [], learnts: [], binary: Lists.new(), ternary: Lists.new()
         clause_watches: Lists.new(), other_watches: Lists.new()
         conflict: [], learned: [], learned_info: info_of(TYPE_CONFLICT), scratch: [], bumped: [], epoch: [], todo: []
-        conflict_stamps: [], order: Order.new(settings), limiter: Limiter.new(settings.dynamic_restarts)
+        conflict_stamps: [], shared_out: [], order: Order.new(settings), modern: Modern.new(), limiter: Limiter.new(settings.dynamic_restarts)
         blocker: RestartBlocker.new(BlockedRestarts {}, 0), model: []
         minimize: Minimize.new(), cores: Cores.new(), unfounded: Unfounded.new(), acyclicity: Acyclicity.new()
         enumeration: Enumeration.new(), tester: Tester.new(), preprocessor: Preprocessor.new()
@@ -499,7 +504,7 @@ fn Solver.undo_levels(mut solver: Solver, level: u32, forces_save: bool) -> u32 
     let target = std.num.max(level, solver.backtrack_level)
     if target >= solver.level() { return solver.level() }
     solver.jump = solver.level() - target
-    let limit = solver.settings.save_progress
+    let limit = if solver.settings.is_modern { 1 } else { solver.settings.save_progress }
     let should_save = forces_save || (limit > 0 && limit <= solver.jump)
     let is_clean = !solver.has_conflict() && !solver.levels[solver.levels.len() - 1].is_frozen
     solver.conflict.clear()
