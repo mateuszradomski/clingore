@@ -211,7 +211,10 @@ pub fn Program.text_of(program: Program, range: Range) -> [u8] from { program } 
 /// The name as text, which a program that is written has.
 @inline
 pub fn Program.name_of(program: Program, output: Output) -> [u8] from { program } {
-    let .Text(range) = output.name else { return program.text.view_of()[0..0] }
+    let .Text(range) = output.name else {
+        assert false
+        return program.text.view_of()[0..0]
+    }
     program.text_of(range)
 }
 

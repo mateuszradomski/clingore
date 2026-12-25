@@ -36,6 +36,8 @@ pub struct Run {
     pub is_consistent: bool = true
     call_start_ns: u64 = 0
     call_processor_ns: u64 = 0
+    /// Why the next call must not begin its search: a signal that came when the last search was over.
+    stop_pending: u32 = STOPPED_NOT
     /// Of an error that ended the run early.
     error_exit: u8 = 0
 }
@@ -134,8 +136,8 @@ fn Run.search(mut run: Run, ground: clok.program.Program, watcher: std.sys.Signa
     needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { RunError } {
     let start_ns = std.sys.Clock.now()
     let last_ns = start_ns
-    let stopped = STOPPED_NOT
-    if run.options.work_before_race == 0 { run.start_race_if_due(ground) }
+    let stopped = if start_ns >= run.deadline_ns() { STOPPED_BY_TIME } else { run.stop_pending }
+    if stopped == STOPPED_NOT && run.options.work_before_race == 0 { run.start_race_if_due(ground) }
     while stopped == STOPPED_NOT {
         let event = if run.race.is_on() { run.race_round(ground) } else { run.solving.next() }
         let now_ns = std.sys.Clock.now()
@@ -145,7 +147,10 @@ fn Run.search(mut run: Run, ground: clok.program.Program, watcher: std.sys.Signa
             if run.models_len() == 1 { summary.first_model_ns = now_ns - start_ns }
             run.report_model(ground)
         }
-        if event == clok.solve.EVENT_END { break }
+        if event == clok.solve.EVENT_END {
+            if has_signal(watcher) { run.stop_pending = STOPPED_BY_SIGNAL }
+            break
+        }
         if event == clok.solve.EVENT_PROGRESS { run.reporter.progress(run.solving, ground, run.solving.is_updated) }
         if event == clok.solve.EVENT_PAUSE && !run.race.is_on() { run.start_race_if_due(ground) }
         run.flush_or_fail()?

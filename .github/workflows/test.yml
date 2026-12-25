@@ -34,12 +34,19 @@ jobs:
         run: blood test --release
 
       - name: Build
-        run: blood build --opt 2 --strip-blame -o clok
+        run: BLOOD_CC=$PWD/tools/clang.sh blood build --opt 2 --strip-blame -o clok
 
       - name: Run a program
         run: |
           echo '1 { a; b } 1. :- a.' | ./clok run - 0 --verbose=0 > answers.txt || test $? = 30
           printf 'b\nSATISFIABLE\n' | diff - answers.txt
+
+      # Each step ends at once, so the limit has to hold between them.
+      - name: Stop at the time limit
+        run: |
+          printf '#include <incmode>.\n#program check(t).\n:- query(t).\n' > endless.lp
+          timeout 10 ./clok run --time-limit=1 --quiet endless.lp > limit.txt || test $? = 1
+          grep 'TIME LIMIT' limit.txt
 
       - name: Format a program
         run: |

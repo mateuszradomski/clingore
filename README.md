@@ -395,16 +395,18 @@ clock:
 
 | | clingo | clok | `clok run --legacy` |
 | --- | --- | --- | --- |
-| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.23 MB, linter and formatter included | |
-| Compressed with gzip | 1.83 MB; 2.23 MB | 1.15 MB | |
+| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 1.89 MB, linter and formatter included | |
+| Compressed with gzip | 1.83 MB; 2.23 MB | 1.01 MB | |
 | A program with one fact | 1.7 ms | 1.0 ms | |
-| 23 public programs that take clingo 0.25 to 3 s | 26.3 s | 11.6 s | 20.5 s |
-| Times as fast, geometric mean | | 3.1 | 2.0 |
+| 23 public programs that take clingo 0.25 to 3 s | 26.3 s | 7.5 s | 17.6 s |
+| Times as fast, geometric mean | | 4.9 | 2.3 |
 
-A single program is between 0.64 and 34 times as fast. Grounding is as fast or faster, by up to 15 times where an equality
-picks from many atoms. Of the searches those with costs gain most. Where the strategy of clingo is the best one, a race is
-up to twice as slow as `--legacy`, because the searches share the caches. It also takes the memory of up to four searches
-and more processor time: 27.9 s for the 23 programs.
+A single program is between 0.56 and 30 times as fast. All that mostly ground are faster, by up to 18 times where an equality picks
+from many atoms. Of the searches those with costs gain most. Where the strategy of clingo is the best one, a race is up to
+three times as slow as `--legacy`, because the searches share the caches.
+
+Memory is 1.6 times that of clingo in the mean and up to 4.4 times, because of the searches side by side and of huge pages.
+With `--legacy` it is 1.3 and up to 2 times.
 
 ## Speed of the formatter and linter
 
@@ -440,7 +442,7 @@ What makes the difference:
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh    # Blood 0.0.19
 blood pkg fetch                                      # Blood's `verify`, only for the tests
-blood build --opt 2 --strip-blame                    # writes ./clok
+BLOOD_CC=$PWD/tools/clang.sh blood build --opt 2 --strip-blame    # writes ./clok
 blood test --release
 blood check
 blood lint src tests
@@ -448,7 +450,9 @@ blood lint --dead --entry clok.main --entry clok.wasm.format_into --entry clok.w
 ```
 
 `--strip-blame` makes the binary 0.64 MB smaller, but then a crash does not name the function and line. Build without it to
-find out where a crash comes from.
+find out where a crash comes from. `tools/clang.sh` makes it another 0.34 MB smaller and a little faster: it optimizes a list of
+hot functions for speed and the rest for size. It needs `LLVMgold.so`, which is part of LLVM's linker tools. Without
+`BLOOD_CC` the build works too.
 
 The WebAssembly build needs Clang 19 or later and `wasm-ld`, which comes with LLVM's `lld`. `BLOOD_CC` and `BLOOD_WASM_LD` say
 where they are when Blood does not find them:
