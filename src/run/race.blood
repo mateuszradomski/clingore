@@ -10,19 +10,19 @@ priv struct RivalSpec {
     is_modern: bool = false
 }
 
-/// The options of each rival, the most useful first. The first search is modern CDCL. Nobody simplifies the
+/// The options of each rival, the most useful first. The first search is the default of clasp. Nobody simplifies the
 /// clauses before the search, because that can take longer than the search of everybody else.
 priv const RIVAL_STRATEGIES: [RivalSpec; 5] = [
+    RivalSpec { options: "--sat-prepro=no", is_modern: true }
     RivalSpec { options: "--sign-def=pos" }
     RivalSpec { options: "--config=jumpy --sign-def=pos --sat-prepro=no" }
     RivalSpec { options: "--config=trendy --sign-def=pos --sat-prepro=no" }
     RivalSpec { options: "--vsids-acids", is_modern: true }
-    RivalSpec { options: "--config=frumpy --sign-def=pos --sat-prepro=no" }
 ]
 
 /// For programs with costs: a proof from below often needs far less than better and better answers.
 priv const OPTIMIZING_RIVALS: [RivalSpec; 5] = [
-    RivalSpec { options: "--opt-strategy=usc", is_modern: true }
+    RivalSpec { options: "--opt-strategy=usc" }
     RivalSpec { options: "--opt-strategy=usc,oll,disjoint,stratify --opt-usc-shrink=rgs", is_modern: true }
     RivalSpec { options: "--opt-heuristic=sign,model --sign-def=pos", is_modern: true }
     RivalSpec { options: "--config=frumpy --sat-prepro=no" }
@@ -285,7 +285,8 @@ fn Run.end_race(mut run: Run, index: u64) {
 
 /// Ends an optimizing race where `race.best` holds the optimal model proved by another racer.
 fn Run.end_race_optimal(mut run: Run) {
-    assert run.race.is_on() && run.race.reported_len > 0
+    assert run.race.is_on()
+    assert run.race.reported_len > 0
     run.solving = std.mem.replace(mut run.race.racers[run.race.best].solving, idle_solving())
     run.solving.solver.work_end = 0
     run.solving.solver.is_sharing = false
