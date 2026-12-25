@@ -305,10 +305,11 @@ priv fn misses_consequences(mut t: std.Tape) -> str {
     let program = random_program(mut t)
     let models = program.stable_models()
     if models.is_empty() { return "" }
-    let is_brave = t.pick(2) == 0
+    let mode = clok.testing.one_of(mut t, ["brave", "cautious", "query"])
+    let is_brave = mode == "brave"
     let consequences = models[0]
     for model in models { consequences = if is_brave { consequences | model } else { consequences & model } }
-    let options = if is_brave { "0 --enum-mode=brave --quiet=1" } else { "0 --enum-mode=cautious --quiet=1" }
+    let options = "0 --enum-mode=$mode --quiet=1"
     difference(program.text(), options, names_of(consequences), answers(program.text(), options))
 }
 

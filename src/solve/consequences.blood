@@ -66,7 +66,7 @@ fn Solver.fix_query(mut solver: Solver, literal: Literal) { solver.set_query_val
 
 fn Solver.commit_query_model(mut solver: Solver) {
     let query = solver.enumeration.query
-    assert solver.is_false(query)
+    assert !solver.is_free(query)
     let candidates = std.mem.take(mut solver.enumeration.consequences)
     let kept: Vec<Literal> = []
     if query.is_sentinel() {
@@ -82,7 +82,12 @@ fn Solver.commit_query_model(mut solver: Solver) {
         }
     } else {
         let level = solver.level_of(query)
-        solver.set_query_value(query, 0)
+        if solver.is_true(query) {
+            // Known before it was asked, so it is a consequence. clasp loses it here.
+            solver.fix_query(query)
+        } else {
+            solver.set_query_value(query, 0)
+        }
         for literal in candidates {
             if !solver.is_query_open(literal) { continue }
             if !solver.is_true(literal) {
