@@ -40,11 +40,14 @@ pub fn Solver.propagate_units(mut solver: Solver) -> bool {
         let literal = solver.assignment.trail[solver.assignment.front]
         solver.assignment.front += 1
         let id = literal.id()
+        // Issue independent loads before following any implication list.
+        let others_len = solver.other_watches.spans[id].len
         let clauses_len = solver.clause_watches.spans[id].len
         solver.work += WORK_OF_LITERAL + clauses_len.to_u64()
         if id < implications_len {
+            let pairs_len = solver.ternary.spans[id].len
             if solver.binary.spans[id].len > 0 && !solver.propagate_binary(literal) { return false }
-            if solver.ternary.spans[id].len > 0 && !solver.propagate_ternary(literal) { return false }
+            if pairs_len > 0 && !solver.propagate_ternary(literal) { return false }
         }
         if clauses_len > 0 {
             let found = propagate_clauses(
@@ -56,7 +59,7 @@ pub fn Solver.propagate_units(mut solver: Solver) -> bool {
                 return false
             }
         }
-        if solver.other_watches.spans[id].len > 0 && !solver.propagate_constraints(literal) { return false }
+        if others_len > 0 && !solver.propagate_constraints(literal) { return false }
     }
     if level == 0 { solver.mark_units() }
     true
@@ -70,6 +73,7 @@ fn Solver.mark_units(mut solver: Solver) {
     }
 }
 
+@inline(always)
 fn Solver.propagate_binary(mut solver: Solver, literal: Literal) -> bool {
     let level = solver.level()
     let span = solver.binary.spans[literal.id()]
@@ -97,6 +101,7 @@ fn assign_all(codes: [u32], mut assignment: Assignment, level: u32, antecedent: 
     LITERAL_TRUE
 }
 
+@inline(always)
 fn Solver.propagate_ternary(mut solver: Solver, literal: Literal) -> bool {
     let level = solver.level()
     let span = solver.ternary.spans[literal.id()]
