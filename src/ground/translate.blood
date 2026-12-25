@@ -373,7 +373,7 @@ priv fn Output.sorted_heads(output: Output, index: u64) -> Vec<ConditionedHead> 
     for element in output.compounds.items[index].aggregate_elements {
         heads.push(ConditionedHead { condition: element.condition, tuple: element.tuple, head: element.head })
     }
-    heads.sort_by() { left, right => compare_conditioned(left, right) }
+    clok.sort.sort_by(mut heads, |left, right| compare_conditioned(left, right))
     let distinct: Vec<ConditionedHead> = []
     for head in heads {
         if distinct.len() > 0 && compare_conditioned(distinct[distinct.len() - 1], head) is .Equal { continue }

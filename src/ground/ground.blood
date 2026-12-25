@@ -165,9 +165,9 @@ priv fn Session.report_unknown_atoms(mut session: Session) {
         session.reported_places.push(location)
         unknown.push(term)
     }
-    unknown.sort_by() { left, right => session.grounder.context.messages.compare_locations(
+    clok.sort.sort_by(mut unknown, |left, right| session.grounder.context.messages.compare_locations(
         session.grounder.context.terms.location(left), session.grounder.context.terms.location(right)
-    ) }
+    ))
     for term in unknown {
         let location = session.grounder.context.terms.location(term)
         if !session.grounder.context.messages.start_at(.AtomUndefined, location) { continue }

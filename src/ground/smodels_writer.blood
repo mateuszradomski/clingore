@@ -236,7 +236,7 @@ pub fn SmodelsWriter.write_step(
 
 priv fn SmodelsWriter.flush_minimizes(mut writer: SmodelsWriter) {
     let minimizes = std.mem.take(mut writer.minimizes)
-    minimizes.sort_by() { left, right => left.0.cmp(right.0) }
+    clok.sort.sort_by(mut minimizes, |left, right| left.0.cmp(right.0))
     for minimize in minimizes {
         let literals: Vec<i64> = []
         let weights: Vec<i32> = []
@@ -299,6 +299,6 @@ priv fn SmodelsWriter.flush_names(mut writer: SmodelsWriter) {
         writer.name_line(item.condition, text)
     }
     let names = std.mem.take(mut writer.names)
-    names.sort_by() { left, right => left.number.cmp(right.number) }
+    clok.sort.sort_by(mut names, |left, right| left.number.cmp(right.number))
     for item in names { writer.name_line(item.number, item.name) }
 }

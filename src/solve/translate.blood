@@ -319,7 +319,7 @@ fn show_rank(condition: Condition) -> u32 {
 
 fn LogicProgram.collect_outputs(mut program: LogicProgram, mut problem: Problem, input_end: u32) {
     let shows = std.mem.take(mut program.shows)
-    shows.sort_by { left, right => show_rank(left.condition).cmp(show_rank(right.condition)) }
+    clok.sort.sort_by(mut shows, |left, right| show_rank(left.condition).cmp(show_rank(right.condition)))
     for show in shows {
         let literal = program.condition_literal(show.condition)
         if !literal.is_sentinel() {
@@ -330,7 +330,7 @@ fn LogicProgram.collect_outputs(mut program: LogicProgram, mut problem: Problem,
         if show_rank(show.condition) < input_end { program.set_variable_flag(literal.variable(), VARIABLE_OUTPUT) }
     }
     problem.has_projection = program.has_projection
-    program.projections.sort()
+    clok.sort.sort_indices(mut program.projections)
     for atom in program.projections { problem.projections.push(program.literal_for(positive(atom))) }
     if program.has_projection && program.projections.is_empty() { problem.projections.push(LITERAL_TRUE) }
 }

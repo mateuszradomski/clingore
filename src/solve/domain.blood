@@ -127,7 +127,7 @@ fn MergedModifiers.merge(mut merged: MergedModifiers, modifier: u32, bias: i32, 
 
 /// Sorts the directives and leaves the one with the highest priority of each kind.
 pub fn DomainOrder.simplify(mut domain: DomainOrder) {
-    domain.entries.sort_by(compare_entries)
+    clok.sort.sort_by(mut domain.entries, compare_entries)
     let kept: Vec<DomainEntry> = []
     let start: u64 = 0
     while start < domain.entries.len() {

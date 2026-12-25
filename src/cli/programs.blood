@@ -121,7 +121,7 @@ priv fn expand_program(
         }
         for index in 0..known.len() { paths.push(known[index].clone()) }
     }
-    paths.sort()
+    clok.sort.sort_texts(mut paths)
     without_repeats(paths)
 }
 

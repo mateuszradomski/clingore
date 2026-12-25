@@ -1,0 +1,147 @@
+/// Sorting for all of clok. The sort of `std` is a copy of everything for each type and comparison, 15 KB each time.
+/// Here only what moves the items is, and the rest sorts their positions.
+namespace clok.sort
+
+/// Up to here moving the items one by one is faster, and allocates nothing.
+priv const INSERTION_LEN_MAX: u64 = 16
+priv const DIGIT_BITS: u64 = 8
+priv const DIGITS: u64 = 256
+
+/// Equal items keep their order.
+pub fn sort_by<T>(mut items: Vec<T>, compare: |T, T| -> Ordering) {
+    let count = items.len()
+    if count > INSERTION_LEN_MAX {
+        let order = sorted_positions(count, |left, right| compare(items[left], items[right]))
+        if order.len() > 0 { arrange(mut items, mut order) }
+        return
+    }
+    for i in 1..count {
+        let at = i
+        while at > 0 && compare(items[at], items[at - 1]) is .Less {
+            items.swap(at, at - 1)
+            at -= 1
+        }
+    }
+}
+
+pub fn sort_texts(mut texts: Vec<str>) { sort_by(mut texts, |left, right| left.cmp(right)) }
+
+/// Puts at each place the item from the position that `order` has there.
+priv fn arrange<T>(mut items: Vec<T>, mut order: Vec<u64>) {
+    assert order.len() == items.len()
+    for start in 0..order.len() {
+        let at = start
+        while order[at] != start {
+            let from = order[at]
+            items.swap(at, from)
+            order[at] = at
+            at = from
+        }
+        order[at] = at
+    }
+}
+
+/// Where the items in order are now. Empty when they are in order.
+priv fn sorted_positions(count: u64, compare: |u64, u64| -> Ordering) -> Vec<u64> {
+    let sorted_len: u64 = 1
+    while sorted_len < count && !(compare(sorted_len, sorted_len - 1) is .Less) { sorted_len += 1 }
+    if sorted_len >= count { return [] }
+    let source: Vec<u64> = Vec.with_capacity(count)
+    for i in 0..count { source.push(i) }
+    let target: Vec<u64> = Vec.filled(count, 0)
+    let width: u64 = 1
+    while width < count {
+        let start: u64 = 0
+        while start < count {
+            let middle = std.num.min(start + width, count)
+            let end = std.num.min(middle + width, count)
+            merge(source, mut target, start, middle, end, compare)
+            start = end
+        }
+        std.mem.swap(mut source, mut target)
+        width *= 2
+    }
+    source
+}
+
+priv fn merge(
+    source: Vec<u64>, mut target: Vec<u64>, start: u64, middle: u64, end: u64, compare: |u64, u64| -> Ordering,
+) {
+    assert start <= middle
+    assert middle <= end
+    let left = start
+    let right = middle
+    if middle == end || !(compare(source[middle], source[middle - 1]) is .Less) { right = end }
+    if right == end {
+        for i in start..end { target[i] = source[i] }
+        return
+    }
+    for at in start..end {
+        let takes_right = if left == middle { true } else if right == end { false } else {
+            compare(source[right], source[left]) is .Less
+        }
+        if takes_right {
+            target[at] = source[right]
+            right += 1
+        } else {
+            target[at] = source[left]
+            left += 1
+        }
+    }
+    assert left == middle
+    assert right == end
+}
+
+/// Digit by digit, from the lowest, because the keys of all variables of a problem are many.
+pub fn sort_numbers(mut numbers: Vec<u64>) {
+    if numbers.len() <= INSERTION_LEN_MAX * 4 { return insert_numbers(mut numbers) }
+    let differing: u64 = 0
+    let is_sorted = true
+    for i in 1..numbers.len() {
+        differing |= numbers[i] ^ numbers[0]
+        if numbers[i] < numbers[i - 1] { is_sorted = false }
+    }
+    if is_sorted { return }
+    let target: Vec<u64> = Vec.filled(numbers.len(), 0)
+    let shift: u64 = 0
+    while shift < 64 {
+        if differing >> shift & (DIGITS - 1) != 0 {
+            sort_by_digit(numbers, mut target, shift)
+            std.mem.swap(mut numbers, mut target)
+        }
+        shift += DIGIT_BITS
+    }
+}
+
+priv fn insert_numbers(mut numbers: Vec<u64>) {
+    for i in 1..numbers.len() {
+        let moving = numbers[i]
+        let at = i
+        while at > 0 && numbers[at - 1] > moving {
+            numbers[at] = numbers[at - 1]
+            at -= 1
+        }
+        numbers[at] = moving
+    }
+}
+
+priv fn sort_by_digit(source: Vec<u64>, mut target: Vec<u64>, shift: u64) {
+    assert source.len() == target.len()
+    let starts: Vec<u64> = Vec.filled(DIGITS + 1, 0)
+    for number in source { starts[(number >> shift & (DIGITS - 1)) + 1] += 1 }
+    for digit in 1..=DIGITS { starts[digit] += starts[digit - 1] }
+    assert starts[DIGITS] == source.len()
+    for number in source {
+        let digit = number >> shift & (DIGITS - 1)
+        target[starts[digit]] = number
+        starts[digit] += 1
+    }
+}
+
+/// For numbers of atoms, which are seldom many at once.
+pub fn sort_indices(mut indices: Vec<u32>) {
+    let wide: Vec<u64> = Vec.with_capacity(indices.len())
+    for index in indices { wide.push(index.to_u64()) }
+    sort_numbers(mut wide)
+    for i in 0..wide.len() { indices[i] = wide[i].to_u32() }
+}

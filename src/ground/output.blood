@@ -394,7 +394,7 @@ priv fn LiteralId.moved(literal: LiteralId, domains: Domains, offsets: Vec<Vec<u
 
 fn ShownSignatures.sorted(shown: ShownSignatures, symbols: Symbols) -> Vec<ShownSignature> {
     let sorted = shown.items.clone()
-    sorted.sort_by() { left, right => symbols.compare_signatures(left.signature, right.signature) }
+    clok.sort.sort_by(mut sorted, |left, right| symbols.compare_signatures(left.signature, right.signature))
     sorted
 }
 
@@ -476,7 +476,7 @@ priv fn compare_numbers(left: u64, right: u64) -> Ordering {
 
 priv fn Output.translate_minimize(mut output: Output, mut domains: Domains, symbols: Symbols) {
     let weak = std.mem.take(mut output.minimize)
-    weak.sort_by() { left, right => output.is_weak_before(symbols, left, right) }
+    clok.sort.sort_by(mut weak, |left, right| output.is_weak_before(symbols, left, right))
     let i: u64 = 0
     while i < weak.len() {
         let priority = output.tuple_symbol(weak[i].tuple, 1).number()

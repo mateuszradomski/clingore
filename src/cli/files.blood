@@ -24,7 +24,7 @@ pub fn collect_files(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.tasks.
             for path in listing.files { files.push(path.clone()) }
         }
     }
-    files.sort()
+    clok.sort.sort_texts(mut files)
     without_repeats(files)
 }
 
