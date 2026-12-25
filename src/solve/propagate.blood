@@ -268,7 +268,14 @@ fn Solver.propagate_constraints(mut solver: Solver, literal: Literal) -> bool {
         let data = solver.other_watches.words[start + index + 1]
         index += 2
         let reaction = Reaction { is_ok: true, keeps_watch: true }
-        if is_ok { reaction = propagate_constraint(mut solver, Reference { code }, literal, mut data) }
+        // Weight watches never change their data or detach themselves.
+        let reference = Reference { code }
+        if kept + 2 == index && reference.kind() == KIND_WEIGHT {
+            if is_ok { is_ok = propagate_weight(mut solver, reference, literal, data) }
+            kept += 2
+            continue
+        }
+        if is_ok { reaction = propagate_constraint(mut solver, reference, literal, mut data) }
         is_ok = is_ok && reaction.is_ok
         if !reaction.keeps_watch { continue }
         // Other lists may have grown and moved this one is not among them, but its buffer may be another.

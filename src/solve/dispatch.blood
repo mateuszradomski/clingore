@@ -4,7 +4,7 @@ namespace clok.solve
 pub fn propagate_constraint(mut solver: Solver, reference: Reference, literal: Literal, mut data: u32) -> Reaction {
     match reference.kind() {
         KIND_LOOP => propagate_loop(mut solver, reference, literal, mut data)
-        KIND_WEIGHT => propagate_weight(mut solver, reference, literal, mut data)
+        KIND_WEIGHT => Reaction { is_ok: propagate_weight(mut solver, reference, literal, data) }
         KIND_MINIMIZE => propagate_minimize(mut solver, literal, data)
         KIND_CORES => propagate_cores(mut solver, literal, data)
         KIND_ENUMERATION => propagate_enumeration(mut solver, data)
