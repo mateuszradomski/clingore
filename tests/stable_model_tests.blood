@@ -8,10 +8,11 @@ priv const ATOM_NAMES: [str; 5] = ["a", "b", "c", "d", "e"]
 priv const RELATIONS: [str; 6] = [">=", "<=", "=", "!=", "<", ">"]
 
 /// None of these may change which answer sets there are.
-priv const SEARCH_OPTIONS: [str; 14] = [
+priv const SEARCH_OPTIONS: [str; 18] = [
     "", "--eq=0", "--sat-prepro=2", "--config=tweety", "--config=jumpy", "--config=crafty", "--enum-mode=bt"
     "--enum-mode=record", "--heuristic=Berkmin", "--heuristic=Vmtf", "--heuristic=Unit", "--trans-ext=all"
-    "--restarts=F,1 --deletion=basic,75", "--rand-freq=0.5 --seed=7"
+    "--restarts=F,1 --deletion=basic,75", "--rand-freq=0.5 --seed=7", "--eq=-1", "--backprop", "--backprop --eq=-1"
+    "--config=handy"
 ]
 
 priv const STRATEGIES: [str; 12] = [

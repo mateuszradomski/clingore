@@ -95,6 +95,8 @@ fn Berkmin.count_occurrence(mut berkmin: Berkmin, literal: Literal) {
 }
 
 fn Berkmin.score_literal(mut berkmin: Berkmin, literal: Literal) {
+    // clasp keeps `has_activities` in the score of variable 0, which reasons of weight constraints can contain.
+    if literal.variable() == 0 { berkmin.has_activities = true }
     if berkmin.uses_huang { berkmin.count_occurrence(literal) }
     let activity = berkmin.decayed(literal.variable())
     berkmin.scores[literal.variable()].activity = (activity + 1) & 0xFFFF

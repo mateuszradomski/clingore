@@ -57,8 +57,6 @@ fn apply_prepare_option(value: str, mut prepare: clok.solve.PrepareSettings) -> 
     cursor.is_done()
 }
 
-const EQUIVALENCE_PASSES_MAX: u32 = (1 << 26) - 1
-
 fn apply_program_option(name: str, value: str, mut program: clok.solve.ProgramOptions) -> bool {
     let cursor = cursor_of(value)
     match name {
@@ -67,7 +65,7 @@ fn apply_program_option(name: str, value: str, mut program: clok.solve.ProgramOp
             cursor.is_done()
         }
         "eq" => {
-            program.equivalence_passes = std.num.min(cursor.next_u32(), EQUIVALENCE_PASSES_MAX)
+            program.equivalence_passes = std.num.min(cursor.next_u32(), clok.solve.EQUIVALENCE_PASSES_MAX)
             cursor.is_done()
         }
         "backprop" => apply_flag(value, mut program.propagates_back)

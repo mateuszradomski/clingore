@@ -64,9 +64,9 @@ fn LogicProgram.clear_heads(mut program: LogicProgram, body: u32) {
     program.bodies[body].is_large = false
 }
 
-/// `head` names the head and how the body derives it.
+/// `head` names the head and how the body derives it. The body can be gone already, if a disjunction that it derived
+/// shrinks to one atom: like in clasp, the atom loses that support when its supports are simplified.
 fn LogicProgram.add_head(mut program: LogicProgram, body: u32, head: Edge) {
-    assert program.bodies[body].node.is_relevant()
     let support = edge_to_body(body, head.kind())
     let heads_len = program.body_heads.len(body)
     let supports_len = program.supports_len(head)
@@ -450,7 +450,9 @@ fn LogicProgram.weight_of_goal(program: LogicProgram, body: u32, goal: Literal) 
 
 /// Whether the body can not derive the head unless it holds already. The goals and heads of the body are marked.
 fn LogicProgram.is_superfluous_head(mut program: LogicProgram, body: u32, edge: Edge) -> bool {
-    if !edge.is_atom() { return program.is_superfluous_disjunction(edge.node()) }
+    if !edge.is_atom() {
+        return program.is_superfluous_disjunction(edge.node()) || program.is_subsumed_disjunction(body, edge.node())
+    }
     let atom = edge.node()
     if program.is_goal_marked(positive(atom)) {
         if edge.is_choice() { return true }
@@ -468,6 +470,32 @@ fn LogicProgram.is_superfluous_disjunction(mut program: LogicProgram, disjunctio
         if program.is_fact(atom) { return true }
     }
     false
+}
+
+/// Whether the body also derives a smaller disjunction of some of the atoms. clasp only looks for that when passes go on
+/// until nothing changes.
+fn LogicProgram.is_subsumed_disjunction(program: LogicProgram, body: u32, disjunction: u32) -> bool {
+    if program.options.equivalence_passes != EQUIVALENCE_PASSES_MAX { return false }
+    for i in 0..program.body_heads.len(body) {
+        let edge = program.head_edge(body, i)
+        if edge.is_atom() { continue }
+        let other_len = program.disjunctions[edge.node()].atoms_len
+        if other_len == 0 || other_len >= program.disjunctions[disjunction].atoms_len { continue }
+        if program.has_disjuncts_of(disjunction, edge.node()) { return true }
+    }
+    false
+}
+
+/// Whether all atoms of `part` are in the disjunction.
+fn LogicProgram.has_disjuncts_of(program: LogicProgram, disjunction: u32, part: u32) -> bool {
+    let start = program.disjunctions[disjunction].atoms_start.to_u64()
+    let atoms = program.disjunction_atoms.view_of()[start..start + program.disjunctions[disjunction].atoms_len.to_u64()]
+    for i in 0..program.disjunctions[part].atoms_len {
+        let atom = program.disjunction_atom(part, i)
+        let is_shared = for other in atoms { if other == atom { break true } } else { false }
+        if !is_shared { return false }
+    }
+    true
 }
 
 /// Whether the body needs that its head is false.

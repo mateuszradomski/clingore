@@ -339,6 +339,9 @@ pub struct LogicProgram {
     literal_atoms: Vec<u32>
 }
 
+/// Goes on until nothing changes.
+pub const EQUIVALENCE_PASSES_MAX: u32 = (1 << 26) - 1
+
 /// By default as clingo has them.
 @derive(Copy)
 pub struct ProgramOptions {

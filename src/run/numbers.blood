@@ -91,15 +91,21 @@ pub fn push_general(mut out: std.bytes.Bytes, value: f64) {
         return
     }
     let exponent: i64 = 0
-    while rest >= 10.0 {
-        rest /= 10.0
+    // One multiplication or division at the end, so that ties remain ties.
+    let scale = 1.0
+    while rest / scale >= 10.0 {
+        scale *= 10.0
         exponent += 1
     }
-    while rest < 1.0 {
-        rest *= 10.0
+    let factor = 1.0
+    while rest * factor < 1.0 {
+        factor *= 10.0
         exponent -= 1
     }
-    let digits = (rest * 100000.0 + 0.5).to_u64()
+    let scaled = if exponent > 5 { rest / (scale / 100000.0) } else { rest * (factor * 100000.0 / scale) }
+    let digits = scaled.to_u64()
+    let part = scaled - digits.to_f64()
+    if part > 0.5 || (part == 0.5 && digits % 2 == 1) { digits += 1 }
     if digits >= 1_000_000 {
         digits /= 10
         exponent += 1
