@@ -1,0 +1,11 @@
+/// `clok run` for JavaScript. A package of its own, because a program for a computer must not have undefined symbols, and
+/// here they are what JavaScript brings along.
+Package {
+    name: "clok_runner"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["clok_run", "clok_now", "clok_file_size", "clok_read_file", "clok_read_input", "clok_write_output", "clok_write_messages"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+    deps: [Dep { name: "clok", source: .Path { path: "../.." } }]
+}

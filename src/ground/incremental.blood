@@ -17,7 +17,7 @@ pub struct IncrementalLoop {
 }
 
 /// Adds what every incremental program has, and reads the constants that say when to stop. Needs a program that was read.
-pub fn IncrementalLoop.start(mut session: Session) -> IncrementalLoop needs { std.sys.Fs, std.sys.Env } {
+pub fn IncrementalLoop.start(mut session: Session) -> IncrementalLoop needs { ProgramFiles, std.sys.Env } {
     assert session.input.has_incmode
     session.loader.add_text(mut session.grounder.context, "check", ["t"], "#external query(t).")
     let failure = session.read()

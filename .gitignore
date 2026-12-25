@@ -2,3 +2,4 @@
 /clok
 *.o
 /npm/module.js
+/npm/runner-module.js

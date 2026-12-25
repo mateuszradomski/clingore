@@ -1,0 +1,60 @@
+/// The services of a run, made of a few functions of JavaScript.
+namespace clok_runner
+
+priv const NS_PER_MS: f64 = 1_000_000.0
+
+shareable extern service JavaScript {
+    /// Milliseconds.
+    fn now() -> f64 = "clok_now"
+    /// Negative if there is no such file.
+    fn file_size(path: [u8]) -> i32 = "clok_file_size"
+    /// Fills `out`, which has the size of the file.
+    fn read_file(path: [u8], mut out: [u8]) = "clok_read_file"
+    /// How many bytes it wrote. None if there is no more input.
+    fn read_input(mut out: [u8]) -> u32 = "clok_read_input"
+    fn write_output(bytes: [u8]) = "clok_write_output"
+    fn write_messages(bytes: [u8]) = "clok_write_messages"
+}
+
+/// Nothing in a run asks for the time of day.
+layer JavaScriptClock: std.sys.Clock needs { JavaScript } {
+    fn now() -> u64 { (JavaScript.now() * NS_PER_MS).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_time: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_duration: std.time.Duration) {}
+}
+
+/// One thread that never waits is as busy as time goes by.
+layer WallProcessClock: clok.run.ProcessClock needs { std.sys.Clock } {
+    fn used_ns() -> u64 { std.sys.Clock.now() }
+}
+
+layer JavaScriptFiles: clok.ground.ProgramFiles needs { JavaScript } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let name = std.bytes.of_str(path)
+        let size = JavaScript.file_size(name)
+        if size < 0 { fail std.sys.io(.NotFound, path) }
+        let bytes: Vec<u8> = Vec.filled(size.to_u64(), 0)
+        JavaScript.read_file(name, mut bytes)
+        bytes
+    }
+    fn canonical(path: str) -> Option<str> {
+        if JavaScript.file_size(std.bytes.of_str(path)) < 0 { .None } else { .Some(std.path.normalize(path)) }
+    }
+}
+
+priv const INPUT_BYTES: u64 = 64 << 10
+
+layer JavaScriptStreams: std.sys.Stdio needs { JavaScript } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 {
+        let chunk: Vec<u8> = Vec.filled(INPUT_BYTES, 0)
+        let count = JavaScript.read_input(mut chunk).to_u64()
+        assert count <= INPUT_BYTES
+        into.push_bytes(chunk[0..count])
+        count
+    }
+    fn write_out(bytes: [u8]) { JavaScript.write_output(bytes) }
+    fn write_err_bytes(bytes: [u8]) { JavaScript.write_messages(bytes) }
+    fn eprintln(text: str) { JavaScript.write_messages(std.bytes.of_str("$text\n")) }
+    fn is_tty(_descriptor: i32) -> bool { false }
+}

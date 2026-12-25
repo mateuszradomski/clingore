@@ -65,7 +65,7 @@ priv fn GroundPrinter.print_step(
 /// Grounds the program and prints every step of it.
 pub fn ground_only(
     options: GroundOptions
-) -> Failure needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, UnsupportedOutput } {
+) -> Failure needs { ProgramFiles, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, UnsupportedOutput } {
     let session = Session.open(options)
     let read = session.read()
     session.flush_messages()?

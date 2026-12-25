@@ -18,7 +18,7 @@ fn finish_grounding(mut session: clok.ground.Session, failure: clok.ground.Failu
 
 /// Grounds the inputs and solves what comes out, step by step if the program includes `<incmode>`.
 fn ground_and_solve(mut run: Run)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { RunError } {
+    needs { clok.ground.ProgramFiles, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } fails { RunError } {
     run.begin_call()
     let session = clok.ground.Session.open(run.options.ground)
     if session.ground_input() is .Some(input) {
@@ -38,7 +38,7 @@ fn ground_and_solve(mut run: Run)
 
 /// Lends the symbols to the reporter, which prints the names of atoms.
 fn Run.call_with_symbols(mut run: Run, mut session: clok.ground.Session) -> bool
-    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, ProcessClock, Workers } fails { RunError } {
     run.reporter.symbols = std.mem.replace(mut session.grounder.context.symbols, clok.ground.Symbols.new())
     let is_over = run.call(session.grounder.output.program)?
     session.grounder.context.symbols = std.mem.replace(mut run.reporter.symbols, clok.ground.Symbols.new())
@@ -47,7 +47,7 @@ fn Run.call_with_symbols(mut run: Run, mut session: clok.ground.Session) -> bool
 
 /// Like clasp, goes on without grounding once the program is inconsistent, because no further rule can help.
 fn solve_steps(mut run: Run, mut session: clok.ground.Session)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { RunError } {
+    needs { clok.ground.ProgramFiles, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } fails { RunError } {
     let steps = clok.ground.IncrementalLoop.start(mut session)
     session.grounder.output.program.is_incremental = !run.options.ground.is_single_shot
     let result: clok.ground.StepResult = .Unknown
@@ -91,7 +91,7 @@ fn Run.step_result(run: Run) -> clok.ground.StepResult {
 }
 
 /// `--mode=gringo`: prints the ground program. Returns the exit status.
-fn print_ground(options: RunOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+fn print_ground(options: RunOptions) -> u8 needs { clok.ground.ProgramFiles, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let message = try { clok.ground.ground_only(options.ground)?.text() } catch {
         clok.ground.UnsupportedOutput { message } => message
         _ => ?

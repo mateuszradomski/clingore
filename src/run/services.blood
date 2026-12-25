@@ -1,0 +1,38 @@
+/// What a run needs beside the services of `std`. WebAssembly has neither threads nor a clock for the processor.
+namespace clok.run
+
+/// The processor time of this process.
+pub service ProcessClock {
+    fn used_ns() -> u64
+}
+
+pub extern service SystemProcessClock {
+    /// In microseconds.
+    fn used() -> i64 = "clock"
+}
+
+pub layer ProcessClock.Live: ProcessClock needs { SystemProcessClock } {
+    fn used_ns() -> u64 { std.num.max(SystemProcessClock.used(), 0).to_u64() * 1000 }
+}
+
+/// Those who search in a race. A service, because nothing that forks tasks can be linked for WebAssembly.
+pub service Workers {
+    /// How many work at the same time.
+    fn width() -> u64
+    fn advance(mut racers: [Racer], ground: clok.program.Program, round: Round)
+}
+
+pub layer Workers.Live: Workers needs { std.tasks.Tasks } {
+    fn width() -> u64 { std.tasks.Tasks.width() }
+    fn advance(mut racers: [Racer], ground: clok.program.Program, round: Round) {
+        std.tasks.par_for_chunks_mut(mut racers, 1) { _, mut one => one[0].advance(ground, round) }
+    }
+}
+
+/// One after the other, on the only thread there is.
+pub layer Workers.Alone: Workers {
+    fn width() -> u64 { 1 }
+    fn advance(mut racers: [Racer], ground: clok.program.Program, round: Round) {
+        for racer in mut racers { racer.advance(ground, round) }
+    }
+}

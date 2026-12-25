@@ -38,7 +38,7 @@ pub fn Session.new(message_limit: u32, options: OutputOptions) -> Session {
 }
 
 /// Reads all files that were added to the loader.
-pub fn Session.read(mut session: Session) -> Failure needs { std.sys.Fs, std.sys.Env } {
+pub fn Session.read(mut session: Session) -> Failure needs { ProgramFiles, std.sys.Env } {
     let is_done = session.loader.read(mut session.grounder.context, mut session.input)
     if session.grounder.context.messages.is_exhausted { return .TooManyMessages }
     if !is_done { return .Script }

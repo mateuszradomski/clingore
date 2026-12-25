@@ -1,20 +1,6 @@
 /// One call of the solver after the other, with what it reports.
 namespace clok.run
 
-/// The processor time of this process.
-pub service ProcessClock {
-    fn used_ns() -> u64
-}
-
-pub extern service SystemProcessClock {
-    /// In microseconds.
-    fn used() -> i64 = "clock"
-}
-
-pub layer ProcessClock.Live: ProcessClock needs { SystemProcessClock } {
-    fn used_ns() -> u64 { std.num.max(SystemProcessClock.used(), 0).to_u64() * 1000 }
-}
-
 fn processor_ns() -> u64 needs { ProcessClock } { ProcessClock.used_ns() }
 
 /// How many decisions pass between two looks at the clock and for signals.
@@ -85,7 +71,7 @@ pub fn Run.deadline_ns(run: Run) -> u64 {
 /// Solves the program and reports everything about that, after `begin_call`. Whether nothing stopped it, so that there
 /// may be another call.
 pub fn Run.call(mut run: Run, ground: clok.program.Program) -> bool
-    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, ProcessClock, Workers } fails { RunError } {
     let prepare_ns = std.sys.Clock.now()
     run.reporter.phase("Reading", prepare_ns - run.call_start_ns)
     run.solving = clok.solve.Solving.start(ground, run.options.solve)
@@ -118,22 +104,32 @@ fn Run.skip_call(mut run: Run) needs { std.sys.Clock, ProcessClock } {
     run.reporter.end_call(run.solving, clok.program.Program.new(), summary)
 }
 
-/// Solves until the end, a signal or the time limit. Without a watcher, signals just end the process.
-fn Run.watch(mut run: Run, ground: clok.program.Program, mut summary: CallSummary) -> u32
-    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { RunError } {
+/// Without a watcher, signals just end the process. Nothing if there are no signals here.
+fn watch_signals() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } fails { RunError } {
     let watcher = std.sys.Signals.open([.Int, .Term, .Hup, .Quit, .Usr1, .Usr2]) catch {
+        std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ENOSYS => return .None
         std.sys.IoError { kind, .. } => fail RunError { message: "can not watch for signals: $kind" }
     }
-    let result = try run.search(ground, watcher, mut summary)
-    std.sys.Signals.close(move watcher) catch {
-        std.sys.IoError { .. } => print_warning("signals could not be reset")
+    .Some(move watcher)
+}
+
+/// Solves until the end, a signal or the time limit.
+fn Run.watch(mut run: Run, ground: clok.program.Program, mut summary: CallSummary) -> u32
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, Workers } fails { RunError } {
+    let watching = watch_signals()?
+    let result = try run.search(ground, watching, mut summary)
+    match move watching {
+        .Some(watcher) => std.sys.Signals.close(move watcher) catch {
+            std.sys.IoError { .. } => print_warning("signals could not be reset")
+        }
+        .None => {}
     }
     result?
 }
 
 /// Why it stopped.
-fn Run.search(mut run: Run, ground: clok.program.Program, watcher: std.sys.SignalWatcher, mut summary: CallSummary) -> u32
-    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { RunError } {
+fn Run.search(mut run: Run, ground: clok.program.Program, watching: Option<std.sys.SignalWatcher>, mut summary: CallSummary) -> u32
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, Workers } fails { RunError } {
     let start_ns = std.sys.Clock.now()
     let last_ns = start_ns
     let stopped = if start_ns >= run.deadline_ns() { STOPPED_BY_TIME } else { run.stop_pending }
@@ -148,19 +144,22 @@ fn Run.search(mut run: Run, ground: clok.program.Program, watcher: std.sys.Signa
             run.report_model(ground)
         }
         if event == clok.solve.EVENT_END {
-            if has_signal(watcher) { run.stop_pending = STOPPED_BY_SIGNAL }
+            if has_signal(watching) { run.stop_pending = STOPPED_BY_SIGNAL }
             break
         }
         if event == clok.solve.EVENT_PROGRESS { run.reporter.progress(run.solving, ground, run.solving.is_updated) }
         if event == clok.solve.EVENT_PAUSE && !run.race.is_on() { run.start_race_if_due(ground) }
         run.flush_or_fail()?
+        if run.race.is_decided() { continue }
         if now_ns >= run.deadline_ns() { stopped = STOPPED_BY_TIME }
         // Looking for signals is a system call, which takes longer than finding a model of an easy program.
         let is_signal_due = event != clok.solve.EVENT_MODEL || run.solving.models_len % MODELS_PER_SIGNAL_CHECK == 0
-        if is_signal_due && has_signal(watcher) { stopped = STOPPED_BY_SIGNAL }
+        if is_signal_due && has_signal(watching) { stopped = STOPPED_BY_SIGNAL }
     }
     if run.race.is_on() {
         assert stopped != STOPPED_NOT
+        if run.race.is_optimizing { run.race.find_news() }
+        if run.race.has_news { run.report_model(ground) }
         run.end_race(run.race.best)
     }
     if stopped != STOPPED_NOT {
@@ -173,7 +172,8 @@ fn Run.search(mut run: Run, ground: clok.program.Program, watcher: std.sys.Signa
     stopped
 }
 
-fn has_signal(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+fn has_signal(watching: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals } {
+    let .Some(watcher) = watching else { return false }
     let signal = std.sys.Signals.try_recv(watcher) catch {
         std.sys.IoError { .. } => .None
     }

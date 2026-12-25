@@ -1,0 +1,18 @@
+/// The files that a program is made of.
+namespace clok.ground
+
+pub service ProgramFiles {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError }
+    /// What the file is called whichever way one gets to it. Nothing if it does not exist.
+    fn canonical(path: str) -> Option<str>
+}
+
+pub layer ProgramFiles.Live: ProgramFiles needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { std.sys.Fs.read(path)? }
+    fn canonical(path: str) -> Option<str> {
+        let is_there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+        if !is_there { return .None }
+        let resolved = std.path.resolve(path) catch { std.sys.IoError { .. } => return .None }
+        .Some(resolved)
+    }
+}

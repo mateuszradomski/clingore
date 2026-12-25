@@ -1,4 +1,4 @@
-import { brotliDecompressSync } from 'node:zlib'
+import { compile } from './compile.js'
 import { wasmBrotliBase64 } from './module.js'
 
 /** Blood wants a power of two. Bytes would do with 1. */
@@ -63,7 +63,7 @@ function ask(name, source, ...settings) {
   if (typeof source !== 'string') throw new TypeError('clok: the source has to be a string.')
   // Encoding would replace half a surrogate pair, and so change the program.
   if (!source.isWellFormed()) throw new TypeError('clok: the source is not well-formed Unicode.')
-  wasmModule ??= new WebAssembly.Module(brotliDecompressSync(Buffer.from(wasmBrotliBase64, 'base64url')))
+  wasmModule ??= compile(wasmBrotliBase64)
   exports ??= new WebAssembly.Instance(wasmModule, {}).exports
   let texts
   try {

@@ -24,10 +24,10 @@ jobs:
 
       # Without paths it also has advice for the packages.
       - name: Lint
-        run: blood lint src tests
+        run: blood lint src tests npm/runner/src
 
       - name: Find dead code
-        run: blood lint --dead --entry clok.main --entry clok.wasm.format_into --entry clok.wasm.lint_into src
+        run: blood lint --dead --entry clok.main --entry clok.wasm.format_into --entry clok.wasm.lint_into --entry clok_runner.run_arguments src npm/runner/src
 
       # With GNU ld, Blood 0.0.19 cannot link a development test build.
       - name: Test

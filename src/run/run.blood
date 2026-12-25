@@ -18,7 +18,7 @@ fn print_warning(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(
 
 /// Returns the exit status.
 pub fn run(arguments: Vec<str>) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, std.tasks.Tasks } {
+    needs { clok.ground.ProgramFiles, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } {
     try { run_options(arguments)? } catch {
         UsageError { message, exit, has_hint } => {
             print_error(message)
@@ -33,7 +33,7 @@ pub fn run(arguments: Vec<str>) -> u8
 }
 
 fn run_options(arguments: Vec<str>) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { UsageError, std.sys.IoError } {
+    needs { clok.ground.ProgramFiles, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } fails { UsageError, std.sys.IoError } {
     let options = RunOptions.parse(arguments)?
     if options.help_level > 0 || options.shows_version || options.shows_presets {
         std.sys.Stdio.write_out(std.bytes.of_str(information(options)))?
@@ -58,7 +58,7 @@ fn run_options(arguments: Vec<str>) -> u8
     run.exit_status()
 }
 
-fn read_ground_input(inputs: Vec<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { UsageError } {
+fn read_ground_input(inputs: Vec<str>) -> Vec<u8> needs { clok.ground.ProgramFiles, std.sys.Stdio } fails { UsageError } {
     let name = if inputs.is_empty() { "-" } else { inputs[0] }
     let input = read_input(name) catch {
         std.sys.IoError { .. } => fail UsageError { message: "Can not read from '$name'!", exit: EXIT_NO_RUN }
@@ -70,10 +70,7 @@ fn read_ground_input(inputs: Vec<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.St
         fail UsageError { message: "unsupported input format, 'asp' expected", exit: EXIT_NO_RUN }
     }
     for i in 1..inputs.len() {
-        let is_found = std.sys.Fs.exists(inputs[i]) catch {
-            std.sys.IoError { .. } => false
-        }
-        if !is_standard_input(inputs[i]) && !is_found {
+        if !is_standard_input(inputs[i]) && clok.ground.ProgramFiles.canonical(inputs[i]).is_none() {
             fail UsageError { message: "'${inputs[i]}': could not open input file!", exit: EXIT_NO_RUN }
         }
     }
@@ -85,8 +82,8 @@ fn is_space(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte == '\n' || b
 pub fn is_standard_input(name: str) -> bool { name == "-" || name == "stdin" }
 
 /// Everything in a file, or in the standard input.
-pub fn read_input(name: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if !is_standard_input(name) { return std.sys.Fs.read(name)? }
+pub fn read_input(name: str) -> Vec<u8> needs { clok.ground.ProgramFiles, std.sys.Stdio } fails { std.sys.IoError } {
+    if !is_standard_input(name) { return clok.ground.ProgramFiles.read(name)? }
     let bytes = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut bytes)? > 0 {}
     bytes.into_vec()
@@ -94,7 +91,7 @@ pub fn read_input(name: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fail
 
 /// `--mode=clasp`: one step after the other from input in the `aspif` format.
 fn solve_ground(mut run: Run, input: Vec<u8>)
-    needs { std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } fails { RunError } {
     let program = clok.program.Program.new()
     let reader = clok.program.AspifReader {}
     let has_more = true

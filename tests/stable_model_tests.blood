@@ -261,14 +261,18 @@ priv layer StoppedClock: ProcessClock {
     fn used_ns() -> u64 { 0 }
 }
 
+priv layer OneFile(source: str): clok.ground.ProgramFiles {
+    fn read(_path: str) -> Vec<u8> { std.bytes.of_str(source) }
+    fn canonical(path: str) -> Option<str> { .Some(path.clone()) }
+}
+
 /// All that `clok run` prints for a program.
 fn output_of(source: str, options: str) -> str {
     let arguments: Vec<str> = ["/program.lp"]
     for option in options.split(" ") { if !option.is_empty() { arguments.push(option.clone()) } }
-    provide { std.sys.Clock.Fixed, std.sys.Signals.Test, std.sys.Env.Test, StoppedClock, std.tasks.Tasks.Deterministic } {
-        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.Clock.Fixed, std.sys.Signals.Test, std.sys.Env.Test, StoppedClock, Workers.Alone } {
+        provide { OneFile(source), std.sys.Stdio.Capture } {
             let text: Option<str> = try {
-                std.sys.Fs.write("/program.lp", std.bytes.of_str(source))?
                 let _ = run(arguments)
                 "${std.sys.Stdio.Capture.stdout_text()?}${std.sys.Stdio.Capture.stderr_text()?}"
             }

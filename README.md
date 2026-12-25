@@ -70,7 +70,7 @@ Directory searches skip hidden directories, `node_modules` and symbolic links.
 
 ### From JavaScript
 
-`npm/` is a package for Node with clok as WebAssembly, a download of 93 KB. It takes strings and reads no files:
+`npm/` is a package for Node with clok as WebAssembly, a download of 0.6 MB. It takes strings and reads no files:
 
 ```js
 import { format, lint } from '@mradomski/clok'
@@ -89,6 +89,22 @@ prints. `format` throws a `ClokError` with `diagnostics` when the source does no
 judged, `programObstacle` says why. No `clok.json` is read; the options have the same names:
 `format(source, { lineWidth: 100 })`, `lint(source, { rules: { unusedVariable: 'off' } })`. `path` names the source in
 messages. `npm/index.d.ts` has the types.
+
+The solver is a module of its own, and only those who import it load it:
+
+```js
+import { run, solve } from '@mradomski/clok/run'
+
+solve('1 { a(1..n) }. #minimize { X : a(X) }.', { arguments: ['-c', 'n=3', '--time-limit=10'] })
+// { isSatisfiable: true, isComplete: true, answers: [..., { atoms: ['a(1)'], costs: [1] }], messages: '' }
+
+// The command line. Files come from `files`, also those that are included.
+run(['queens.lp', '0'], { files: { 'queens.lp': source } }) // { exitStatus, output, messages }
+```
+
+`solve` looks for one answer unless `arguments` says otherwise (`'0'`: all), and throws a `ClokError` with clingo's messages when
+the program is wrong. Both block until they are done, so give a `--time-limit` or use a worker. Each run has up to 4 GB of
+memory. It prints exactly what the binary prints, only the times are others. `npm/run.d.ts` has the types.
 
 ## Configure
 
@@ -375,10 +391,10 @@ What a valid program means is the same. This is different:
 - **Incremental programs are solved from the start in each step.** The answers are the same, the first one that is found
   can be another one, what was learnt in earlier steps is lost, and `--stats` has other numbers.
 - **Long searches get help.** The search begins in the same steps as clingo's. If it has not ended after about 25 ms, up to
-  three searches with other strategies join on other threads, and the first to finish wins. So the first answer, the
+  three searches with other strategies join, and the first to finish wins. So the first answer, the
   answers on the way to an optimum and `--stats` can differ from clingo's, but not which answers there are or what the
-  optimum is. First means the least work, not the least time: the same command always prints the same answer on
-  machines with at least four threads.
+  optimum is. First means the least work, not the least time, so the same command always prints the same answer. With fewer
+  than four threads the searches take turns.
   - `--legacy` searches alone, in the steps of clingo.
   - `--parallel-mode=<n>` sets how many search at once, up to 6. More than 4 seldom help, because they slow each other down.
   - With an option for the strategy, such as `--configuration` or `--heuristic`, there is only that search.
@@ -395,15 +411,18 @@ clock:
 
 | | clingo | clok | `clok run --legacy` |
 | --- | --- | --- | --- |
-| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.24 MB, linter and formatter included | |
+| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.26 MB, linter and formatter included | |
 | Compressed with gzip | 1.83 MB; 2.23 MB | 1.16 MB | |
 | A program with one fact | 1.7 ms | 1.0 ms | |
-| 23 public programs that take clingo 0.25 to 3 s | 26.4 s | 8.1 s | 18.7 s |
-| Times as fast, geometric mean | | 4.6 | 2.1 |
+| 23 public programs that take clingo 0.25 to 3 s | 26.4 s | 8.0 s | 18.5 s |
+| Times as fast, geometric mean | | 4.8 | 2.3 |
 
 A single program is between 0.53 and 30 times as fast. All that mostly ground are faster, by up to 16 times where an equality picks
 from many atoms. Of the searches those with costs gain most. Where the strategy of clingo is the best one, a race is up to
-three times as slow as `--legacy`, because the searches share the caches.
+three times as slow as `--legacy`, because the searches share the caches, and with one thread up to about five times. Even with
+one it pays off: of 49 other hard programs a race solved 16 within 4 s, and a single search 10.
+
+As WebAssembly in Node, on one thread, the 23 programs take 21.9 s, 2.2 times as fast as native clingo in the mean.
 
 Memory is 1.6 times that of clingo in the mean and up to 4.4 times, because of the searches side by side and of huge pages.
 With `--legacy` it is 1.3 and up to 2 times.
@@ -445,8 +464,9 @@ blood pkg fetch                                      # Blood's `verify`, only fo
 blood build --opt 2 --strip-blame                    # writes ./clok
 blood test --release
 blood check
-blood lint src tests
-blood lint --dead --entry clok.main --entry clok.wasm.format_into --entry clok.wasm.lint_into src    # what nothing uses
+blood lint src tests npm/runner/src
+blood lint --dead --entry clok.main --entry clok.wasm.format_into --entry clok.wasm.lint_into \
+  --entry clok_runner.run_arguments src npm/runner/src    # what nothing uses
 ```
 
 `--strip-blame` makes the binary 0.64 MB smaller, but then a crash does not name the function and line. Build without it to
@@ -457,13 +477,13 @@ where they are when Blood does not find them:
 
 ```sh
 cd npm
-npm run build                                        # writes module.js
+npm run build                                        # writes module.js and runner-module.js
 npm test
 npm publish                                          # does both again first
 ```
 
-`module.js` has the build in it as base64, so nothing is read from the disk. It is compressed with Brotli before that; the
-other way around the package would be twice as large. For its size also matters what `src/wasm` uses of `std`: to read
+These have the builds in them as base64, so nothing is read from the disk. They are compressed with Brotli before that; the
+other way around the package would be twice as large. For the size of the first also matters what `src/wasm` uses of `std`: to read
 settings from JSON took 17 KB of 125.
 
 Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test build.
@@ -501,6 +521,7 @@ races, memory errors and leaks, and tries more random programs.
 | `src/cli` | Options, configuration, files, diffs |
 | `src/wasm` | What the WebAssembly build exports; answers in JSON |
 | `npm` | The JavaScript around it, with its types and tests |
+| `npm/runner` | `clok run` for WebAssembly, with files, output and clock from JavaScript. A package of its own, because only it may have undefined symbols |
 
 `Parser.next_statement` adds one statement to the tree, which keeps every token and comment with its
 position; `clok.syntax.parse` reads a whole program. Formatter and linter take one statement at a time

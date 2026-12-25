@@ -98,13 +98,9 @@ priv fn read_stdin() -> Vec<u8> needs { std.sys.Stdio } {
     std.bytes.Bytes.into_vec(move bytes)
 }
 
-/// What the file is called whichever way one gets to it. Nothing if it does not exist.
-priv fn canonical_path(directory: str, name: str) -> Option<str> needs { std.sys.Fs } {
+priv fn canonical_path(directory: str, name: str) -> Option<str> needs { ProgramFiles } {
     let path = if directory.len() == 0 { name.clone() } else { "$directory/$name" }
-    let is_there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
-    if !is_there { return .None }
-    let resolved = std.path.resolve(path) catch { std.sys.IoError { .. } => return .None }
-    .Some(resolved)
+    ProgramFiles.canonical(path)
 }
 
 priv struct FoundFile {
@@ -113,7 +109,7 @@ priv struct FoundFile {
 }
 
 /// Looks for an included file: from here, from where the including file is, and in `CLINGOPATH`.
-priv fn find_file(name: str, including: str) -> Option<FoundFile> needs { std.sys.Fs, std.sys.Env } {
+priv fn find_file(name: str, including: str) -> Option<FoundFile> needs { ProgramFiles, std.sys.Env } {
     let directories: Vec<str> = [""]
     if !name.starts_with("/") {
         let parent = std.path.parent(including) catch { NotFound => "." }
@@ -152,7 +148,7 @@ pub fn Loader.add_file(
     mut loader: Loader
     mut context: Context
     path: str
-) needs { std.sys.Fs, std.sys.Stdio } {
+) needs { ProgramFiles, std.sys.Stdio } {
     let location = context.named_location("<cmd>")
     let canonical: Option<str> = if path == "-" { .Some("-") } else { canonical_path("", path) }
     let .Some(known) = canonical else {
@@ -165,7 +161,7 @@ pub fn Loader.add_file(
     }
     let text = if path == "-" { read_stdin() } else {
         // A directory can be opened, but there is nothing in it.
-        std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+        ProgramFiles.read(path) catch { std.sys.IoError { .. } => [] }
     }
     loader.files.push(context.open_text(path, text, 0))
 }
@@ -196,7 +192,7 @@ priv fn Loader.include(
     including: str
     name: str
     location: Location
-) -> bool needs { std.sys.Fs, std.sys.Env } {
+) -> bool needs { ProgramFiles, std.sys.Env } {
     let .Some(found) = find_file(name, including) else {
         context.report_file(.Error, location, ": error: file could not be opened", name)
         return false
@@ -205,7 +201,7 @@ priv fn Loader.include(
         context.report_file(.FileIncluded, location, ": warning: already included file", name)
         return false
     }
-    let text = std.sys.Fs.read(found.path) catch { std.sys.IoError { .. } => [] }
+    let text = ProgramFiles.read(found.path) catch { std.sys.IoError { .. } => [] }
     loader.files.push(context.open_text(found.path, text, 0))
     true
 }
@@ -234,7 +230,7 @@ pub fn Loader.read(
     mut loader: Loader
     mut context: Context
     mut program: InputProgram
-) -> bool needs { std.sys.Fs, std.sys.Env } {
+) -> bool needs { ProgramFiles, std.sys.Env } {
     while loader.files.try_pop() is .Some(file) {
         if file.is_at_block {
             let start = Location { file: file.reader.file, start: 0, end: 0 }
