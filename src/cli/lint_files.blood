@@ -2,7 +2,7 @@
 namespace clok.cli
 
 /// How one file did. Runs on any thread, so the result has all there is to print.
-priv enum LintReport {
+enum LintReport {
     Checked { text: std.bytes.Bytes, error_count: u64, warning_count: u64 }
     /// The file could not be read.
     Failed { message: str }
@@ -65,9 +65,9 @@ priv fn lint_tasks(tasks: Vec<LintTask>, settings: LintSettings, mut totals: Lin
     let start: u64 = 0
     while start < tasks.len() {
         let end = std.num.min(start + BATCH_FILES_MAX, tasks.len())
-        let reports = std.tasks.par_map_dynamic(tasks.view_of()[start..end], 1, |task| lint_file(task, settings))
+        let reports = run_tasks(end - start, 1, |index| .Linted(lint_file(tasks[start + index], settings)))
         assert reports.len() == end - start
-        for report in reports { print_report(report, mut totals)? }
+        for result in reports { if result is .Linted(report) { print_report(report, mut totals)? } }
         start = end
     }
 }
