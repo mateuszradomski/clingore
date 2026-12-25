@@ -1,6 +1,6 @@
 /// Asks rules about how a statement is built: its literals, terms, aggregates and weights, and the statement
 /// as a whole.
-namespace clok.lint
+namespace clingore.lint
 
 /// What the rules that are on look at. Nothing else is collected.
 @derive(Copy)
@@ -47,7 +47,7 @@ pub fn Structure.new() -> Structure {
     }
 }
 
-pub fn Linter.judge_structure(mut l: Linter, job: Job, mut tree: clok.syntax.Tree, statement: TokenRange) {
+pub fn Linter.judge_structure(mut l: Linter, job: Job, mut tree: clingore.syntax.Tree, statement: TokenRange) {
     // Most programs are mostly facts, and there is little to ask about those.
     let is_plain_fact = is_fact(tree)
     let has_terms = l.structure.needs.terms && has_calculation(tree)
@@ -58,13 +58,13 @@ pub fn Linter.judge_structure(mut l: Linter, job: Job, mut tree: clok.syntax.Tre
     for index in 0..l.structure_rules.len() { l.judge_structure_rule(job, tree, l.structure_rules[index].to_u64()) }
 }
 
-priv fn is_fact(tree: clok.syntax.Tree) -> bool {
+priv fn is_fact(tree: clingore.syntax.Tree) -> bool {
     let count = tree.extents.len()
     assert count > 0
     count > 1 && tree.extents[count - 1].kind is .Rule && tree.extents[count - 2].kind is .PredicateLiteral
 }
 
-priv fn Structure.read(mut s: Structure, source: [u8], tree: clok.syntax.Tree, has_terms: bool) {
+priv fn Structure.read(mut s: Structure, source: [u8], tree: clingore.syntax.Tree, has_terms: bool) {
     s.terms.clear()
     s.aggregates.clear()
     s.elements.clear()
@@ -94,7 +94,7 @@ priv fn Structure.read(mut s: Structure, source: [u8], tree: clok.syntax.Tree, h
 }
 
 /// Facts are data, and there may be millions: remembering them all is not worth it.
-priv fn Structure.compare_with_earlier(mut s: Structure, source: [u8], tree: clok.syntax.Tree, statement: TokenRange) {
+priv fn Structure.compare_with_earlier(mut s: Structure, source: [u8], tree: clingore.syntax.Tree, statement: TokenRange) {
     match tree.nodes[tree.nodes.len() - 1].kind {
         .ProgramStatement => s.history.clear()
         // clingo itself complains about these, or they are not about the program.
@@ -106,7 +106,7 @@ priv fn Structure.compare_with_earlier(mut s: Structure, source: [u8], tree: clo
     }
 }
 
-priv fn Linter.judge_structure_rule(mut l: Linter, job: Job, tree: clok.syntax.Tree, rule: u64) {
+priv fn Linter.judge_structure_rule(mut l: Linter, job: Job, tree: clingore.syntax.Tree, rule: u64) {
     match job.rules[rule].for_each {
         .Literal { when, say } => {
             for index in 0..l.structure.literals.all.len() {
@@ -155,6 +155,6 @@ priv fn Linter.judge_structure_rule(mut l: Linter, job: Job, tree: clok.syntax.T
     }
 }
 
-priv fn Linter.report_at(mut l: Linter, job: Job, tree: clok.syntax.Tree, rule: u64, range: TokenRange, problem: Problem) {
+priv fn Linter.report_at(mut l: Linter, job: Job, tree: clingore.syntax.Tree, rule: u64, range: TokenRange, problem: Problem) {
     if !l.suppressions.silences(rule) { l.report(job.rules[rule], range.span(tree), problem) }
 }

@@ -1,5 +1,5 @@
 /// Restarts that depend on the search: when recent conflict clauses are worse than usual.
-namespace clok.solve
+namespace clingore.solve
 
 const LIMIT_BY_LBD: u32 = 0
 const LIMIT_BY_LEVEL: u32 = 1

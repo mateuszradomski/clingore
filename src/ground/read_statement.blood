@@ -1,5 +1,5 @@
 /// Adds the statements of the syntax tree to the input program.
-namespace clok.ground
+namespace clingore.ground
 
 /// What a statement asks for that the reader can not do on its own.
 pub enum Request {
@@ -18,13 +18,13 @@ priv struct StatementNodes {
     annotation: u32
 }
 
-priv fn nodes_of(tree: clok.syntax.Tree) -> StatementNodes {
+priv fn nodes_of(tree: clingore.syntax.Tree) -> StatementNodes {
     let root = tree.nodes.len().to_u32() - 1
     let nodes = StatementNodes {
-        root, first: tree.node(root).first_child, body: clok.syntax.NONE, annotation: clok.syntax.NONE
+        root, first: tree.node(root).first_child, body: clingore.syntax.NONE, annotation: clingore.syntax.NONE
     }
     let child = nodes.first
-    while child != clok.syntax.NONE {
+    while child != clingore.syntax.NONE {
         if tree.node(child).kind is .Body { nodes.body = child }
         if tree.node(child).kind is .Annotation { nodes.annotation = child }
         child = tree.node(child).next_sibling
@@ -32,11 +32,11 @@ priv fn nodes_of(tree: clok.syntax.Tree) -> StatementNodes {
     nodes
 }
 
-priv fn token_text(tree: clok.syntax.Tree, source: [u8], token: u32) -> [u8] from { source } {
-    clok.syntax.text_of(source, tree.token(token).span)
+priv fn token_text(tree: clingore.syntax.Tree, source: [u8], token: u32) -> [u8] from { source } {
+    clingore.syntax.text_of(source, tree.token(token).span)
 }
 
-priv fn read_signature(mut symbols: Symbols, tree: clok.syntax.Tree, source: [u8], index: u32) -> Signature {
+priv fn read_signature(mut symbols: Symbols, tree: clingore.syntax.Tree, source: [u8], index: u32) -> Signature {
     assert tree.node(index).kind is .Signature
     let token = tree.node(index).token_start
     let is_negative = tree.token(token).kind is .Minus
@@ -53,7 +53,7 @@ priv struct Weighted {
     priority: TermId
 }
 
-priv fn Reader.read_weighted(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Weighted {
+priv fn Reader.read_weighted(reader: Reader, mut context: Context, tree: clingore.syntax.Tree, index: u32) -> Weighted {
     let location = reader.location(tree, index)
     let node = tree.node(index)
     if !(node.kind is .PriorityTerm) {
@@ -67,7 +67,7 @@ priv fn Reader.read_weighted(reader: Reader, mut context: Context, tree: clok.sy
 priv fn Reader.read_weighted_tuple(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     list: u32
     is_maximized: bool
 ) -> Vec<TermId> {
@@ -79,7 +79,7 @@ priv fn Reader.read_weighted_tuple(
     }
     let terms: Vec<TermId> = [weighted.weight, weighted.priority]
     let child = tree.node(first).next_sibling
-    while child != clok.syntax.NONE {
+    while child != clingore.syntax.NONE {
         terms.push(reader.term(child))
         child = tree.node(child).next_sibling
     }
@@ -115,14 +115,14 @@ priv fn Reader.read_optimize(
     reader: Reader
     mut context: Context
     mut program: InputProgram
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     nodes: StatementNodes
 ) {
     let is_maximized = tree.token(tree.node(nodes.root).token_start).kind is .KeywordMaximize
     let first = tree.node(nodes.first).first_child
     let element = first
-    while element != clok.syntax.NONE {
+    while element != clingore.syntax.NONE {
         // The rule for a list in gringo's grammar makes each location start at the first element.
         let location = reader.location(tree, first).to(reader.location(tree, element))
         let list = tree.node(element).first_child
@@ -138,12 +138,12 @@ priv fn Reader.read_edges(
     mut reader: Reader
     mut context: Context
     mut program: InputProgram
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     nodes: StatementNodes
 ) {
     let pair = tree.node(nodes.first).first_child
-    while pair != clok.syntax.NONE {
+    while pair != clingore.syntax.NONE {
         reader.read_terms(mut context, tree, source, false)
         let terms = reader.terms_in(tree, pair)
         assert terms.len() == 2
@@ -158,12 +158,12 @@ priv fn Reader.read_show(
     reader: Reader
     mut context: Context
     mut program: InputProgram
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     nodes: StatementNodes
 ) {
     let location = reader.location(tree, nodes.root)
-    if nodes.first == clok.syntax.NONE {
+    if nodes.first == clingore.syntax.NONE {
         program.shown.add(location, Signature { name: STRING_EMPTY, arity: 0, is_negative: false })
         return
     }
@@ -176,7 +176,7 @@ priv fn Reader.read_show(
 }
 
 /// The atom of `#external`, `#project` and `#heuristic`.
-priv fn Reader.directive_atom(reader: Reader, tree: clok.syntax.Tree, index: u32) -> TermId {
+priv fn Reader.directive_atom(reader: Reader, tree: clingore.syntax.Tree, index: u32) -> TermId {
     assert tree.node(index).kind is .PredicateLiteral
     reader.term(tree.node(index).first_child)
 }
@@ -185,13 +185,13 @@ priv fn Reader.read_external(
     reader: Reader
     mut context: Context
     mut program: InputProgram
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     nodes: StatementNodes
 ) {
     let location = reader.location(tree, nodes.root)
     let atom = reader.directive_atom(tree, nodes.first)
-    let value = if nodes.annotation == clok.syntax.NONE {
+    let value = if nodes.annotation == clingore.syntax.NONE {
         context.terms.value(constant_symbol(context.symbols.intern("false")), location)
     } else { reader.term(tree.node(nodes.annotation).first_child) }
     let body = reader.read_body(mut context, tree, source, nodes.body)
@@ -202,7 +202,7 @@ priv fn Reader.read_heuristic(
     reader: Reader
     mut context: Context
     mut program: InputProgram
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     nodes: StatementNodes
 ) {
@@ -221,7 +221,7 @@ priv fn Reader.read_project(
     reader: Reader
     mut context: Context
     mut program: InputProgram
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     nodes: StatementNodes
 ) {
@@ -246,13 +246,13 @@ priv fn Reader.read_constant(
     reader: Reader
     mut context: Context
     mut program: InputProgram
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     nodes: StatementNodes
 ) {
     let start = tree.node(nodes.root).token_start
     let is_default = true
-    if nodes.annotation != clok.syntax.NONE {
+    if nodes.annotation != clingore.syntax.NONE {
         is_default = token_text(tree, source, tree.node(nodes.annotation).token_start + 1)[0] == 'd'
     }
     let name = context.symbols.intern(token_text(tree, source, start + 1))
@@ -265,14 +265,14 @@ priv fn Reader.read_block(
     reader: Reader
     mut context: Context
     mut program: InputProgram
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     nodes: StatementNodes
 ) {
     let parameters: Vec<Parameter> = []
-    if nodes.first != clok.syntax.NONE && tree.node(nodes.first).first_child != clok.syntax.NONE {
+    if nodes.first != clingore.syntax.NONE && tree.node(nodes.first).first_child != clingore.syntax.NONE {
         let child = tree.node(tree.node(nodes.first).first_child).first_child
-        while child != clok.syntax.NONE {
+        while child != clingore.syntax.NONE {
             let name = context.symbols.intern(token_text(tree, source, tree.node(child).token_start))
             parameters.push(Parameter { name, location: reader.location(tree, child) })
             child = tree.node(child).next_sibling
@@ -282,7 +282,7 @@ priv fn Reader.read_block(
     program.begin_block(mut context, reader.location(tree, nodes.root), name, parameters)
 }
 
-priv fn read_include(reader: Reader, tree: clok.syntax.Tree, source: [u8], nodes: StatementNodes) -> Request {
+priv fn read_include(reader: Reader, tree: clingore.syntax.Tree, source: [u8], nodes: StatementNodes) -> Request {
     let location = reader.location(tree, nodes.root)
     let token = tree.node(nodes.root).token_start + 1
     let is_builtin = tree.token(token).kind is .Less
@@ -300,7 +300,7 @@ priv fn read_include(reader: Reader, tree: clok.syntax.Tree, source: [u8], nodes
 priv fn Reader.read_theory_operator(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     index: u32
 ) -> TheoryOperator {
@@ -317,7 +317,7 @@ priv fn Reader.read_theory_operator(
 priv fn Reader.read_theory_atom_definition(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     index: u32
 ) -> TheoryAtomDefinition {
@@ -327,7 +327,7 @@ priv fn Reader.read_theory_atom_definition(
     let guard_operators: Vec<StringId> = []
     let guard_terms = STRING_EMPTY
     let list = tree.node(signature).next_sibling
-    if list != clok.syntax.NONE {
+    if list != clingore.syntax.NONE {
         let token = tree.node(list).token_start + 1
         while token + 1 < tree.node(list).token_end {
             guard_operators.push(context.symbols.intern(token_text(tree, source, token)))
@@ -351,7 +351,7 @@ priv fn Reader.read_theory(
     reader: Reader
     mut context: Context
     mut program: InputProgram
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     nodes: StatementNodes
 ) {
@@ -360,7 +360,7 @@ priv fn Reader.read_theory(
     let atoms: Vec<TheoryAtomDefinition> = []
     let term_nodes: Vec<TheoryTermDefinition> = []
     let child = tree.node(nodes.first).first_child
-    while child != clok.syntax.NONE {
+    while child != clingore.syntax.NONE {
         if tree.node(child).kind is .TheoryAtomDefinition {
             atoms.push(reader.read_theory_atom_definition(mut context, tree, source, child))
         } else {
@@ -369,7 +369,7 @@ priv fn Reader.read_theory(
                 name: context.symbols.intern(token_text(tree, source, tree.node(child).token_start))
             }
             let operator = tree.node(tree.node(child).first_child).first_child
-            while operator != clok.syntax.NONE {
+            while operator != clingore.syntax.NONE {
                 let read = reader.read_theory_operator(mut context, tree, source, operator)
                 context.add_theory_operator(mut definition, read)
                 operator = tree.node(operator).next_sibling
@@ -387,7 +387,7 @@ priv fn Reader.read_rule(
     reader: Reader
     mut context: Context
     mut program: InputProgram
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     nodes: StatementNodes
 ) {
@@ -405,7 +405,7 @@ pub fn Reader.read_statement(
     mut reader: Reader
     mut context: Context
     mut program: InputProgram
-    mut tree: clok.syntax.Tree
+    mut tree: clingore.syntax.Tree
     source: [u8]
 ) -> Request {
     if reader.read_fact(mut context.symbols, tree, source) is .Some(fact) {

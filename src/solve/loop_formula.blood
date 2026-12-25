@@ -3,7 +3,7 @@
 /// A block starts with five words: the info, where the shared literals end, the size with both of the sentinels, flags,
 /// and the index of a literal that may satisfy the constraint. Then come `true`, the active atom, the other literals of
 /// the clause, `true`, and all atoms. Flagged literals of the clause are watched.
-namespace clok.solve
+namespace clingore.solve
 
 const LOOP_INFO: u32 = 0
 const LOOP_END: u32 = 1

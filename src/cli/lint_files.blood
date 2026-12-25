@@ -1,5 +1,5 @@
-/// `clok lint`: reads, lints and reports. Never writes.
-namespace clok.cli
+/// `clingore lint`: reads, lints and reports. Never writes.
+namespace clingore.cli
 
 /// How one file did. Runs on any thread, so the result has all there is to print.
 enum LintReport {
@@ -18,9 +18,9 @@ priv struct LintTotals {
 
 /// What all threads look at while they lint.
 priv struct LintSettings {
-    levels: clok.lint.Levels
-    palette: clok.diagnostic.Palette
-    programs: Vec<clok.lint.Program>
+    levels: clingore.lint.Levels
+    palette: clingore.diagnostic.Palette
+    programs: Vec<clingore.lint.Program>
 }
 
 /// A file to lint, with the indices of the programs it belongs to.
@@ -73,7 +73,7 @@ priv fn lint_tasks(tasks: Vec<LintTask>, settings: LintSettings, mut totals: Lin
 }
 
 /// Silence about a program must not look like praise.
-priv fn obstacles_text(programs: Vec<clok.lint.Program>, config_path: str) -> str {
+priv fn obstacles_text(programs: Vec<clingore.lint.Program>, config_path: str) -> str {
     let text: str = ""
     for index in 0..programs.len() {
         if programs[index].obstacle is .Some(obstacle) {
@@ -100,23 +100,23 @@ priv fn print_report(report: LintReport, mut totals: LintTotals) needs { std.sys
 
 priv fn lint_file(task: LintTask, settings: LintSettings) -> LintReport needs { std.sys.Fs } {
     let input = std.sys.Fs.read(task.path) catch {
-        std.sys.IoError { kind, .. } => return .Failed("clok: ${task.path}: $kind")
+        std.sys.IoError { kind, .. } => return .Failed("clingore: ${task.path}: $kind")
     }
-    if clok.format.is_normal(input) { return lint_source(task, input, settings) }
-    let normalized = clok.format.copy_of(input)
-    clok.format.normalize(mut normalized)
+    if clingore.format.is_normal(input) { return lint_source(task, input, settings) }
+    let normalized = clingore.format.copy_of(input)
+    clingore.format.normalize(mut normalized)
     lint_source(task, normalized.view_of(), settings)
 }
 
 priv fn lint_source(task: LintTask, source: [u8], settings: LintSettings) -> LintReport {
-    let diagnostics = clok.lint.lint(source, settings.levels, settings.programs, task.programs)
+    let diagnostics = clingore.lint.lint(source, settings.levels, settings.programs, task.programs)
     let text = std.bytes.Bytes.new()
     let error_count: u64 = 0
     if diagnostics.len() > 0 {
-        let locator = clok.diagnostic.Locator.new(source)
+        let locator = clingore.diagnostic.Locator.new(source)
         for diagnostic in diagnostics {
             if diagnostic.severity is .Error { error_count += 1 }
-            clok.diagnostic.render(mut text, settings.palette, task.path, source, mut locator, diagnostic)
+            clingore.diagnostic.render(mut text, settings.palette, task.path, source, mut locator, diagnostic)
         }
     }
     LintReport.Checked { text, error_count, warning_count: diagnostics.len() - error_count }

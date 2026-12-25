@@ -1,5 +1,5 @@
-/// The settings of `clok.json`, which the command line and the WebAssembly build have in common.
-namespace clok.config
+/// The settings of `clingore.json`, which the command line and the WebAssembly build have in common.
+namespace clingore.config
 
 priv const LINE_WIDTH_MAX: u64 = 320
 priv const INDENT_WIDTH_MAX: u64 = 16
@@ -19,7 +19,7 @@ pub struct FormatterConfig {
 }
 
 /// `flags` win over `config`, which wins over the defaults.
-pub fn resolve_style(flags: FormatterConfig, config: FormatterConfig) -> clok.pretty.Style fails { ConfigError } {
+pub fn resolve_style(flags: FormatterConfig, config: FormatterConfig) -> clingore.pretty.Style fails { ConfigError } {
     let line_width = flags.line_width ?? config.line_width ?? 80
     let indent_width = flags.indent_width ?? config.indent_width ?? 2
     let indent_style = flags.indent_style.clone() ?? config.indent_style.clone() ?? "space"
@@ -29,18 +29,18 @@ pub fn resolve_style(flags: FormatterConfig, config: FormatterConfig) -> clok.pr
     if indent_width == 0 || indent_width > INDENT_WIDTH_MAX {
         fail ConfigError.Wrong("the indent width must be between 1 and $INDENT_WIDTH_MAX, not $indent_width.")
     }
-    let style: clok.pretty.IndentStyle = if indent_style == "space" {
+    let style: clingore.pretty.IndentStyle = if indent_style == "space" {
         .Space
     } else if indent_style == "tab" {
         .Tab
     } else {
         fail ConfigError.Wrong("the indent style must be `space` or `tab`, not `$indent_style`.")
     }
-    clok.pretty.Style { line_width: line_width.to_u32(), indent_width: indent_width.to_u32(), indent_style: style }
+    clingore.pretty.Style { line_width: line_width.to_u32(), indent_width: indent_width.to_u32(), indent_style: style }
 }
 
-pub fn set_level(mut levels: clok.lint.Levels, name: str, value: str) fails { ConfigError } {
-    let level: clok.lint.Level = if value == "off" {
+pub fn set_level(mut levels: clingore.lint.Levels, name: str, value: str) fails { ConfigError } {
+    let level: clingore.lint.Level = if value == "off" {
         .Off
     } else if value == "warn" {
         .Warn
@@ -58,11 +58,11 @@ priv fn unknown_rule(name: str) -> ConfigError { ConfigError.Wrong("there is no 
 /// last of two equal names.
 pub fn check_rule_names(linter: std.json.Cursor) fails { std.json.Bad, ConfigError } {
     let .Some(rules) = linter.opt_field("rules")? else { return }
-    let known = clok.lint.rules()
+    let known = clingore.lint.rules()
     let names: Map<str, u32> = Map.new()
     while rules.next_field()? is .Some(rule) {
         let name = rule.key_str()?
-        if clok.lint.index_of_rule(known, name) is .None { fail unknown_rule(name) }
+        if clingore.lint.index_of_rule(known, name) is .None { fail unknown_rule(name) }
         if names.contains(name) { fail ConfigError.Wrong("the rule `$name` is listed more than once.") }
         names.insert(name.clone(), 0)
     }

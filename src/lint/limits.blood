@@ -1,6 +1,6 @@
 /// What a statement says about the value of each of its variables. Whatever is not understood counts as
 /// `Unclear`: it may rule out anything.
-namespace clok.lint
+namespace clingore.lint
 
 @derive(Copy)
 pub enum Limit {
@@ -9,13 +9,13 @@ pub enum Limit {
     /// `X = 1` or `X < 5`, and `X + 1`, which has no value for anything else.
     Number
     /// `X = nil`.
-    Symbol(clok.syntax.Span)
+    Symbol(clingore.syntax.Span)
     /// `X != nil`.
-    NotSymbol(clok.syntax.Span)
+    NotSymbol(clingore.syntax.Span)
     /// `X < n`. Depends on whether the name is a `#const`.
-    Below(clok.syntax.Span)
+    Below(clingore.syntax.Span)
     /// `X > n`.
-    Above(clok.syntax.Span)
+    Above(clingore.syntax.Span)
     Unclear
 }
 
@@ -24,7 +24,7 @@ pub enum Limit {
 pub enum Rival {
     Number
     /// A name, which may be a `#const`.
-    Symbol(clok.syntax.Span)
+    Symbol(clingore.syntax.Span)
     /// The variable of this occurrence.
     Variable(u32)
 }
@@ -45,24 +45,24 @@ pub struct Uses {
 }
 
 /// Inside the condition of a head, where it limits only a part of the statement.
-priv const IN_CONDITION: u32 = clok.syntax.NONE - 1
+priv const IN_CONDITION: u32 = clingore.syntax.NONE - 1
 
 pub fn Uses.new() -> Uses { Uses { literals: [], next: [], first: [] } }
 
 /// `variables` have to be resolved.
-pub fn Uses.read(mut u: Uses, tree: clok.syntax.Tree, variables: Variables) {
+pub fn Uses.read(mut u: Uses, tree: clingore.syntax.Tree, variables: Variables) {
     u.literals.clear()
     u.next.clear()
     u.first.clear()
     for _ in 0..variables.occurrences.len() {
-        u.literals.push(clok.syntax.NONE)
-        u.next.push(clok.syntax.NONE)
+        u.literals.push(clingore.syntax.NONE)
+        u.next.push(clingore.syntax.NONE)
     }
-    for _ in 0..variables.slots.len() { u.first.push(clok.syntax.NONE) }
+    for _ in 0..variables.slots.len() { u.first.push(clingore.syntax.NONE) }
     // What is in a body comes after the conditions inside of it, and so has the last word.
     for index in 0..tree.nodes.len() {
         let node = tree.nodes[index]
-        if node.parent == clok.syntax.NONE { continue }
+        if node.parent == clingore.syntax.NONE { continue }
         let is_in_body = tree.node(node.parent).kind is .Body
         if !is_in_body && !(node.kind is .Condition) { continue }
         let mark = if is_in_body { index.to_u32() } else { IN_CONDITION }
@@ -72,7 +72,7 @@ pub fn Uses.read(mut u: Uses, tree: clok.syntax.Tree, variables: Variables) {
     while index > 0 {
         index -= 1
         let slot = variables.occurrences[index].slot
-        if slot == clok.syntax.NONE { continue }
+        if slot == clingore.syntax.NONE { continue }
         u.next[index] = u.first[slot.to_u64()]
         u.first[slot.to_u64()] = index.to_u32()
     }
@@ -84,18 +84,18 @@ pub fn Uses.next_of(u: Uses, occurrence: u32) -> u32 { u.next[occurrence.to_u64(
 
 pub fn Uses.is_in_body(u: Uses, occurrence: u32) -> bool {
     let literal = u.literals[occurrence.to_u64()]
-    literal != clok.syntax.NONE && literal != IN_CONDITION
+    literal != clingore.syntax.NONE && literal != IN_CONDITION
 }
 
 /// What the statement says about the variable, apart from what `judged` is asked about: that this occurrence
 /// is greater than something. Its other side still counts, as in `1 < X < 5`. With `is_calculated` it is
 /// about a calculation, and others do not count either: they fail for the same reason.
 pub fn Uses.limits_of(
-    u: Uses, tree: clok.syntax.Tree, variables: Variables, slot: u32, judged: u32, is_calculated: bool,
+    u: Uses, tree: clingore.syntax.Tree, variables: Variables, slot: u32, judged: u32, is_calculated: bool,
     mut limits: Vec<Limit>,
 ) {
     let index = u.first_of(slot)
-    while index != clok.syntax.NONE {
+    while index != clingore.syntax.NONE {
         let occurrence = variables.occurrences[index.to_u64()]
         let is_skipped = is_calculated && occurrence.wrapping.is_operand
         if !is_skipped { u.add_limits(tree, variables, index, index == judged, mut limits) }
@@ -104,11 +104,11 @@ pub fn Uses.limits_of(
 }
 
 priv fn Uses.add_limits(
-    u: Uses, tree: clok.syntax.Tree, variables: Variables, index: u32, is_judged: bool, mut limits: Vec<Limit>,
+    u: Uses, tree: clingore.syntax.Tree, variables: Variables, index: u32, is_judged: bool, mut limits: Vec<Limit>,
 ) {
     let occurrence = variables.occurrences[index.to_u64()]
     let at = u.literals[index.to_u64()]
-    if at == clok.syntax.NONE {
+    if at == clingore.syntax.NONE {
         if occurrence.wrapping.is_operand && occurrence.scope == SCOPE_STATEMENT { limits.push(.Number) }
         return
     }
@@ -141,7 +141,7 @@ priv fn Uses.add_limits(
 }
 
 /// `term` is in an atom of the body that is not negated.
-priv fn argument_limit(tree: clok.syntax.Tree, term: clok.syntax.Node) -> Limit {
+priv fn argument_limit(tree: clingore.syntax.Tree, term: clingore.syntax.Node) -> Limit {
     let list = tree.node(term.parent)
     if !(list.kind is .TermList) { return .Unclear }
     let brackets = tree.node(list.parent)
@@ -157,7 +157,7 @@ priv fn argument_limit(tree: clok.syntax.Tree, term: clok.syntax.Node) -> Limit 
     let arity: u32 = 0
     let position: u32 = 0
     let child = list.first_child
-    while child != clok.syntax.NONE {
+    while child != clingore.syntax.NONE {
         let node = tree.node(child)
         if node.token_start == term.token_start { position = arity }
         arity += 1
@@ -171,17 +171,17 @@ priv fn argument_limit(tree: clok.syntax.Tree, term: clok.syntax.Node) -> Limit 
 /// `left relation right`, seen from `side`: it is always on the left.
 @derive(Copy)
 priv struct Pair {
-    relation: clok.syntax.TokenKind
-    other: clok.syntax.Node
+    relation: clingore.syntax.TokenKind
+    other: clingore.syntax.Node
 }
 
 /// The pairs of a comparison that `side` is in. `None` when it is not clear which of them has to hold.
-priv fn pairs_of(tree: clok.syntax.Tree, comparison: clok.syntax.Node, side: clok.syntax.Node) -> Option<[Option<Pair>; 2]> {
+priv fn pairs_of(tree: clingore.syntax.Tree, comparison: clingore.syntax.Node, side: clingore.syntax.Node) -> Option<[Option<Pair>; 2]> {
     let is_negated = negations_of(tree, comparison) == 1
     let pairs: [Option<Pair>; 2] = [.None, .None]
     let left = tree.node(comparison.first_child)
     let term_count: u64 = 1
-    while left.next_sibling != clok.syntax.NONE {
+    while left.next_sibling != clingore.syntax.NONE {
         term_count += 1
         if term_count > CHAIN_TERMS_MAX || (is_negated && term_count > 2) { return .None }
         let right = tree.node(left.next_sibling)
@@ -194,7 +194,7 @@ priv fn pairs_of(tree: clok.syntax.Tree, comparison: clok.syntax.Node, side: clo
     .Some(pairs)
 }
 
-priv fn opposite_of(relation: clok.syntax.TokenKind) -> clok.syntax.TokenKind {
+priv fn opposite_of(relation: clingore.syntax.TokenKind) -> clingore.syntax.TokenKind {
     match relation {
         .Equal => .NotEqual
         .NotEqual => .Equal
@@ -206,7 +206,7 @@ priv fn opposite_of(relation: clok.syntax.TokenKind) -> clok.syntax.TokenKind {
     }
 }
 
-priv fn mirrored(relation: clok.syntax.TokenKind) -> clok.syntax.TokenKind {
+priv fn mirrored(relation: clingore.syntax.TokenKind) -> clingore.syntax.TokenKind {
     match relation {
         .Less => .Greater
         .Greater => .Less
@@ -217,7 +217,7 @@ priv fn mirrored(relation: clok.syntax.TokenKind) -> clok.syntax.TokenKind {
 }
 
 priv fn add_comparison_limits(
-    tree: clok.syntax.Tree, comparison: clok.syntax.Node, side: clok.syntax.Node, is_judged: bool,
+    tree: clingore.syntax.Tree, comparison: clingore.syntax.Node, side: clingore.syntax.Node, is_judged: bool,
     mut limits: Vec<Limit>,
 ) {
     let .Some(pairs) = pairs_of(tree, comparison, side) else {
@@ -255,7 +255,7 @@ priv fn add_comparison_limits(
 }
 
 /// What the variable at `occurrence` has to be greater than, when it is one side of a comparison in the body.
-pub fn Uses.rivals_of(u: Uses, tree: clok.syntax.Tree, variables: Variables, occurrence: u32) -> [Option<Rival>; 2] {
+pub fn Uses.rivals_of(u: Uses, tree: clingore.syntax.Tree, variables: Variables, occurrence: u32) -> [Option<Rival>; 2] {
     let rivals: [Option<Rival>; 2] = [.None, .None]
     if !u.is_in_body(occurrence) || variables.occurrences[occurrence.to_u64()].scope != SCOPE_STATEMENT { return rivals }
     let node = tree.node(variables.occurrences[occurrence.to_u64()].node)
@@ -277,7 +277,7 @@ pub fn Uses.rivals_of(u: Uses, tree: clok.syntax.Tree, variables: Variables, occ
 }
 
 /// `-5`, `X + 1`, `1..9`: a number, or nothing at all.
-pub fn is_always_number(tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
+pub fn is_always_number(tree: clingore.syntax.Tree, term: clingore.syntax.Node) -> bool {
     match term.kind {
         .BinaryTerm | .IntervalTerm | .AbsoluteTerm => true
         .ConstantTerm => tree.token(term.token_start).kind is .Number
@@ -291,7 +291,7 @@ pub fn is_always_number(tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool 
 }
 
 /// A term that is only a name or a string.
-priv fn symbol_in(tree: clok.syntax.Tree, term: clok.syntax.Node) -> Option<clok.syntax.Span> {
+priv fn symbol_in(tree: clingore.syntax.Tree, term: clingore.syntax.Node) -> Option<clingore.syntax.Span> {
     let token = tree.token(term.token_start)
     if term.token_end - term.token_start != 1 || !(token.kind is .Identifier | .String) { return .None }
     .Some(token.span)

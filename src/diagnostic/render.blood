@@ -1,5 +1,5 @@
 /// Renders a diagnostic with the source lines around it.
-namespace clok.diagnostic
+namespace clingore.diagnostic
 
 /// Longer lines are cut, so one minified fact file cannot flood the terminal.
 priv const LINE_BYTES_MAX: u64 = 160
@@ -31,7 +31,7 @@ pub fn render(
 }
 
 priv fn render_frame(
-    mut out: std.bytes.Bytes, palette: Palette, source: [u8], locator: Locator, span: clok.syntax.Span, tone: Colour,
+    mut out: std.bytes.Bytes, palette: Palette, source: [u8], locator: Locator, span: clingore.syntax.Span, tone: Colour,
 ) {
     let at = std.num.min(span.start.to_u64(), source.len())
     let gutter = decimal_width(locator.line + CONTEXT_LINES)
@@ -65,15 +65,15 @@ priv fn push_line(mut out: std.bytes.Bytes, line: [u8]) {
 
 priv fn render_marker(
     mut out: std.bytes.Bytes, palette: Palette, source: [u8], window: u64, window_end: u64,
-    span: clok.syntax.Span, gutter: u64, tone: Colour,
+    span: clingore.syntax.Span, gutter: u64, tone: Colour,
 ) {
     let start = std.num.min(span.start.to_u64(), source.len())
     let end = std.num.max(start, std.num.min(span.end.to_u64(), window_end))
     for _ in 0..gutter + 5 { out.push_byte(' ') }
     palette.paint(mut out, .Dim, "│ ")
-    for _ in 0..clok.pretty.measure(source[window..start]).width_last { out.push_byte(' ') }
+    for _ in 0..clingore.pretty.measure(source[window..start]).width_last { out.push_byte(' ') }
     let marks = std.bytes.Bytes.new()
-    let width = std.num.max(1, clok.pretty.measure(source[start..end]).width_last)
+    let width = std.num.max(1, clingore.pretty.measure(source[start..end]).width_last)
     for _ in 0..width { marks.push_byte('^') }
     palette.paint(mut out, tone, marks.view_of())
     out.push_byte('\n')

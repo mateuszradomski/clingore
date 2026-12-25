@@ -3,7 +3,7 @@
 ///
 /// The port keeps clasp's order of variables, clauses, watches and decisions, so that it finds the same models in
 /// the same order with the same number of choices and conflicts. What looks arbitrary here is usually clasp's choice.
-namespace clok.solve
+namespace clingore.solve
 
 /// A variable, its sign and a mark that belongs to whoever stores the literal. Equality ignores the mark.
 @derive(Copy)

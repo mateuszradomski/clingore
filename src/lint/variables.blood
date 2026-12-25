@@ -1,12 +1,12 @@
 /// The variables of one statement: where they occur, which occurrences are the same variable, and how
 /// each one is wrapped in its term.
-namespace clok.lint
+namespace clingore.lint
 
 /// The scope of variables that belong to the statement as a whole. Any other scope is the index of
 /// the node it spans: an element of an aggregate, or a literal with a condition.
-pub const SCOPE_STATEMENT: u32 = clok.syntax.NONE
+pub const SCOPE_STATEMENT: u32 = clingore.syntax.NONE
 /// Not looked at: theory atoms, whose meaning is not known.
-pub const SCOPE_IGNORED: u32 = clok.syntax.NONE - 1
+pub const SCOPE_IGNORED: u32 = clingore.syntax.NONE - 1
 
 /// How a term lets a variable inside it be read off its value.
 @derive(Copy)
@@ -37,9 +37,9 @@ pub struct Occurrence {
     /// Its scope can also give values to the statement's variables.
     pub joins_statement: bool = false
     /// `NONE` when it is ignored.
-    pub slot: u32 = clok.syntax.NONE
+    pub slot: u32 = clingore.syntax.NONE
     /// Its term.
-    pub node: u32 = clok.syntax.NONE
+    pub node: u32 = clingore.syntax.NONE
     pub wrapping: Wrapping = Wrapping {}
 }
 
@@ -91,7 +91,7 @@ pub fn Variables.new() -> Variables {
 /// The first pass, over tokens only. False when there is nothing to ask about. Without
 /// `has_occurrences` it is only good for `names`, and faster.
 pub fn Variables.read(
-    mut v: Variables, source: [u8], tree: clok.syntax.Tree, start: u64, end: u64, has_occurrences: bool,
+    mut v: Variables, source: [u8], tree: clingore.syntax.Tree, start: u64, end: u64, has_occurrences: bool,
 ) -> bool {
     v.occurrences.clear()
     v.names.clear()
@@ -99,13 +99,13 @@ pub fn Variables.read(
     for index in start..end {
         let kind = tree.tokens[index].kind
         if !(kind is .Variable | .Anonymous) { continue }
-        let name = if kind is .Variable { v.name_of(source, tree, index) } else { clok.syntax.NONE }
+        let name = if kind is .Variable { v.name_of(source, tree, index) } else { clingore.syntax.NONE }
         if has_occurrences { v.occurrences.push(Occurrence { token: index.to_u32(), name, scope: SCOPE_STATEMENT }) }
     }
     v.names.len() + v.occurrences.len() > 0
 }
 
-priv fn Variables.name_of(mut v: Variables, source: [u8], tree: clok.syntax.Tree, token: u64) -> u32 {
+priv fn Variables.name_of(mut v: Variables, source: [u8], tree: clingore.syntax.Tree, token: u64) -> u32 {
     let name = v.ids.id_of(source, tree.tokens[token].span)
     if name == v.names.len() {
         v.names.push(NameUses { count: 1, first_token: token.to_u32() })
@@ -118,7 +118,7 @@ priv fn Variables.name_of(mut v: Variables, source: [u8], tree: clok.syntax.Tree
 pub fn Variables.has_lone_name(v: Variables) -> bool { v.names.any { uses => uses.count == 1 } }
 
 /// The second pass, over a linked tree: scopes, and how each variable is wrapped.
-pub fn Variables.resolve(mut v: Variables, source: [u8], tree: clok.syntax.Tree) {
+pub fn Variables.resolve(mut v: Variables, source: [u8], tree: clingore.syntax.Tree) {
     assert v.occurrences.len() > 0
     v.is_uncertain = false
     v.is_void = false
@@ -140,12 +140,12 @@ pub fn Variables.first_at(v: Variables, token: u32) -> u64 {
     low
 }
 
-pub fn Variables.has_any(v: Variables, node: clok.syntax.Node) -> bool {
+pub fn Variables.has_any(v: Variables, node: clingore.syntax.Node) -> bool {
     v.first_at(node.token_start) < v.first_at(node.token_end)
 }
 
 // Scopes nest at most three deep, so giving each occurrence the outermost one that comes last is cheap.
-priv fn Variables.assign_scopes(mut v: Variables, tree: clok.syntax.Tree) {
+priv fn Variables.assign_scopes(mut v: Variables, tree: clingore.syntax.Tree) {
     for index in 0..tree.nodes.len() {
         let node = tree.nodes[index]
         let scope = index.to_u32()
@@ -169,7 +169,7 @@ priv fn Variables.assign_scopes(mut v: Variables, tree: clok.syntax.Tree) {
     }
 }
 
-priv fn is_scope(tree: clok.syntax.Tree, index: u32) -> bool {
+priv fn is_scope(tree: clingore.syntax.Tree, index: u32) -> bool {
     let is_conditional = tree.node(index).kind is .ConditionalLiteral
     match tree.node(tree.node(index).parent).kind {
         .Body | .Rule | .Disjunction => is_conditional
@@ -179,20 +179,20 @@ priv fn is_scope(tree: clok.syntax.Tree, index: u32) -> bool {
 }
 
 /// `{ a : b } :- c.` without guards is `{ a } :- b, c.` to clingo.
-priv fn is_lone_choice(tree: clok.syntax.Tree, element: clok.syntax.Node) -> bool {
+priv fn is_lone_choice(tree: clingore.syntax.Tree, element: clingore.syntax.Node) -> bool {
     let set = tree.node(element.parent)
-    if !(set.kind is .BracedSet) || element.next_sibling != clok.syntax.NONE { return false }
+    if !(set.kind is .BracedSet) || element.next_sibling != clingore.syntax.NONE { return false }
     if tree.node(set.first_child).token_start != element.token_start { return false }
     let aggregate = tree.node(set.parent)
     if !(aggregate.kind is .Aggregate) || !(tree.node(aggregate.parent).kind is .Rule) { return false }
-    set.next_sibling == clok.syntax.NONE && tree.node(aggregate.first_child).kind is .BracedSet
+    set.next_sibling == clingore.syntax.NONE && tree.node(aggregate.first_child).kind is .BracedSet
 }
 
 /// `a :- { b(X) }.` always holds, and clingo does not look inside.
-priv fn is_unguarded_condition(tree: clok.syntax.Tree, aggregate: u32) -> bool {
+priv fn is_unguarded_condition(tree: clingore.syntax.Tree, aggregate: u32) -> bool {
     let node = tree.node(aggregate)
     let set = tree.node(node.first_child)
-    tree.node(node.parent).kind is .Body && set.kind is .BracedSet && set.next_sibling == clok.syntax.NONE
+    tree.node(node.parent).kind is .Body && set.kind is .BracedSet && set.next_sibling == clingore.syntax.NONE
 }
 
 /// A name that the statement uses outside of all elements means the same inside of them. Any other
@@ -200,7 +200,7 @@ priv fn is_unguarded_condition(tree: clok.syntax.Tree, aggregate: u32) -> bool {
 priv fn Variables.assign_slots(mut v: Variables) {
     v.slots.clear()
     v.latest_slot.clear()
-    for _ in 0..v.names.len() { v.latest_slot.push(clok.syntax.NONE) }
+    for _ in 0..v.names.len() { v.latest_slot.push(clingore.syntax.NONE) }
     for is_local_turn in [false, true] {
         for index in 0..v.occurrences.len() {
             let occurrence = v.occurrences[index]
@@ -216,7 +216,7 @@ priv fn Variables.assign_slots(mut v: Variables) {
 
 priv fn Variables.slot_of(mut v: Variables, occurrence: Occurrence) -> u32 {
     let next = v.slots.len().to_u32()
-    let is_anonymous = occurrence.name == clok.syntax.NONE
+    let is_anonymous = occurrence.name == clingore.syntax.NONE
     let slot = Slot { scope: occurrence.scope, token: occurrence.token, last_token: occurrence.token, is_anonymous }
     if is_anonymous {
         v.slots.push(slot)
@@ -224,7 +224,7 @@ priv fn Variables.slot_of(mut v: Variables, occurrence: Occurrence) -> u32 {
     }
     let name = occurrence.name.to_u64()
     let latest = v.latest_slot[name]
-    if latest != clok.syntax.NONE {
+    if latest != clingore.syntax.NONE {
         let scope = v.slots[latest.to_u64()].scope
         if scope == SCOPE_STATEMENT || scope == occurrence.scope { return latest }
     }
@@ -233,18 +233,18 @@ priv fn Variables.slot_of(mut v: Variables, occurrence: Occurrence) -> u32 {
     next
 }
 
-priv fn Variables.mark_conditions(mut v: Variables, tree: clok.syntax.Tree) {
+priv fn Variables.mark_conditions(mut v: Variables, tree: clingore.syntax.Tree) {
     for node in tree.nodes {
         if !(node.kind is .Condition) { continue }
         for index in v.first_at(node.token_start)..v.first_at(node.token_end) {
             let slot = v.occurrences[index].slot
-            if slot != clok.syntax.NONE { v.slots[slot.to_u64()].is_in_condition = true }
+            if slot != clingore.syntax.NONE { v.slots[slot.to_u64()].is_in_condition = true }
         }
     }
 }
 
 /// From the top down: parents come after their children, so this goes backwards.
-priv fn Variables.wrap(mut v: Variables, source: [u8], tree: clok.syntax.Tree) {
+priv fn Variables.wrap(mut v: Variables, source: [u8], tree: clingore.syntax.Tree) {
     let count = tree.nodes.len()
     v.wrappings.clear()
     for _ in 0..count { v.wrappings.push(Wrapping {}) }
@@ -267,13 +267,13 @@ priv fn Variables.wrap(mut v: Variables, source: [u8], tree: clok.syntax.Tree) {
     assert next == 0
 }
 
-pub fn is_never_number(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+pub fn is_never_number(tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> bool {
     match node.kind {
         .FunctionTerm => !(tree.token(node.token_start).kind is .At)
         .TupleTerm => {
-            if node.first_child == clok.syntax.NONE { return true }
+            if node.first_child == clingore.syntax.NONE { return true }
             let list = tree.node(node.first_child)
-            list.next_sibling == clok.syntax.NONE && !is_single_term(tree, list)
+            list.next_sibling == clingore.syntax.NONE && !is_single_term(tree, list)
         }
         .ConstantTerm => tree.token(node.token_start).kind is .String | .KeywordInfimum | .KeywordSupremum
         _ => false
@@ -281,9 +281,9 @@ pub fn is_never_number(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
 }
 
 /// Unlike `X, Y` and `X,`.
-pub fn is_single_term(tree: clok.syntax.Tree, list: clok.syntax.Node) -> bool {
+pub fn is_single_term(tree: clingore.syntax.Tree, list: clingore.syntax.Node) -> bool {
     assert list.kind is .TermList
-    list.first_child != clok.syntax.NONE && tree.node(list.first_child).token_end == list.token_end
+    list.first_child != clingore.syntax.NONE && tree.node(list.first_child).token_end == list.token_end
 }
 
 /// Inside of something that does not tell its variables, such as `X * X` or `|X|`.
@@ -291,7 +291,7 @@ priv const OPAQUE: Wrapping = Wrapping { can_bind: false, is_plain: false, sign:
 priv const OPERAND: Wrapping = Wrapping { is_operand: true, ..OPAQUE }
 
 priv fn Variables.wrapping_within(
-    mut v: Variables, source: [u8], tree: clok.syntax.Tree, index: u32, outer: Wrapping,
+    mut v: Variables, source: [u8], tree: clingore.syntax.Tree, index: u32, outer: Wrapping,
 ) -> Wrapping {
     let node = tree.node(index)
     let parent = tree.node(node.parent)
@@ -324,7 +324,7 @@ priv fn negated(sign: Option<Sign>) -> Option<Sign> {
 /// `(X)` is X, `(X, Y)` a tuple, and `(X; Y)` a choice that clingo tries one by one. Whether the
 /// variables have a value then depends on the choice, so take the one that suits.
 priv fn Variables.wrapping_in_brackets(
-    mut v: Variables, tree: clok.syntax.Tree, list: clok.syntax.Node, brackets: clok.syntax.Node, outer: Wrapping,
+    mut v: Variables, tree: clingore.syntax.Tree, list: clingore.syntax.Node, brackets: clingore.syntax.Node, outer: Wrapping,
 ) -> Wrapping {
     let is_only = list.token_end - list.token_start == brackets.token_end - brackets.token_start - 2
     if !is_only {
@@ -335,7 +335,7 @@ priv fn Variables.wrapping_in_brackets(
 }
 
 priv fn Variables.wrapping_in_operation(
-    mut v: Variables, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node, operation: clok.syntax.Node,
+    mut v: Variables, source: [u8], tree: clingore.syntax.Tree, node: clingore.syntax.Node, operation: clingore.syntax.Node,
     outer: Wrapping,
 ) -> Wrapping {
     let left = tree.node(operation.first_child)
@@ -362,7 +362,7 @@ priv fn Variables.wrapping_in_operation(
 
 /// `X + (1..2)` or `X + @f()`. Only asked about what is next to the single variables of a sum, so no
 /// token is looked at twice.
-priv fn has_many_values(tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
+priv fn has_many_values(tree: clingore.syntax.Tree, term: clingore.syntax.Node) -> bool {
     for index in term.token_start..term.token_end {
         if tree.token(index).kind is .DotDot | .At { return true }
     }
@@ -370,7 +370,7 @@ priv fn has_many_values(tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool 
 }
 
 priv fn Variables.wrapping_in_product(
-    mut v: Variables, source: [u8], tree: clok.syntax.Tree, factor: clok.syntax.Node, outer: Wrapping,
+    mut v: Variables, source: [u8], tree: clingore.syntax.Tree, factor: clingore.syntax.Node, outer: Wrapping,
 ) -> Wrapping {
     if is_zero(source, tree, factor) {
         return Wrapping { can_bind: false, is_plain: false, sign: outer.sign, is_erased: true, is_operand: true }
@@ -383,7 +383,7 @@ priv fn Variables.wrapping_in_product(
     Wrapping { is_plain: false, sign, is_operand: true, ..outer }
 }
 
-pub fn is_zero(source: [u8], tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
+pub fn is_zero(source: [u8], tree: clingore.syntax.Tree, term: clingore.syntax.Node) -> bool {
     let is_leaf = term.token_end - term.token_start == 1
-    is_leaf && std.bytes.eq(clok.syntax.text_of(source, tree.token(term.token_start).span), "0")
+    is_leaf && std.bytes.eq(clingore.syntax.text_of(source, tree.token(term.token_start).span), "0")
 }

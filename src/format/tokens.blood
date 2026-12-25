@@ -1,8 +1,8 @@
 /// The places around tokens where a line may break. Spaces come from `Spacing`.
-namespace clok.format
+namespace clingore.format
 
 pub fn visit_token(
-    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, index: u32, parent: clok.syntax.Node,
+    mut f: Formatter, source: [u8], tree: clingore.syntax.Tree, index: u32, parent: clingore.syntax.Node,
 ) {
     let kind = tree.token(index).kind
     let layout = f.layouts[f.layouts.len() - 1]
@@ -18,7 +18,7 @@ pub fn visit_token(
 }
 
 /// Behind an infix operator that has spaces around it.
-priv fn breaks_after(f: Formatter, tree: clok.syntax.Tree, index: u32, parent: clok.syntax.Node) -> bool {
+priv fn breaks_after(f: Formatter, tree: clingore.syntax.Tree, index: u32, parent: clingore.syntax.Node) -> bool {
     match parent.kind {
         .Disjunction => tree.token(index).kind is .Pipe
         .BinaryTerm => f.has_space_before(tree, index)
@@ -30,12 +30,12 @@ priv fn breaks_after(f: Formatter, tree: clok.syntax.Tree, index: u32, parent: c
     }
 }
 
-pub fn Formatter.has_space_before(f: Formatter, tree: clok.syntax.Tree, index: u32) -> bool {
+pub fn Formatter.has_space_before(f: Formatter, tree: clingore.syntax.Tree, index: u32) -> bool {
     f.spacing.has_space(tree, index)
 }
 
 /// Emits the next token itself, with any comments stuck between it and the one before.
-priv fn Formatter.emit(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) {
+priv fn Formatter.emit(mut f: Formatter, source: [u8], tree: clingore.syntax.Tree) {
     if f.has_space_before(tree, f.next_token) { f.document.space() }
     f.glued_comments(source, tree)
     let token = tree.token(f.next_token)
@@ -49,7 +49,7 @@ priv fn Formatter.emit(mut f: Formatter, source: [u8], tree: clok.syntax.Tree) {
 
 /// What follows a `,` or `;`. Nothing does when the next item is missing, as in `(a,)`.
 priv fn Formatter.separate(
-    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, layout: Layout, kind: clok.syntax.TokenKind,
+    mut f: Formatter, source: [u8], tree: clingore.syntax.Tree, layout: Layout, kind: clingore.syntax.TokenKind,
 ) {
     let next = tree.token(f.next_token).kind
     if next is .RightParen || (kind is .Comma && next is .Semicolon) { return }
@@ -66,12 +66,12 @@ priv fn Formatter.separate(
     }
 }
 
-priv fn bracket_line(parent: clok.syntax.Node) -> clok.pretty.LineKind {
+priv fn bracket_line(parent: clingore.syntax.Node) -> clingore.pretty.LineKind {
     if parent.kind is .BracedSet { .Space } else { .Soft }
 }
 
 priv fn open_bracket(
-    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, parent: clok.syntax.Node, layout: Layout,
+    mut f: Formatter, source: [u8], tree: clingore.syntax.Tree, parent: clingore.syntax.Node, layout: Layout,
 ) {
     f.emit(source, tree)
     if !layout.is_block { return }
@@ -82,7 +82,7 @@ priv fn open_bracket(
 }
 
 priv fn close_bracket(
-    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, parent: clok.syntax.Node, layout: Layout,
+    mut f: Formatter, source: [u8], tree: clingore.syntax.Tree, parent: clingore.syntax.Node, layout: Layout,
 ) {
     if layout.is_block {
         f.comments_before_closer(source, tree)

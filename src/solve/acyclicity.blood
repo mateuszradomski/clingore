@@ -1,5 +1,5 @@
 /// `#edge`: the edges whose conditions hold must not form a cycle.
-namespace clok.solve
+namespace clingore.solve
 
 const ACYCLICITY: Reference = Reference { code: KIND_ACYCLICITY }
 

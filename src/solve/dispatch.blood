@@ -1,5 +1,5 @@
 /// What all kinds of constraints have in common, by the kind of the reference.
-namespace clok.solve
+namespace clingore.solve
 
 pub fn propagate_constraint(mut solver: Solver, reference: Reference, literal: Literal, mut data: u32) -> Reaction {
     match reference.kind() {

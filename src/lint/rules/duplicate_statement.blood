@@ -1,5 +1,5 @@
 /// The same statement twice does the same as once.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn duplicate_statement() -> Rule {
     Rule {

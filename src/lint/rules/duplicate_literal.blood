@@ -1,5 +1,5 @@
 /// A literal that its body or condition already has.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn duplicate_literal() -> Rule {
     Rule {

@@ -1,5 +1,5 @@
 /// Turns statements into ground statements. The order in which domains and auxiliary names are made is that of gringo.
-namespace clok.ground
+namespace clingore.ground
 
 /// What a body item becomes: a literal in its statement, and statements for the elements.
 priv enum BodyPlan {

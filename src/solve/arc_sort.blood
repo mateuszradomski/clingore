@@ -1,6 +1,6 @@
 /// Edges in the order that `std::sort` of GNU's C++ library leaves them in. Which of two parallel edges comes first is
 /// visible in the order of answer sets.
-namespace clok.solve
+namespace clingore.solve
 
 const INSERTION_LEN: u64 = 16
 

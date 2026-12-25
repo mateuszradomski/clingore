@@ -1,6 +1,6 @@
 /// What the README promises about formatting, for programs that nobody thought of. A failure shows
 /// the smallest program that breaks a promise.
-namespace clok.format
+namespace clingore.format
 
 priv const COMMENTS_AND_BLANKS: [str; 10] = [
     " ", " ", " ", "\n", "\n\n\n", " % c\n", "\n% own\n", " %* in *% ", "\n%* two\n lines *%\n", "\n\t#! c\n",
@@ -12,15 +12,15 @@ priv const PLAIN_BLANKS: [str; 4] = [" ", "\n", "   ", "\t \n "]
 priv fn several_statements(mut t: std.Tape, gaps: [str]) -> str {
     let source: str = ""
     for _ in 0..=t.pick(3) {
-        let tokens = clok.testing.statement(mut t)
-        source.push(clok.testing.spaced(mut t, tokens, gaps))
+        let tokens = clingore.testing.statement(mut t)
+        source.push(clingore.testing.spaced(mut t, tokens, gaps))
     }
     source
 }
 
 priv fn does_not_settle(mut t: std.Tape) -> str {
     let source = several_statements(mut t, COMMENTS_AND_BLANKS)
-    let style = clok.testing.style(mut t)
+    let style = clingore.testing.style(mut t)
     let once = formatted(source, style)
     if once.starts_with("syntax error") || once.starts_with("unfaithful") { return "$once\n$source" }
     let twice = formatted(once, style)
@@ -28,12 +28,12 @@ priv fn does_not_settle(mut t: std.Tape) -> str {
 }
 
 test "any program formats, and formatting it again changes nothing" (seed: u64) {
-    clok.testing.assert_holds("does not settle", seed, 400, does_not_settle)
+    clingore.testing.assert_holds("does not settle", seed, 400, does_not_settle)
 }
 
 priv fn is_same_tree(source: str, output: str) -> bool {
-    let before = clok.syntax.parse(source).tree.extents
-    let after = clok.syntax.parse(output).tree.extents
+    let before = clingore.syntax.parse(source).tree.extents
+    let after = clingore.syntax.parse(output).tree.extents
     if before.len() != after.len() { return false }
     for index in 0..before.len() {
         if before[index].kind != after[index].kind { return false }
@@ -45,42 +45,42 @@ priv fn is_same_tree(source: str, output: str) -> bool {
 
 priv fn changes_the_tree(mut t: std.Tape) -> str {
     let source = several_statements(mut t, COMMENTS_AND_BLANKS)
-    let output = formatted(source, clok.testing.style(mut t))
+    let output = formatted(source, clingore.testing.style(mut t))
     if is_same_tree(source, output) { "" } else { "--- source\n$source\n--- output\n$output" }
 }
 
 test "the output parses to the same tree, not just to the same tokens" (seed: u64) {
-    clok.testing.assert_holds("changes the tree", seed, 400, changes_the_tree)
+    clingore.testing.assert_holds("changes the tree", seed, 400, changes_the_tree)
 }
 
 priv fn depends_on_blanks(mut t: std.Tape) -> str {
-    let tokens = clok.testing.statement(mut t)
-    let style = clok.testing.style(mut t)
+    let tokens = clingore.testing.statement(mut t)
+    let style = clingore.testing.style(mut t)
     let plain = formatted(tokens, style)
-    let spaced = clok.testing.spaced(mut t, tokens, PLAIN_BLANKS)
+    let spaced = clingore.testing.spaced(mut t, tokens, PLAIN_BLANKS)
     let other = formatted(spaced, style)
     if other == plain { "" } else { "--- source\n$spaced\n--- plain\n$plain\n--- other\n$other" }
 }
 
 test "the layout of the source leaves no trace" (seed: u64) {
-    clok.testing.assert_holds("depends on blanks", seed, 400, depends_on_blanks)
+    clingore.testing.assert_holds("depends on blanks", seed, 400, depends_on_blanks)
 }
 
 priv fn differs_from_document(mut t: std.Tape) -> str {
-    let tokens = clok.testing.statement(mut t)
-    let style = clok.testing.style(mut t)
+    let tokens = clingore.testing.statement(mut t)
+    let style = clingore.testing.style(mut t)
     let lines = formatted(tokens, style)
     let document = formatted_as_document(tokens, style)
     if lines == document { "" } else { "--- source\n$tokens\n--- lines\n$lines\n--- document\n$document" }
 }
 
 test "any statement written line by line looks as its document does" (seed: u64) {
-    clok.testing.assert_holds("differs from document", seed, 400, differs_from_document)
+    clingore.testing.assert_holds("differs from document", seed, 400, differs_from_document)
 }
 
 priv fn leaves_blanks_at_line_ends(mut t: std.Tape) -> str {
     let source = several_statements(mut t, COMMENTS_AND_BLANKS)
-    let output = formatted(source, clok.testing.style(mut t))
+    let output = formatted(source, clingore.testing.style(mut t))
     for line in output.split("\n") {
         if line.ends_with(" ") || line.ends_with("\t") { return "--- source\n$source\n--- output\n$output" }
     }
@@ -88,21 +88,21 @@ priv fn leaves_blanks_at_line_ends(mut t: std.Tape) -> str {
 }
 
 test "no line ends in a blank" (seed: u64) {
-    clok.testing.assert_holds("leaves blanks at line ends", seed, 200, leaves_blanks_at_line_ends)
+    clingore.testing.assert_holds("leaves blanks at line ends", seed, 200, leaves_blanks_at_line_ends)
 }
 
 priv fn passes_damage(mut t: std.Tape) -> str {
-    let tokens = clok.testing.statement(mut t)
-    let output = formatted(tokens, clok.testing.style(mut t))
+    let tokens = clingore.testing.statement(mut t)
+    let output = formatted(tokens, clingore.testing.style(mut t))
     if compared(tokens, output, 0) is .Unfaithful { return "refused: $output" }
     let at = t.pick(output.len())
     let resumed = std.num.min(at + t.pick(3), output.len())
     let damaged = "${output[..at]}${DAMAGE[t.pick(DAMAGE.len())]}${output[resumed..]}"
     if is_really_faithful(tokens, damaged) { return "" }
-    let is_missed = compared(tokens, damaged, 0) is .Faithful || compared(tokens, damaged, clok.syntax.NONE) is .Faithful
+    let is_missed = compared(tokens, damaged, 0) is .Faithful || compared(tokens, damaged, clingore.syntax.NONE) is .Faithful
     if is_missed { "--- source\n$tokens\n--- damaged\n$damaged" } else { "" }
 }
 
 test "damage to any output never passes for faithful" (seed: u64) {
-    clok.testing.assert_holds("passes damage", seed, 1_000, passes_damage)
+    clingore.testing.assert_holds("passes damage", seed, 1_000, passes_damage)
 }

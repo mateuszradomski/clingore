@@ -1,5 +1,5 @@
 /// Translates aggregates to rules whose bodies are sums, or to plain rules for `#min` and `#max`.
-namespace clok.ground
+namespace clingore.ground
 
 /// How an aggregate is used, apart from its elements.
 pub struct AggregateUse {
@@ -387,7 +387,7 @@ priv fn Output.write_sum_rule(
     let atom = output.number_of(mut domains, head)
     assert atom > 0
     let range = output.program.push_atoms([atom.to_u32()])
-    output.program.rules.push(clok.program.Rule {
+    output.program.rules.push(clingore.program.Rule {
         head_kind: .Disjunction, body_kind: .Sum { bound }, head: range, body
     })
     output.program.sequence.push(.Rule)

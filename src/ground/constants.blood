@@ -1,5 +1,5 @@
 /// `#const name = term.` and replacing constants by what they stand for.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy)
 pub struct Constant {

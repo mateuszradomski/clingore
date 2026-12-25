@@ -1,10 +1,10 @@
 /// Writes a ground program as facts about it, for programs that reason about programs. A port of libreify, which is part
 /// of clingo, Copyright (c) 2017 Roland Kaminski, MIT License.
-namespace clok.ground
+namespace clingore.ground
 
 pub struct ReifyWriter {
     pub out: std.bytes.Bytes
-    priv cursor: clok.program.StatementCursor
+    priv cursor: clingore.program.StatementCursor
     priv writes_components: bool
     /// Every fact ends with the number of its step, and the numbers of tuples start again in each.
     priv writes_steps: bool
@@ -24,7 +24,7 @@ pub fn ReifyWriter.new(is_incremental: bool, writes_components: bool, writes_ste
     let out = std.bytes.Bytes.new()
     if is_incremental { out.push_str("tag(incremental).\n") }
     ReifyWriter {
-        out, cursor: clok.program.StatementCursor.new(), writes_components, writes_steps, step: 0, theory_tuples: Map.new()
+        out, cursor: clingore.program.StatementCursor.new(), writes_components, writes_steps, step: 0, theory_tuples: Map.new()
         element_tuples: Map.new(), literal_tuples: Map.new(), atom_tuples: Map.new(), weighted_tuples: Map.new()
         graph: Graph.new(), nodes: Map.new(), atoms: []
     }
@@ -88,7 +88,7 @@ priv fn ReifyWriter.literal_tuple(mut writer: ReifyWriter, literals: [i32]) -> i
     numbered.0.to_i64()
 }
 
-priv fn ReifyWriter.weighted_tuple(mut writer: ReifyWriter, literals: [clok.program.WeightedLiteral]) -> i64 {
+priv fn ReifyWriter.weighted_tuple(mut writer: ReifyWriter, literals: [clingore.program.WeightedLiteral]) -> i64 {
     let tuple: Vec<u64> = []
     for weighted in literals { tuple.push(weighted.literal.to_u32().to_u64() << 32 | weighted.weight.to_u32().to_u64()) }
     let numbered = number_tuple(mut writer.weighted_tuples, move tuple)
@@ -129,7 +129,7 @@ priv fn ReifyWriter.element_tuple(mut writer: ReifyWriter, ids: [u32]) -> i64 {
     writer.id_tuple("theory_element_tuple", numbered, ids, false)
 }
 
-priv fn ReifyWriter.rule(mut writer: ReifyWriter, program: clok.program.Program, rule: clok.program.Rule) {
+priv fn ReifyWriter.rule(mut writer: ReifyWriter, program: clingore.program.Program, rule: clingore.program.Rule) {
     let atoms = program.head_of(rule)
     let numbered = number_tuple(mut writer.atom_tuples, widened(atoms))
     let head = writer.id_tuple("atom_tuple", numbered, atoms, false)
@@ -192,7 +192,7 @@ priv fn ReifyWriter.output(mut writer: ReifyWriter, name: [u8], condition: [i32]
     writer.end()
 }
 
-priv fn ReifyWriter.heuristic(mut writer: ReifyWriter, program: clok.program.Program, heuristic: clok.program.Heuristic) {
+priv fn ReifyWriter.heuristic(mut writer: ReifyWriter, program: clingore.program.Program, heuristic: clingore.program.Heuristic) {
     let condition = writer.literal_tuple(program.literals_of(heuristic.condition))
     writer.begin("heuristic")
     writer.number(heuristic.atom.to_i64())
@@ -210,7 +210,7 @@ priv fn ReifyWriter.heuristic(mut writer: ReifyWriter, program: clok.program.Pro
     writer.end()
 }
 
-priv fn ReifyWriter.theory_term(mut writer: ReifyWriter, program: clok.program.Program, id: u32) {
+priv fn ReifyWriter.theory_term(mut writer: ReifyWriter, program: clingore.program.Program, id: u32) {
     match program.theory_terms[id.to_u64()] {
         .Undefined => assert false
         .Number(number) => {
@@ -240,7 +240,7 @@ priv fn ReifyWriter.theory_term(mut writer: ReifyWriter, program: clok.program.P
     writer.end()
 }
 
-priv fn ReifyWriter.theory_atom(mut writer: ReifyWriter, program: clok.program.Program, atom: clok.program.TheoryAtom) {
+priv fn ReifyWriter.theory_atom(mut writer: ReifyWriter, program: clingore.program.Program, atom: clingore.program.TheoryAtom) {
     let elements = writer.element_tuple(
         program.theory_ids.view_of()[atom.elements.start.to_u64()..atom.elements.end.to_u64()]
     )
@@ -255,7 +255,7 @@ priv fn ReifyWriter.theory_atom(mut writer: ReifyWriter, program: clok.program.P
     writer.end()
 }
 
-priv fn ReifyWriter.theory_element(mut writer: ReifyWriter, program: clok.program.Program, id: u64) {
+priv fn ReifyWriter.theory_element(mut writer: ReifyWriter, program: clingore.program.Program, id: u64) {
     let element = program.theory_elements[id]
     let terms = writer.theory_tuple(program.theory_ids.view_of()[element.terms.start.to_u64()..element.terms.end.to_u64()])
     let condition = writer.literal_tuple(program.literals_of(element.condition))
@@ -266,7 +266,7 @@ priv fn ReifyWriter.theory_element(mut writer: ReifyWriter, program: clok.progra
     writer.end()
 }
 
-priv fn ReifyWriter.statement(mut writer: ReifyWriter, program: clok.program.Program, placed: clok.program.PlacedStatement) {
+priv fn ReifyWriter.statement(mut writer: ReifyWriter, program: clingore.program.Program, placed: clingore.program.PlacedStatement) {
     let index = placed.index
     match placed.statement {
         .Rule => writer.rule(program, program.rules[index])
@@ -320,7 +320,7 @@ priv fn ReifyWriter.statement(mut writer: ReifyWriter, program: clok.program.Pro
 }
 
 /// Writes what is new since the last step.
-pub fn ReifyWriter.write_step(mut writer: ReifyWriter, program: clok.program.Program) {
+pub fn ReifyWriter.write_step(mut writer: ReifyWriter, program: clingore.program.Program) {
     while writer.cursor.next(program) is .Some(placed) { writer.statement(program, placed) }
     writer.write_components()
     if !writer.writes_steps { return }

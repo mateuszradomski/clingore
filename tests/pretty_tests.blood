@@ -1,5 +1,5 @@
 /// Printer tests on hand built documents, independent of clingo.
-namespace clok.pretty
+namespace clingore.pretty
 
 /// Prints `[a, b, ..]` from single letters, one group, breaking after each comma.
 priv fn list_document(letters: u32, line: LineKind) -> Document {

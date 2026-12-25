@@ -1,5 +1,5 @@
 /// Reports variables that never get a value: `p(X) :- not q(X).` would hold for infinitely many `X`.
-namespace clok.ground
+namespace clingore.ground
 
 /// A statement, or an element of one of its groups.
 priv struct CheckedLevel {
@@ -59,7 +59,7 @@ priv fn Context.unsafe_variables(context: Context, mut level: CheckedLevel) -> V
     level.graph.propagate_all()
     let unsafe_indices: Vec<u32> = []
     for i in 0..level.names.len() { if !level.graph.is_bound[i] { unsafe_indices.push(i.to_u32()) } }
-    clok.sort.sort_by(mut unsafe_indices, |a, b|
+    clingore.sort.sort_by(mut unsafe_indices, |a, b|
         context.symbols.compare_strings(level.names[a.to_u64()], level.names[b.to_u64()])
     )
     unsafe_indices
@@ -99,7 +99,7 @@ priv fn Context.warn_global(mut context: Context, group: Group) {
         for known in globals { if known.name == occurrence.name { is_known = true } }
         if !is_known { globals.push(occurrence) }
     }
-    clok.sort.sort_by(mut globals, |a, b| context.symbols.compare_strings(a.name, b.name))
+    clingore.sort.sort_by(mut globals, |a, b| context.symbols.compare_strings(a.name, b.name))
     for occurrence in globals {
         if !context.messages.start_at(.GlobalVariable, context.terms.location(occurrence.term)) { continue }
         context.messages.out.push_str(": info: global variable in tuple of aggregate element:\n  ")

@@ -1,7 +1,7 @@
 /// Parser state and the primitives every grammar rule is built from. A node finishes after its
 /// children and spans every node since its `Mark`. That makes wrapping an existing node (`a`
 /// becoming the left side of `a + b`) free, and keeps the parser free of recursion.
-namespace clok.syntax
+namespace clingore.syntax
 
 pub struct SyntaxError {
     pub message: str
@@ -18,7 +18,7 @@ pub struct Mark {
 
 pub struct Parser {
     pub tree: Tree
-    pub diagnostics: Vec<clok.diagnostic.Diagnostic>
+    pub diagnostics: Vec<clingore.diagnostic.Diagnostic>
     pub frames: Vec<TermFrame>
     /// How many tokens are parsed. The one behind them is the lookahead token.
     pub next: u64 = 0
@@ -82,7 +82,7 @@ priv fn parse_statement_or_recover(mut p: Parser, source: [u8]) {
         parse_statement(mut p, source)?
     } catch {
         SyntaxError { message, span, hint } => {
-            p.diagnostics.push(clok.diagnostic.Diagnostic { category: "parse", message, span, hint })
+            p.diagnostics.push(clingore.diagnostic.Diagnostic { category: "parse", message, span, hint })
             skip_statement(mut p, source)
             p.finish(.InvalidStatement, start)
         }
@@ -231,7 +231,7 @@ priv fn Parser.scan_any(mut p: Parser, source: [u8], from: u64) {
 priv fn Parser.scan_comments(mut p: Parser, source: [u8], from: u64) -> u64 {
     let trivia = scan_trivia(source, from, mut p.tree.comments)
     if trivia.unterminated is .Some(at) {
-        p.diagnostics.push(clok.diagnostic.Diagnostic {
+        p.diagnostics.push(clingore.diagnostic.Diagnostic {
             category: "parse"
             message: "This block comment is never closed."
             span: span_of(at, at + 2)

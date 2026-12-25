@@ -1,5 +1,5 @@
 /// A predicate that rules derive but nothing uses or shows.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn unused_predicate() -> Rule {
     Rule {

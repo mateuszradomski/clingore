@@ -1,5 +1,5 @@
 /// One call of the solver after the other, with what it reports.
-namespace clok.run
+namespace clingore.run
 
 fn processor_ns() -> u64 needs { ProcessClock } { ProcessClock.used_ns() }
 
@@ -16,7 +16,7 @@ pub struct Run {
     calls_len: u32 = 0
     total: CallSummary = CallSummary {}
     last: CallSummary = CallSummary {}
-    solving: clok.solve.Solving
+    solving: clingore.solve.Solving
     race: Race
     /// Whether the last call began without a conflict. If not, more rules would not help.
     pub is_consistent: bool = true
@@ -31,7 +31,7 @@ pub struct Run {
 pub fn Run.new(move options: RunOptions) -> Run {
     let reporter = Reporter.new(options.report)
     options.solve.pause_steps = PAUSE_STEPS
-    let solving = clok.solve.Solving.start(clok.program.Program.new(), clok.solve.Options.new())
+    let solving = clingore.solve.Solving.start(clingore.program.Program.new(), clingore.solve.Options.new())
     Run { options, reporter, solving, race: Race.new() }
 }
 
@@ -65,16 +65,16 @@ pub fn Run.begin_call(mut run: Run) needs { std.sys.Clock, ProcessClock } {
 /// When `--time-limit` is over.
 pub fn Run.deadline_ns(run: Run) -> u64 {
     let limit = run.options.time_limit_seconds.to_u64()
-    if limit == 0 { clok.solve.U64_MAX } else { run.reporter.start_ns + limit * NS_PER_SECOND }
+    if limit == 0 { clingore.solve.U64_MAX } else { run.reporter.start_ns + limit * NS_PER_SECOND }
 }
 
 /// Solves the program and reports everything about that, after `begin_call`. Whether nothing stopped it, so that there
 /// may be another call.
-pub fn Run.call(mut run: Run, ground: clok.program.Program) -> bool
+pub fn Run.call(mut run: Run, ground: clingore.program.Program) -> bool
     needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, ProcessClock, Workers } fails { RunError } {
     let prepare_ns = std.sys.Clock.now()
     run.reporter.phase("Reading", prepare_ns - run.call_start_ns)
-    run.solving = clok.solve.Solving.start(ground, run.options.solve)
+    run.solving = clingore.solve.Solving.start(ground, run.options.solve)
     run.is_consistent = !run.solving.solver.has_conflict()
     if run.calls_len == 0 { for warning in run.options.warnings { print_warning(warning) } }
     for warning in run.solving.warnings { print_warning(warning) }
@@ -95,13 +95,13 @@ pub fn Run.call(mut run: Run, ground: clok.program.Program) -> bool
 fn Run.skip_call(mut run: Run) needs { std.sys.Clock, ProcessClock } {
     assert !run.is_consistent
     run.begin_call()
-    let summary = CallSummary { call: run.calls_len, result: clok.solve.RESULT_UNSATISFIABLE, is_exhausted: true }
+    let summary = CallSummary { call: run.calls_len, result: clingore.solve.RESULT_UNSATISFIABLE, is_exhausted: true }
     run.calls_len += 1
     summary.total_ns = std.sys.Clock.now() - run.call_start_ns
     summary.processor_ns = processor_ns() - run.call_processor_ns
     run.last = summary
     run.total.add(summary)
-    run.reporter.end_call(run.solving, clok.program.Program.new(), summary)
+    run.reporter.end_call(run.solving, clingore.program.Program.new(), summary)
 }
 
 /// Without a watcher, signals just end the process. Nothing if there are no signals here.
@@ -114,7 +114,7 @@ fn watch_signals() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } fa
 }
 
 /// Solves until the end, a signal or the time limit.
-fn Run.watch(mut run: Run, ground: clok.program.Program, mut summary: CallSummary) -> u32
+fn Run.watch(mut run: Run, ground: clingore.program.Program, mut summary: CallSummary) -> u32
     needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, Workers } fails { RunError } {
     let watching = watch_signals()?
     let result = try run.search(ground, watching, mut summary)
@@ -128,7 +128,7 @@ fn Run.watch(mut run: Run, ground: clok.program.Program, mut summary: CallSummar
 }
 
 /// Why it stopped.
-fn Run.search(mut run: Run, ground: clok.program.Program, watching: Option<std.sys.SignalWatcher>, mut summary: CallSummary) -> u32
+fn Run.search(mut run: Run, ground: clingore.program.Program, watching: Option<std.sys.SignalWatcher>, mut summary: CallSummary) -> u32
     needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, Workers } fails { RunError } {
     let start_ns = std.sys.Clock.now()
     let last_ns = start_ns
@@ -138,22 +138,22 @@ fn Run.search(mut run: Run, ground: clok.program.Program, watching: Option<std.s
         let event = if run.race.is_on() { run.race_round(ground) } else { run.solving.next() }
         let now_ns = std.sys.Clock.now()
         run.reporter.now_ns = now_ns - run.reporter.start_ns
-        if event == clok.solve.EVENT_MODEL || run.race.has_news {
+        if event == clingore.solve.EVENT_MODEL || run.race.has_news {
             last_ns = now_ns
             if run.models_len() == 1 { summary.first_model_ns = now_ns - start_ns }
             run.report_model(ground)
         }
-        if event == clok.solve.EVENT_END {
+        if event == clingore.solve.EVENT_END {
             if has_signal(watching) { run.stop_pending = STOPPED_BY_SIGNAL }
             break
         }
-        if event == clok.solve.EVENT_PROGRESS { run.reporter.progress(run.solving, ground, run.solving.is_updated) }
-        if event == clok.solve.EVENT_PAUSE && !run.race.is_on() { run.start_race_if_due(ground) }
+        if event == clingore.solve.EVENT_PROGRESS { run.reporter.progress(run.solving, ground, run.solving.is_updated) }
+        if event == clingore.solve.EVENT_PAUSE && !run.race.is_on() { run.start_race_if_due(ground) }
         run.flush_or_fail()?
         if run.race.is_decided() { continue }
         if now_ns >= run.deadline_ns() { stopped = STOPPED_BY_TIME }
         // Looking for signals is a system call, which takes longer than finding a model of an easy program.
-        let is_signal_due = event != clok.solve.EVENT_MODEL || run.solving.models_len % MODELS_PER_SIGNAL_CHECK == 0
+        let is_signal_due = event != clingore.solve.EVENT_MODEL || run.solving.models_len % MODELS_PER_SIGNAL_CHECK == 0
         if is_signal_due && has_signal(watching) { stopped = STOPPED_BY_SIGNAL }
     }
     if run.race.is_on() {
@@ -180,7 +180,7 @@ fn has_signal(watching: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.S
     signal.is_some()
 }
 
-fn Run.end_call(mut run: Run, ground: clok.program.Program, mut summary: CallSummary) needs { std.sys.Clock, ProcessClock } {
+fn Run.end_call(mut run: Run, ground: clingore.program.Program, mut summary: CallSummary) needs { std.sys.Clock, ProcessClock } {
     summary.result = run.solving.result()
     summary.is_exhausted = run.solving.is_exhausted
     summary.models_len = run.solving.models_len
@@ -209,7 +209,7 @@ fn Run.end(mut run: Run) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 fn Run.exit_status(run: Run) -> u8 {
     let status = run.error_exit
-    if run.total.result == clok.solve.RESULT_SATISFIABLE { status = status | EXIT_SATISFIABLE }
+    if run.total.result == clingore.solve.RESULT_SATISFIABLE { status = status | EXIT_SATISFIABLE }
     if run.total.is_exhausted { status = status | EXIT_EXHAUSTED }
     if run.total.stopped != STOPPED_NOT { status = status | EXIT_INTERRUPTED }
     status

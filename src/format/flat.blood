@@ -1,13 +1,13 @@
 /// Writes tokens next to each other, which is the loop that formatting spends most output in.
-namespace clok.format
+namespace clingore.format
 
 /// Writes `tokens` to `room` as one line and answers its width, or `.None` when that is more than
 /// `columns_max`. `place` is that of the first token in its statement.
 @inline
 pub fn write_flat(
-    mut room: [u8], source: [u8], tokens: [clok.syntax.Token], spacing: Spacing, place: u64, columns_max: u64,
+    mut room: [u8], source: [u8], tokens: [clingore.syntax.Token], spacing: Spacing, place: u64, columns_max: u64,
 ) -> Option<u64> {
-    assert room.len() >= columns_max + clok.pretty.VECTOR_BYTES
+    assert room.len() >= columns_max + clingore.pretty.VECTOR_BYTES
     if spacing.is_plain() {
         write_plain(mut room, source, tokens, columns_max)
     } else {
@@ -16,7 +16,7 @@ pub fn write_flat(
 }
 
 @inline(never)
-priv fn write_plain(mut room: [u8], source: [u8], tokens: [clok.syntax.Token], columns_max: u64) -> Option<u64> {
+priv fn write_plain(mut room: [u8], source: [u8], tokens: [clingore.syntax.Token], columns_max: u64) -> Option<u64> {
     let column: u64 = 0
     let previous = Blanks {}
     for token in tokens {
@@ -30,7 +30,7 @@ priv fn write_plain(mut room: [u8], source: [u8], tokens: [clok.syntax.Token], c
 
 @inline(never)
 priv fn write_marked(
-    mut room: [u8], source: [u8], tokens: [clok.syntax.Token], spacing: Spacing, place: u64, columns_max: u64,
+    mut room: [u8], source: [u8], tokens: [clingore.syntax.Token], spacing: Spacing, place: u64, columns_max: u64,
 ) -> Option<u64> {
     let column: u64 = 0
     let previous = Blanks {}
@@ -49,7 +49,7 @@ priv fn write_marked(
 @inline
 @overflow(wrap)
 priv fn write_token(
-    mut room: [u8], source: [u8], token: clok.syntax.Token, column: u64, has_space: bool, columns_max: u64,
+    mut room: [u8], source: [u8], token: clingore.syntax.Token, column: u64, has_space: bool, columns_max: u64,
 ) -> u64 {
     let start = token.span.start.to_u64()
     let length = token.span.end.to_u64() - start
@@ -59,7 +59,7 @@ priv fn write_token(
     // Bytes are never fewer than columns, except for text that `is_plain` turns away.
     let end = at + length
     if end > columns_max { return end }
-    clok.pretty.copy_bytes(mut room, at, source, start, length)
+    clingore.pretty.copy_bytes(mut room, at, source, start, length)
     if token.kind is .String | .ScriptCode && !is_plain(source[start..start + length]) { return columns_max + 1 }
     end
 }

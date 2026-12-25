@@ -1,4 +1,4 @@
-namespace clok.lint
+namespace clingore.lint
 
 /// All rules, and the only place that lists them. A rule comes after the one it gives way to.
 pub fn rules() -> Vec<Rule> {

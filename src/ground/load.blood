@@ -1,12 +1,12 @@
 /// Reads the files of a program, and those that they include.
-namespace clok.ground
+namespace clingore.ground
 
 /// How many tokens may be parsed before the parser drops them.
 const RELEASED_TOKENS: u64 = 256
 
 /// A file that is not read to its end.
 priv struct OpenFile {
-    parser: clok.syntax.Parser
+    parser: clingore.syntax.Parser
     reader: Reader
     text: Vec<u8>
     /// The block in which it starts, and to which it returns after an `#include`.
@@ -29,7 +29,7 @@ priv fn Context.open_text(mut context: Context, name: str, text: Vec<u8>, added_
     let file = context.messages.sources.len().to_u32()
     context.messages.sources.push(Source { name: name.clone(), text: text.clone(), added_count })
     OpenFile {
-        parser: clok.syntax.Parser.open(text), reader: Reader.of_file(file), text: text.clone(), block: "base"
+        parser: clingore.syntax.Parser.open(text), reader: Reader.of_file(file), text: text.clone(), block: "base"
         parameters: [], is_at_block: true
     }
 }

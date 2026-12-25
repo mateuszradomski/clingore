@@ -1,5 +1,5 @@
 /// The binary heap of the C++ library that clasp is built with: the order among equal keys decides what the search does.
-namespace clok.solve
+namespace clingore.solve
 
 @derive(Copy)
 struct Keyed {

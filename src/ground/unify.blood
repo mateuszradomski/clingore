@@ -1,7 +1,7 @@
 /// Tells whether a head can derive an atom that a body asks for. The dependencies between statements follow from this.
 ///
 /// Like in gringo this is an approximation: what is calculated can be anything.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy)
 priv enum GroundKind {

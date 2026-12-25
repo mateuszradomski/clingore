@@ -1,5 +1,5 @@
 /// From the problem to the start of search: the solver learns about variables, then about constraints.
-namespace clok.solve
+namespace clingore.solve
 
 /// After all variables of the problem are known. Constraints can be added from here on.
 pub fn Solver.start_constraints(mut solver: Solver) {

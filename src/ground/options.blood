@@ -1,5 +1,5 @@
 /// The options of gringo.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy, Eq)
 pub enum OutputFormat { Intermediate, Text, Reify, Smodels }

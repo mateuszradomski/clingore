@@ -1,5 +1,5 @@
 /// Terms as gringo prints them in messages.
-namespace clok.ground
+namespace clingore.ground
 
 /// What is left to print, the next part last.
 @derive(Copy)

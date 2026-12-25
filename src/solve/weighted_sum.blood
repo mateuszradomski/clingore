@@ -1,5 +1,5 @@
 /// Weighted sums of literals that have to reach a bound, before they become a constraint.
-namespace clok.solve
+namespace clingore.solve
 
 pub struct WeightedSum {
     pub literals: Vec<WeightedLiteral>
@@ -113,7 +113,7 @@ fn Solver.finish_sum(mut solver: Solver, mut sum: WeightedSum) {
     }
     if sum.reach > WEIGHT_MAX { solver.has_overflow = true }
     if weight_min != weight_max {
-        clok.sort.sort_by(mut sum.literals, |left, right| right.weight.cmp(left.weight))
+        clingore.sort.sort_by(mut sum.literals, |left, right| right.weight.cmp(left.weight))
     } else if weight_min != 1 {
         sum.bound = divided_up(sum.bound, weight_min)
         sum.reach = divided_up(sum.reach, weight_min)

@@ -6,28 +6,28 @@
 /// not judge the source as a program. Behind them are the diagnostics, with `push_diagnostics` for each.
 /// JSON would need less explaining, but what reads and writes it would be a sixth of the build, which
 /// everybody has to download.
-namespace clok.wasm
+namespace clingore.wasm
 
 /// `path` names the source in messages. Settings that are `NONE` or empty get their default.
 pub fn answer_format(source: [u8], path: str, line_width: u32, indent_width: u32, indent_style: str) -> std.bytes.Bytes {
-    let config = clok.config.FormatterConfig {
+    let config = clingore.config.FormatterConfig {
         line_width: given(line_width), indent_width: given(indent_width)
         indent_style: if indent_style.is_empty() { .None } else { .Some(indent_style.clone()) }
     }
     let normal = normal_copy_of(source)
     try {
-        let style = clok.config.resolve_style(clok.config.FormatterConfig {}, config)?
-        let formatted = clok.format.format(normal.view_of(), style)?
+        let style = clingore.config.resolve_style(clingore.config.FormatterConfig {}, config)?
+        let formatted = clingore.format.format(normal.view_of(), style)?
         answer_of("", formatted.view_of())
     } catch {
-        clok.config.ConfigError.Wrong(text) => answer_of("clok: $text", "")
-        clok.format.FormatError.Syntax(diagnostics) => {
-            let answer = answer_of("clok: $path does not parse.", "")
+        clingore.config.ConfigError.Wrong(text) => answer_of("clingore: $text", "")
+        clingore.format.FormatError.Syntax(diagnostics) => {
+            let answer = answer_of("clingore: $path does not parse.", "")
             push_diagnostics(mut answer, path, normal.view_of(), diagnostics)
             answer
         }
-        clok.format.FormatError.Unfaithful(_) => {
-            answer_of("clok: $path: internal error: formatting would change the program. Please report this.", "")
+        clingore.format.FormatError.Unfaithful(_) => {
+            answer_of("clingore: $path: internal error: formatting would change the program. Please report this.", "")
         }
     }
 }
@@ -36,38 +36,38 @@ pub fn answer_format(source: [u8], path: str, line_width: u32, indent_width: u32
 /// `is_whole_program` is all that clingo gets, so what it lacks is missing.
 pub fn answer_lint(source: [u8], path: str, levels: str, is_whole_program: bool) -> std.bytes.Bytes {
     let normal = normal_copy_of(source)
-    let known = read_levels(levels) catch { clok.config.ConfigError.Wrong(text) => return answer_of("clok: $text", "") }
-    let programs: Vec<clok.lint.Program> = []
+    let known = read_levels(levels) catch { clingore.config.ConfigError.Wrong(text) => return answer_of("clingore: $text", "") }
+    let programs: Vec<clingore.lint.Program> = []
     let own: Vec<u32> = []
     if is_whole_program && known.need_programs() {
         programs.push(program_of(normal.view_of(), path, known.need_kinds()))
         own.push(0)
     }
-    let diagnostics = clok.lint.lint(normal.view_of(), known, programs, own)
+    let diagnostics = clingore.lint.lint(normal.view_of(), known, programs, own)
     let obstacle: str = if programs.len() > 0 { programs[0].obstacle.clone() ?? "" } else { "" }
     let answer = answer_of("", obstacle)
     push_diagnostics(mut answer, path, normal.view_of(), diagnostics)
     answer
 }
 
-priv fn given(number: u32) -> Option<u64> { if number == clok.syntax.NONE { .None } else { .Some(number.to_u64()) } }
+priv fn given(number: u32) -> Option<u64> { if number == clingore.syntax.NONE { .None } else { .Some(number.to_u64()) } }
 
-priv fn read_levels(text: str) -> clok.lint.Levels fails { clok.config.ConfigError } {
-    let levels = clok.lint.Levels.default()
+priv fn read_levels(text: str) -> clingore.lint.Levels fails { clingore.config.ConfigError } {
+    let levels = clingore.lint.Levels.default()
     let start: u64 = 0
     while start < text.len() {
         let end = std.bytes.find_byte(text, start, text.len(), '\n')
         let equals = std.bytes.find_byte(text, start, end, '=')
-        clok.config.set_level(mut levels, text[start..equals], text[std.num.min(equals + 1, end)..end])?
+        clingore.config.set_level(mut levels, text[start..equals], text[std.num.min(equals + 1, end)..end])?
         start = end + 1
     }
     levels
 }
 
 /// The program whose only file is `source`.
-priv fn program_of(source: [u8], path: str, needs_kinds: bool) -> clok.lint.Program {
-    let summary = clok.lint.summarize(source, needs_kinds)
-    let program = clok.lint.Program.new()
+priv fn program_of(source: [u8], path: str, needs_kinds: bool) -> clingore.lint.Program {
+    let summary = clingore.lint.summarize(source, needs_kinds)
+    let program = clingore.lint.Program.new()
     program.add(path, summary)
     if program.obstacle is .None && summary.includes.len() > 0 {
         program.obstacle = .Some("$path includes `${summary.includes[0]}`, which is not part of it")
@@ -83,16 +83,16 @@ priv fn answer_of(error: str, result: [u8]) -> std.bytes.Bytes {
     answer
 }
 
-/// Seven texts for each. The last is what `clok lint` prints: all of the others, with the source around
+/// Seven texts for each. The last is what `clingore lint` prints: all of the others, with the source around
 /// it. There are no offsets, because they would count UTF-8, which JavaScript has no use for.
 priv fn push_diagnostics(
-    mut answer: std.bytes.Bytes, path: str, source: [u8], diagnostics: Vec<clok.diagnostic.Diagnostic>,
+    mut answer: std.bytes.Bytes, path: str, source: [u8], diagnostics: Vec<clingore.diagnostic.Diagnostic>,
 ) {
-    let locator = clok.diagnostic.Locator.new(source)
+    let locator = clingore.diagnostic.Locator.new(source)
     let text = std.bytes.Bytes.new()
     for diagnostic in diagnostics {
         text.clear()
-        clok.diagnostic.render(mut text, clok.diagnostic.Palette { is_enabled: false }, path, source, mut locator, diagnostic)
+        clingore.diagnostic.render(mut text, clingore.diagnostic.Palette { is_enabled: false }, path, source, mut locator, diagnostic)
         let start = std.num.min(diagnostic.span.start.to_u64(), source.len())
         push_text(mut answer, if diagnostic.severity is .Error { "error" } else { "warning" })
         push_text(mut answer, diagnostic.category)
@@ -111,7 +111,7 @@ priv fn push_text(mut answer: std.bytes.Bytes, text: [u8]) {
 }
 
 priv fn normal_copy_of(source: [u8]) -> std.bytes.Bytes {
-    let copy = clok.format.copy_of(source)
-    clok.format.normalize(mut copy)
+    let copy = clingore.format.copy_of(source)
+    clingore.format.normalize(mut copy)
     copy
 }

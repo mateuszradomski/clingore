@@ -1,5 +1,5 @@
 /// The domain heuristic: `#heuristic` directives change the level, factor, sign and score of variables.
-namespace clok.solve
+namespace clingore.solve
 
 pub const MODIFIER_LEVEL: u32 = 0
 pub const MODIFIER_SIGN: u32 = 1
@@ -127,7 +127,7 @@ fn MergedModifiers.merge(mut merged: MergedModifiers, modifier: u32, bias: i32, 
 
 /// Sorts the directives and leaves the one with the highest priority of each kind.
 pub fn DomainOrder.simplify(mut domain: DomainOrder) {
-    clok.sort.sort_by(mut domain.entries, compare_entries)
+    clingore.sort.sort_by(mut domain.entries, compare_entries)
     let kept: Vec<DomainEntry> = []
     let start: u64 = 0
     while start < domain.entries.len() {

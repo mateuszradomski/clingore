@@ -1,11 +1,11 @@
 /// Finds what a file says about the arguments of predicates: what its facts give them, and what its rules
 /// pass on to them.
-namespace clok.lint
+namespace clingore.lint
 
 pub struct FlowReader {
     /// What is found.
     pub table: KindTable
-    priv locator: clok.diagnostic.Locator
+    priv locator: clingore.diagnostic.Locator
     // These are about the current statement, and only here to keep their memory.
     priv variables: Variables
     priv uses: Uses
@@ -15,7 +15,7 @@ pub struct FlowReader {
 
 pub fn FlowReader.new(source: [u8]) -> FlowReader {
     FlowReader {
-        table: KindTable.new(), locator: clok.diagnostic.Locator.new(source), variables: Variables.new(), uses: Uses.new()
+        table: KindTable.new(), locator: clingore.diagnostic.Locator.new(source), variables: Variables.new(), uses: Uses.new()
         found: [], limits: []
     }
 }
@@ -26,7 +26,7 @@ priv enum VariablesState { Unread, Unknown, Read }
 
 /// Reads the one statement in the tree. `atoms` are all that it mentions, and `ids` their numbers in `signatures`.
 pub fn FlowReader.read(
-    mut r: FlowReader, source: [u8], mut tree: clok.syntax.Tree, atoms: Vec<Atom>, ids: Vec<u32>,
+    mut r: FlowReader, source: [u8], mut tree: clingore.syntax.Tree, atoms: Vec<Atom>, ids: Vec<u32>,
     mut signatures: Signatures,
 ) {
     assert atoms.len() == ids.len()
@@ -34,7 +34,7 @@ pub fn FlowReader.read(
     let state: VariablesState = .Unread
     for index in 0..atoms.len() {
         let atom = atoms[index]
-        if !(atom.role is .Derived | .DerivedByChoice) || atom.terms == clok.syntax.NONE { continue }
+        if !(atom.role is .Derived | .DerivedByChoice) || atom.terms == clingore.syntax.NONE { continue }
         if atom.arity > TRACKED_ARITY_MAX { continue }
         let first = r.table.arguments_of(ids[index], atom.arity)
         let position = atom.arity
@@ -53,7 +53,7 @@ pub fn FlowReader.read(
     }
 }
 
-priv fn FlowReader.read_variables(mut r: FlowReader, source: [u8], mut tree: clok.syntax.Tree) -> VariablesState {
+priv fn FlowReader.read_variables(mut r: FlowReader, source: [u8], mut tree: clingore.syntax.Tree) -> VariablesState {
     let statement = tree.extents[tree.extents.len() - 1]
     tree.link()
     let _ = r.variables.read(source, tree, statement.token_start.to_u64(), statement.token_end.to_u64(), true)
@@ -64,7 +64,7 @@ priv fn FlowReader.read_variables(mut r: FlowReader, source: [u8], mut tree: clo
 }
 
 priv fn FlowReader.add_variable(
-    mut r: FlowReader, source: [u8], tree: clok.syntax.Tree, argument: u32, token: u32, state: VariablesState,
+    mut r: FlowReader, source: [u8], tree: clingore.syntax.Tree, argument: u32, token: u32, state: VariablesState,
     mut signatures: Signatures,
 ) {
     if state is .Unknown {
@@ -73,24 +73,24 @@ priv fn FlowReader.add_variable(
     }
     let slot = r.variables.occurrences[r.variables.first_at(token)].slot
     // One that belongs to an element has its own conditions, and no one looks at those here.
-    let is_followed = slot != clok.syntax.NONE && r.variables.slots[slot.to_u64()].scope == SCOPE_STATEMENT
+    let is_followed = slot != clingore.syntax.NONE && r.variables.slots[slot.to_u64()].scope == SCOPE_STATEMENT
     if !is_followed {
         r.table.open(argument)
         return
     }
     r.found.clear()
-    r.uses.limits_of(tree, r.variables, slot, clok.syntax.NONE, false, mut r.found)
+    r.uses.limits_of(tree, r.variables, slot, clingore.syntax.NONE, false, mut r.found)
     r.limits.clear()
     for index in 0..r.found.len() {
         let limit: KindLimit = match r.found[index] {
             .Argument { atom, position } => .Argument { signature: signatures.id_of(source, atom).to_u32(), position }
             .Symbol(span) => {
-                let symbol = r.table.symbol_of(clok.syntax.text_of(source, span))
+                let symbol = r.table.symbol_of(clingore.syntax.text_of(source, span))
                 .Symbol(SymbolUse { symbol, place: r.add_place(source, span) })
             }
-            .NotSymbol(span) => .NotSymbol(r.table.symbol_of(clok.syntax.text_of(source, span)))
-            .Below(span) => .Below(r.table.symbol_of(clok.syntax.text_of(source, span)))
-            .Above(span) => .Above(r.table.symbol_of(clok.syntax.text_of(source, span)))
+            .NotSymbol(span) => .NotSymbol(r.table.symbol_of(clingore.syntax.text_of(source, span)))
+            .Below(span) => .Below(r.table.symbol_of(clingore.syntax.text_of(source, span)))
+            .Above(span) => .Above(r.table.symbol_of(clingore.syntax.text_of(source, span)))
             .Number => .Number
             .Unclear => .Unclear
         }
@@ -101,9 +101,9 @@ priv fn FlowReader.add_variable(
 
 /// Anything but a variable.
 priv fn FlowReader.add_term(
-    mut r: FlowReader, source: [u8], tree: clok.syntax.Tree, argument: u32, term: clok.syntax.Extent,
+    mut r: FlowReader, source: [u8], tree: clingore.syntax.Tree, argument: u32, term: clingore.syntax.Extent,
 ) {
-    let node = clok.syntax.Node { kind: term.kind, token_start: term.token_start, token_end: term.token_end }
+    let node = clingore.syntax.Node { kind: term.kind, token_start: term.token_start, token_end: term.token_end }
     if is_always_number(tree, node) {
         r.table.add_number(argument)
         return
@@ -111,21 +111,21 @@ priv fn FlowReader.add_term(
     let token = tree.token(term.token_start)
     if term.kind is .PlaceholderTerm {
         r.table.open(argument)
-        let text = clok.syntax.text_of(source, token.span)
+        let text = clingore.syntax.text_of(source, token.span)
         if text.ends_with("|orNil") && !is_mentioned_again(source, tree, term.token_start) {
             r.add_symbol(source, argument, "nil", token.span)
         }
         return
     }
     if token.kind is .Identifier | .String && term.token_end - term.token_start == 1 {
-        r.add_symbol(source, argument, clok.syntax.text_of(source, token.span), token.span)
+        r.add_symbol(source, argument, clingore.syntax.text_of(source, token.span), token.span)
         return
     }
     r.table.open(argument)
 }
 
 /// The rest of the rule has the same placeholder, as in `&key|orNil != nil`, and may rule out something.
-priv fn is_mentioned_again(source: [u8], tree: clok.syntax.Tree, token: u32) -> bool {
+priv fn is_mentioned_again(source: [u8], tree: clingore.syntax.Tree, token: u32) -> bool {
     let statement = tree.extents[tree.extents.len() - 1]
     for index in statement.token_start..statement.token_end {
         if index == token || !(tree.token(index).kind is .Placeholder) { continue }
@@ -135,13 +135,13 @@ priv fn is_mentioned_again(source: [u8], tree: clok.syntax.Tree, token: u32) -> 
     false
 }
 
-priv fn FlowReader.add_symbol(mut r: FlowReader, source: [u8], argument: u32, text: [u8], span: clok.syntax.Span) {
+priv fn FlowReader.add_symbol(mut r: FlowReader, source: [u8], argument: u32, text: [u8], span: clingore.syntax.Span) {
     if r.table.is_full(argument) { return }
     let symbol = r.table.symbol_of(text)
     if r.table.add_symbol(argument, symbol) { let _ = r.add_place(source, span) }
 }
 
-priv fn FlowReader.add_place(mut r: FlowReader, source: [u8], span: clok.syntax.Span) -> u32 {
+priv fn FlowReader.add_place(mut r: FlowReader, source: [u8], span: clingore.syntax.Span) -> u32 {
     let start = span.start.to_u64()
     r.locator.move_to(source, start)
     let index = r.table.places.len().to_u32()
@@ -151,7 +151,7 @@ priv fn FlowReader.add_place(mut r: FlowReader, source: [u8], span: clok.syntax.
 
 /// Names that stand for something else: those of `#const` and `#program`, and any that is calculated with,
 /// because its value then comes from the command line.
-priv fn FlowReader.read_constants(mut r: FlowReader, source: [u8], mut tree: clok.syntax.Tree) {
+priv fn FlowReader.read_constants(mut r: FlowReader, source: [u8], mut tree: clingore.syntax.Tree) {
     let statement = tree.extents[tree.extents.len() - 1]
     match statement.kind {
         .ConstStatement => {
@@ -160,13 +160,13 @@ priv fn FlowReader.read_constants(mut r: FlowReader, source: [u8], mut tree: clo
             let value = tree.token(statement.token_start + 3).kind
             let is_number = value is .Number || (value is .Minus && tree.token(statement.token_start + 4).kind is .Number)
             let is_plain = statement.token_end - statement.token_start <= if value is .Minus { 6 } else { 5 }
-            r.table.add_constant(clok.syntax.text_of(source, name), is_number && is_plain)
+            r.table.add_constant(clingore.syntax.text_of(source, name), is_number && is_plain)
             return
         }
         .ProgramStatement => {
             for extent in tree.extents {
                 if !(extent.kind is .NameTerm) { continue }
-                r.table.add_constant(clok.syntax.text_of(source, tree.token(extent.token_start).span), false)
+                r.table.add_constant(clingore.syntax.text_of(source, tree.token(extent.token_start).span), false)
             }
             return
         }
@@ -178,12 +178,12 @@ priv fn FlowReader.read_constants(mut r: FlowReader, source: [u8], mut tree: clo
         let node = tree.nodes[index]
         if !(node.kind is .NameTerm) || node.token_end - node.token_start != 1 { continue }
         if !is_calculated_with(tree, node) && !is_ordered(tree, node) { continue }
-        r.table.add_constant(clok.syntax.text_of(source, tree.token(node.token_start).span), false)
+        r.table.add_constant(clingore.syntax.text_of(source, tree.token(node.token_start).span), false)
     }
 }
 
 /// Whether there may be one, at a glance.
-priv fn has_named_operand(tree: clok.syntax.Tree) -> bool {
+priv fn has_named_operand(tree: clingore.syntax.Tree) -> bool {
     let has_name = false
     let has_operation = false
     for extent in tree.extents {
@@ -197,7 +197,7 @@ priv fn has_named_operand(tree: clok.syntax.Tree) -> bool {
 }
 
 /// `n` in `X < n` or `n { p(X) }`.
-priv fn is_ordered(tree: clok.syntax.Tree, name: clok.syntax.Node) -> bool {
+priv fn is_ordered(tree: clingore.syntax.Tree, name: clingore.syntax.Node) -> bool {
     match tree.node(name.parent).kind {
         .Aggregate => true
         .ComparisonLiteral => {
@@ -207,4 +207,4 @@ priv fn is_ordered(tree: clok.syntax.Tree, name: clok.syntax.Node) -> bool {
     }
 }
 
-priv fn is_order(kind: clok.syntax.TokenKind) -> bool { kind is .Less | .LessEqual | .Greater | .GreaterEqual }
+priv fn is_order(kind: clingore.syntax.TokenKind) -> bool { kind is .Less | .LessEqual | .Greater | .GreaterEqual }

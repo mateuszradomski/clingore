@@ -1,14 +1,14 @@
-/// The command line and `clok.json`, parsed into one trusted `Request`.
-namespace clok.cli
+/// The command line and `clingore.json`, parsed into one trusted `Request`.
+namespace clingore.cli
 
-pub const VERSION: str = "clok 0.1.0"
-priv const CONFIG_NAME: str = "clok.json"
+pub const VERSION: str = "clingore 0.1.0"
+priv const CONFIG_NAME: str = "clingore.json"
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 priv struct ConfigFile {
     @std.Json(rename: "$$schema")
     schema: Option<str> = .None
-    formatter: Option<clok.config.FormatterConfig> = .None
+    formatter: Option<clingore.config.FormatterConfig> = .None
     linter: Option<ConfigLinter> = .None
 }
 
@@ -34,7 +34,7 @@ pub enum Input {
 pub struct FormatOptions {
     pub input: Input
     pub should_write: bool
-    pub style: clok.pretty.Style
+    pub style: clingore.pretty.Style
     /// `None` lets the terminal decide.
     pub color: Option<bool>
 }
@@ -49,7 +49,7 @@ pub struct ProgramPatterns {
 
 pub struct LintOptions {
     pub input: Input
-    pub levels: clok.lint.Levels
+    pub levels: clingore.lint.Levels
     pub programs: ProgramPatterns
     /// `None` lets the terminal decide.
     pub color: Option<bool>
@@ -77,13 +77,13 @@ pub fn parse_options(arguments: Vec<str>) -> Request
         return Request.Lint(LintOptions { input, levels, programs, color: parse_color(parsed.value_of(.Color))? })
     }
     assert parsed.command is .Format
-    let flags = clok.config.FormatterConfig { line_width, indent_width, indent_style: parsed.value_of(.IndentStyle) }
-    let style = clok.config.resolve_style(flags, config.formatter.clone() ?? clok.config.FormatterConfig {}) catch {
-        clok.config.ConfigError.Wrong(text) => fail OptionError.Usage("clok: $text")
+    let flags = clingore.config.FormatterConfig { line_width, indent_width, indent_style: parsed.value_of(.IndentStyle) }
+    let style = clingore.config.resolve_style(flags, config.formatter.clone() ?? clingore.config.FormatterConfig {}) catch {
+        clingore.config.ConfigError.Wrong(text) => fail OptionError.Usage("clingore: $text")
     }
     let should_write = parsed.has(.Write)
     if should_write && reads_stdin(stdin_file_path, parsed.paths) {
-        fail OptionError.Usage("clok: --write needs files; stdin is formatted to stdout.")
+        fail OptionError.Usage("clingore: --write needs files; stdin is formatted to stdout.")
     }
     let input = resolve_input(stdin_file_path, parsed.paths.clone())?
     Request.Format(FormatOptions { input, should_write, style, color: parse_color(parsed.value_of(.Color))? })
@@ -99,17 +99,17 @@ priv fn resolve_input(stdin_name: Option<str>, move paths: Vec<str>) -> Input fa
         return .Paths(move paths)
     }
     if paths.len() > (if paths.contains("-") { 1 } else { 0 }) {
-        fail OptionError.Usage("clok: stdin and other paths cannot be read together.")
+        fail OptionError.Usage("clingore: stdin and other paths cannot be read together.")
     }
     .Stdin(stdin_name.clone() ?? "<stdin>")
 }
 
-priv fn resolve_levels(by_name: Map<str, Option<str>>) -> clok.lint.Levels fails { OptionError } {
-    let levels = clok.lint.Levels.default()
+priv fn resolve_levels(by_name: Map<str, Option<str>>) -> clingore.lint.Levels fails { OptionError } {
+    let levels = clingore.lint.Levels.default()
     for name in by_name.keys_view() {
         let .Some(.Some(value)) = by_name.lookup(name) else { continue }
-        clok.config.set_level(mut levels, name, value) catch {
-            clok.config.ConfigError.Wrong(text) => fail OptionError.Usage("clok: $text")
+        clingore.config.set_level(mut levels, name, value) catch {
+            clingore.config.ConfigError.Wrong(text) => fail OptionError.Usage("clingore: $text")
         }
     }
     levels
@@ -120,7 +120,7 @@ priv fn parse_color(value: Option<str>) -> Option<bool> fails { OptionError } {
     if when == "auto" { return .None }
     if when == "always" { return .Some(true) }
     if when == "never" { return .Some(false) }
-    fail OptionError.Usage("clok: --color must be `auto`, `always` or `never`, not `$when`.")
+    fail OptionError.Usage("clingore: --color must be `auto`, `always` or `never`, not `$when`.")
 }
 
 /// Empty when there is no configuration.
@@ -136,22 +136,22 @@ priv fn load_config(path: str) -> ConfigFile needs { std.sys.Fs } fails { Option
         check_rule_names(text)?
         config
     } catch {
-        std.sys.IoError { kind, .. } => fail OptionError.Usage("clok: cannot read $path: $kind")
-        std.Malformed { .. } => fail OptionError.Usage("clok: $path is not valid UTF-8.")
+        std.sys.IoError { kind, .. } => fail OptionError.Usage("clingore: cannot read $path: $kind")
+        std.Malformed { .. } => fail OptionError.Usage("clingore: $path is not valid UTF-8.")
         std.json.Bad { at, field, .. } => {
             let place = if field is .Some(name) { "near `$name`" } else { "at byte $at" }
-            fail OptionError.Usage("clok: $path is not a valid configuration: unknown key or wrong value $place.")
+            fail OptionError.Usage("clingore: $path is not a valid configuration: unknown key or wrong value $place.")
         }
-        clok.config.ConfigError.Wrong(problem) => fail OptionError.Usage("clok: $path: $problem")
+        clingore.config.ConfigError.Wrong(problem) => fail OptionError.Usage("clingore: $path: $problem")
     }
 }
 
-priv fn check_rule_names(text: str) fails { std.json.Bad, clok.config.ConfigError } {
+priv fn check_rule_names(text: str) fails { std.json.Bad, clingore.config.ConfigError } {
     let .Some(linter) = std.json.Cursor.new(text).opt_field("linter")? else { return }
-    clok.config.check_rule_names(linter)?
+    clingore.config.check_rule_names(linter)?
 }
 
-/// The nearest `clok.json`, from the working directory upwards.
+/// The nearest `clingore.json`, from the working directory upwards.
 priv fn find_config() -> Option<str> needs { std.sys.Fs } {
     let directory = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => return .None }
     while true {

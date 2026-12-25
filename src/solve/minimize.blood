@@ -1,5 +1,5 @@
 /// Branch and bound: keeps the sums of an objective below those of the best model.
-namespace clok.solve
+namespace clingore.solve
 
 const UNDO_NEW_LEVEL: u32 = 1 << 31
 const REFERENCE_MINIMIZE: Reference = Reference { code: KIND_MINIMIZE }

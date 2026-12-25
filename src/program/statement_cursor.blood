@@ -1,5 +1,5 @@
 /// Goes through the statements of a program in the order in which they were made.
-namespace clok.program
+namespace clingore.program
 
 /// A statement with its position in the list of its kind. For terms and elements of theories the position is their number.
 @derive(Copy)

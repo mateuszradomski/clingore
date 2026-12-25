@@ -2,7 +2,7 @@
 ///
 /// Each such component has a solver whose models are its unfounded sets. The assignment of the main solver, the
 /// generator, becomes assumptions of the tester. If there is a model, the main solver learns why it is not founded.
-namespace clok.solve
+namespace clingore.solve
 
 const TESTED_PLAIN: u32 = 0
 /// The atom is in the head of a disjunction, and true for good.

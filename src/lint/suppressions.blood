@@ -1,6 +1,6 @@
-/// `% clok-ignore lint/<rule>` comments: which rules are silent where, and which of the comments
+/// `% clingore-ignore lint/<rule>` comments: which rules are silent where, and which of the comments
 /// turn out to do nothing.
-namespace clok.lint
+namespace clingore.lint
 
 /// Problems with suppressions are not a rule: silencing them would take another suppression.
 priv const CATEGORY: str = "suppression"
@@ -9,7 +9,7 @@ priv const CATEGORY: str = "suppression"
 priv struct Suppression {
     /// The index of its rule.
     rule: u64
-    comment: clok.syntax.Span
+    comment: clingore.syntax.Span
     is_used: bool = false
     /// Some statement it covers was not judged, so nobody knows whether it is needed.
     is_undecided: bool = false
@@ -18,9 +18,9 @@ priv struct Suppression {
 /// At most one of each scope is in force for a rule. These are indices into `all`, or `NONE`.
 @derive(Copy)
 priv struct InForce {
-    statement: u32 = clok.syntax.NONE
-    range: u32 = clok.syntax.NONE
-    file: u32 = clok.syntax.NONE
+    statement: u32 = clingore.syntax.NONE
+    range: u32 = clingore.syntax.NONE
+    file: u32 = clingore.syntax.NONE
 }
 
 pub struct Suppressions {
@@ -41,12 +41,12 @@ pub enum CommentPlace { FileTop, BeforeStatement, WithinStatement }
 
 /// Takes the comments before a statement, or those inside it.
 pub fn Suppressions.read(
-    mut s: Suppressions, source: [u8], rules: [Rule], comments: [clok.syntax.Comment], place: CommentPlace,
-    mut diagnostics: Vec<clok.diagnostic.Diagnostic>,
+    mut s: Suppressions, source: [u8], rules: [Rule], comments: [clingore.syntax.Comment], place: CommentPlace,
+    mut diagnostics: Vec<clingore.diagnostic.Diagnostic>,
 ) {
     for comment in comments {
-        let .Some(directive) = clok.directive.directive_of(source, comment) else { continue }
-        let tool = clok.syntax.text_of(source, directive.tool)
+        let .Some(directive) = clingore.directive.directive_of(source, comment) else { continue }
+        let tool = clingore.syntax.text_of(source, directive.tool)
         if std.bytes.eq(tool, "format") { continue }
         if index_of_category(rules, tool) is .Some(rule) {
             s.apply(rules, rule, directive.scope, comment.span, place, mut diagnostics)
@@ -56,12 +56,12 @@ pub fn Suppressions.read(
     }
 }
 
-priv fn unknown_tool(source: [u8], rules: [Rule], tool: clok.syntax.Span, comment: clok.syntax.Span) -> clok.diagnostic.Diagnostic {
+priv fn unknown_tool(source: [u8], rules: [Rule], tool: clingore.syntax.Span, comment: clingore.syntax.Span) -> clingore.diagnostic.Diagnostic {
     let is_missing = tool.start == tool.end
-    let name = std.text.from_utf8_lossy(clok.syntax.text_of(source, tool))
+    let name = std.text.from_utf8_lossy(clingore.syntax.text_of(source, tool))
     let known: str = "`format`"
     for rule in rules { known.push(", `${rule.category()}`") }
-    clok.diagnostic.Diagnostic {
+    clingore.diagnostic.Diagnostic {
         category: CATEGORY
         message: if is_missing { "This suppression does not say what to ignore." } else { "There is no `$name` to ignore." }
         span: if is_missing { comment } else { tool }
@@ -70,13 +70,13 @@ priv fn unknown_tool(source: [u8], rules: [Rule], tool: clok.syntax.Span, commen
 }
 
 priv fn Suppressions.apply(
-    mut s: Suppressions, rules: [Rule], at: u64, scope: clok.directive.Scope, comment: clok.syntax.Span,
+    mut s: Suppressions, rules: [Rule], at: u64, scope: clingore.directive.Scope, comment: clingore.syntax.Span,
     place: CommentPlace,
-    mut diagnostics: Vec<clok.diagnostic.Diagnostic>,
+    mut diagnostics: Vec<clingore.diagnostic.Diagnostic>,
 ) {
     if scope is .End && !(place is .WithinStatement) {
-        if s.in_force[at].range == clok.syntax.NONE { diagnostics.push(does_nothing(rules[at], comment)) }
-        s.in_force[at].range = clok.syntax.NONE
+        if s.in_force[at].range == clingore.syntax.NONE { diagnostics.push(does_nothing(rules[at], comment)) }
+        s.in_force[at].range = clingore.syntax.NONE
         return
     }
     let index = s.all.len().to_u32()
@@ -85,7 +85,7 @@ priv fn Suppressions.apply(
     if place is .WithinStatement { return }
     match scope {
         .Statement => s.in_force[at].statement = index
-        .Start => { if s.in_force[at].range == clok.syntax.NONE { s.in_force[at].range = index } }
+        .Start => { if s.in_force[at].range == clingore.syntax.NONE { s.in_force[at].range = index } }
         .File => { if place is .FileTop { s.in_force[at].file = index } }
         .End => ()
     }
@@ -93,14 +93,14 @@ priv fn Suppressions.apply(
 
 /// Ends what covers only one statement.
 pub fn Suppressions.end_statement(mut s: Suppressions) {
-    for in_force in mut s.in_force { in_force.statement = clok.syntax.NONE }
+    for in_force in mut s.in_force { in_force.statement = clingore.syntax.NONE }
 }
 
 /// Whether a finding is to be kept quiet. Counts the suppression as needed.
 pub fn Suppressions.silences(mut s: Suppressions, rule: u64) -> bool {
     let in_force = s.in_force[rule]
     for index in [in_force.statement, in_force.range, in_force.file] {
-        if index == clok.syntax.NONE { continue }
+        if index == clingore.syntax.NONE { continue }
         s.all[index.to_u64()].is_used = true
         return true
     }
@@ -111,12 +111,12 @@ pub fn Suppressions.silences(mut s: Suppressions, rule: u64) -> bool {
 pub fn Suppressions.leave_undecided(mut s: Suppressions, rule: u64) {
     let in_force = s.in_force[rule]
     for index in [in_force.statement, in_force.range, in_force.file] {
-        if index != clok.syntax.NONE { s.all[index.to_u64()].is_undecided = true }
+        if index != clingore.syntax.NONE { s.all[index.to_u64()].is_undecided = true }
     }
 }
 
 /// Reports the suppressions that silenced nothing, except for rules that did not get to judge the file.
-pub fn Suppressions.finish(s: Suppressions, rules: [Rule], has_judged: Vec<bool>, mut diagnostics: Vec<clok.diagnostic.Diagnostic>) {
+pub fn Suppressions.finish(s: Suppressions, rules: [Rule], has_judged: Vec<bool>, mut diagnostics: Vec<clingore.diagnostic.Diagnostic>) {
     assert has_judged.len() == rules.len()
     for suppression in s.all {
         if suppression.is_used || suppression.is_undecided { continue }
@@ -126,13 +126,13 @@ pub fn Suppressions.finish(s: Suppressions, rules: [Rule], has_judged: Vec<bool>
     }
 }
 
-priv fn does_nothing(rule: Rule, comment: clok.syntax.Span) -> clok.diagnostic.Diagnostic {
-    clok.diagnostic.Diagnostic {
+priv fn does_nothing(rule: Rule, comment: clingore.syntax.Span) -> clingore.diagnostic.Diagnostic {
+    clingore.diagnostic.Diagnostic {
         severity: .Warning
         category: CATEGORY
         message: "This suppression of `${rule.category()}` does nothing."
         span: comment
-        hint: .Some("Remove it, or move it right before the statement it is for. `clok-ignore-all` goes to the top of the file.")
+        hint: .Some("Remove it, or move it right before the statement it is for. `clingore-ignore-all` goes to the top of the file.")
     }
 }
 

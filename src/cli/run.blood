@@ -1,5 +1,5 @@
-/// The commands: `clok format` reads, formats, and reports or writes.
-namespace clok.cli
+/// The commands: `clingore format` reads, formats, and reports or writes.
+namespace clingore.cli
 
 /// Everything is as it should be.
 pub const EXIT_OK: u8 = 0
@@ -41,7 +41,7 @@ pub fn run(arguments: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         }
         std.sys.IoError { kind, path } => {
             if kind is .BrokenPipe { return EXIT_OK }
-            std.sys.Stdio.eprintln("clok: $path: $kind")
+            std.sys.Stdio.eprintln("clingore: $path: $kind")
             EXIT_FOUND
         }
     }
@@ -51,7 +51,7 @@ priv fn format_stdin(name: str, options: FormatOptions) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let input = read_stdin()?
     let source = input.view_of()
-    let formatted = try { clok.format.format(source, options.style)? } catch {
+    let formatted = try { clingore.format.format(source, options.style)? } catch {
         error => {
             std.sys.Stdio.eprintln(describe_failure(name, source, error, palette_for(options.color, 2)))
             return EXIT_FOUND
@@ -70,7 +70,7 @@ pub fn read_stdin() -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Stdio } fails
         if input.len() == input.cap() { input.reserve(input.cap() * 3) }
         if std.sys.Stdio.read_in_max(mut input, input.cap() - input.len())? == 0 { break }
     }
-    clok.format.normalize(mut input)
+    clingore.format.normalize(mut input)
     input
 }
 
@@ -137,10 +137,10 @@ priv fn summary_of(totals: Totals, should_write: bool) -> str {
 pub fn files_text(count: u64) -> str { if count == 1 { "1 file" } else { "$count files" } }
 
 /// `descriptor` is 1 for stdout and 2 for stderr.
-pub fn palette_for(color: Option<bool>, descriptor: i32) -> clok.diagnostic.Palette
+pub fn palette_for(color: Option<bool>, descriptor: i32) -> clingore.diagnostic.Palette
     needs { std.sys.Stdio, std.sys.Env } {
-    if color is .Some(is_enabled) { return clok.diagnostic.Palette { is_enabled } }
+    if color is .Some(is_enabled) { return clingore.diagnostic.Palette { is_enabled } }
     // https://no-color.org
     let is_refused = std.sys.Env.var_non_empty("NO_COLOR") is .Some(_)
-    clok.diagnostic.Palette { is_enabled: !is_refused && std.sys.Stdio.is_tty(descriptor) }
+    clingore.diagnostic.Palette { is_enabled: !is_refused && std.sys.Stdio.is_tty(descriptor) }
 }

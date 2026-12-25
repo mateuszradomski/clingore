@@ -1,6 +1,6 @@
 /// Finds lines and columns. Diagnostics come in the order of the source, so this remembers where it
 /// is and never reads a line twice, however many of them there are and however long the lines.
-namespace clok.diagnostic
+namespace clingore.diagnostic
 
 /// Lines shown before and after the one with the problem.
 priv const CONTEXT_LINES: u64 = 2
@@ -82,7 +82,7 @@ pub fn Locator.column(mut l: Locator, source: [u8], offset: u64) -> u64 {
         l.width = 0
         l.measured_to = l.current().start
     }
-    l.width += clok.pretty.measure(source[l.measured_to..offset]).width_last.to_u64()
+    l.width += clingore.pretty.measure(source[l.measured_to..offset]).width_last.to_u64()
     l.measured_to = offset
     l.width + 1
 }

@@ -1,5 +1,5 @@
 /// The translation of extended rules into normal ones.
-namespace clok.solve
+namespace clingore.solve
 
 /// Rules behind each other in one buffer.
 struct RuleBatch {
@@ -113,7 +113,7 @@ fn Transform.add_sum(mut transform: Transform, is_choice: bool, head: [u32], bou
     for i in 0..goals.len() {
         transform.literals.push(WeightedLiteral { literal: goals[i], weight: weights[i] })
     }
-    clok.sort.sort_by(mut transform.literals, |left, right| right.weight.cmp(left.weight))
+    clingore.sort.sort_by(mut transform.literals, |left, right| right.weight.cmp(left.weight))
     for literal in mut transform.literals { literal.weight = std.num.min(literal.weight, bound) }
     transform.bound = bound
     transform.add_sorted_sum(atom, strategy)

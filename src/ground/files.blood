@@ -1,5 +1,5 @@
 /// The files that a program is made of.
-namespace clok.ground
+namespace clingore.ground
 
 pub service ProgramFiles {
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError }

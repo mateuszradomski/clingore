@@ -1,5 +1,5 @@
 import { compile } from './compile.js'
-import { ClokError } from './index.js'
+import { ClingoreError } from './index.js'
 import { wasmBrotliBase64 } from './runner-module.js'
 
 const EXIT_SATISFIABLE = 10
@@ -21,10 +21,10 @@ export function run(args, options = {}) {
   // Memory of WebAssembly only grows, so each run gets its own, which goes when the run is over.
   const { exports } = new WebAssembly.Instance(wasmModule, {
     env: {
-      clok_now: () => performance.now(),
+      clingore_now: () => performance.now(),
       ...reading(bytesOf(input, 'input'), files, () => exports.memory.buffer),
-      clok_write_output: (at, length) => output.push(copyOf(exports.memory.buffer, at, length)),
-      clok_write_messages: (at, length) => messages.push(copyOf(exports.memory.buffer, at, length)),
+      clingore_write_output: (at, length) => output.push(copyOf(exports.memory.buffer, at, length)),
+      clingore_write_messages: (at, length) => messages.push(copyOf(exports.memory.buffer, at, length)),
     },
   })
   const bytes = encoder.encode(commandLine)
@@ -36,12 +36,12 @@ export function run(args, options = {}) {
 export function solve(source, options = {}) {
   const { arguments: args = [], files, ...unknown } = options
   refuseOptions(unknown)
-  if (typeof source !== 'string') throw new TypeError('clok: the source has to be a string.')
+  if (typeof source !== 'string') throw new TypeError('clingore: the source has to be a string.')
   const { exitStatus, output, messages } = run(['-', ...args, '--outf=2'], { input: source, files })
   const isReport = output.startsWith('{')
   // Errors have a bit of their own, even when they come after an answer. Only wrong arguments do not.
   if (!isReport || (exitStatus & ~STATUS_BITS) !== 0) {
-    throw new ClokError(messages.trimEnd() || 'clok: with these arguments there is nothing to solve.', [])
+    throw new ClingoreError(messages.trimEnd() || 'clingore: with these arguments there is nothing to solve.', [])
   }
   const report = JSON.parse(output)
   const witnesses = report.Call.flatMap((call) => call.Witnesses ?? [])
@@ -55,23 +55,23 @@ export function solve(source, options = {}) {
 
 function callRun(exports, at, length) {
   try {
-    return exports.clok_run(at, length)
+    return exports.clingore_run(at, length)
   } catch (cause) {
     if (!(cause instanceof WebAssembly.RuntimeError)) throw cause
-    throw new RangeError('clok: the run broke off, most likely because it needs more than the 4 GB that WebAssembly has.', { cause })
+    throw new RangeError('clingore: the run broke off, most likely because it needs more than the 4 GB that WebAssembly has.', { cause })
   }
 }
 
 /** With the zero byte that ends it. */
 function argumentOf(value) {
   const argument = `${value}`
-  if (argument.includes('\0')) throw new TypeError('clok: an argument has a zero byte.')
+  if (argument.includes('\0')) throw new TypeError('clingore: an argument has a zero byte.')
   return `${argument}\0`
 }
 
 function refuseOptions(unknown) {
   const [name] = Object.keys(unknown)
-  if (name !== undefined) throw new ClokError(`clok: there is no option \`${name}\`.`, [])
+  if (name !== undefined) throw new ClingoreError(`clingore: there is no option \`${name}\`.`, [])
 }
 
 /** The functions with which the program reads. `memory` gives the current one, because it is replaced as it grows. */
@@ -84,9 +84,9 @@ function reading(input, files, memory) {
     return encoded.get(path)
   }
   return {
-    clok_file_size: (at, length) => find(at, length)?.length ?? -1,
-    clok_read_file: (at, length, outAt, outLength) => new Uint8Array(memory(), outAt, outLength).set(find(at, length)),
-    clok_read_input: (outAt, outLength) => {
+    clingore_file_size: (at, length) => find(at, length)?.length ?? -1,
+    clingore_read_file: (at, length, outAt, outLength) => new Uint8Array(memory(), outAt, outLength).set(find(at, length)),
+    clingore_read_input: (outAt, outLength) => {
       const chunk = input.subarray(inputAt, inputAt + outLength)
       new Uint8Array(memory(), outAt, outLength).set(chunk)
       inputAt += chunk.length
@@ -98,7 +98,7 @@ function reading(input, files, memory) {
 function bytesOf(content, name) {
   if (content instanceof Uint8Array) return content
   if (typeof content === 'string') return encoder.encode(content)
-  throw new TypeError(`clok: \`${name}\` has to be a string or bytes.`)
+  throw new TypeError(`clingore: \`${name}\` has to be a string or bytes.`)
 }
 
 function copyOf(memory, at, length) {

@@ -1,5 +1,5 @@
 /// Literals, aggregates, bodies and heads.
-namespace clok.syntax
+namespace clingore.syntax
 
 /// Where a set or an aggregate stands decides what its elements look like.
 @derive(Copy, Eq)

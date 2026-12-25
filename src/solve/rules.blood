@@ -1,5 +1,5 @@
 /// Statements of the ground program on their way into the graph. Simplifies each rule on its own.
-namespace clok.solve
+namespace clingore.solve
 
 /// The value of the goal's literal as far as a rule can rely on it: something that is only weakly true has none.
 fn LogicProgram.goal_value(program: LogicProgram, goal: Literal) -> u32 {

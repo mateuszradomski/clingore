@@ -1,5 +1,5 @@
 /// `p(X + 1) :- p(X).` gives clingo another atom for each one it finds.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn endless_recursion() -> Rule {
     Rule {

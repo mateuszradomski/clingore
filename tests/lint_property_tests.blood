@@ -1,6 +1,6 @@
 /// What holds for lint whatever the program, and a second, simpler implementation of suppressions to
 /// compare with.
-namespace clok.lint
+namespace clingore.lint
 
 /// `source` is all there is of it.
 priv fn program_of(source: str) -> Program {
@@ -17,10 +17,10 @@ priv fn findings_in_program(source: str) -> Vec<str> {
     texts_of(source, lint(source, Levels.default(), [program_of(source)], [0]))
 }
 
-priv fn texts_of(source: str, diagnostics: Vec<clok.diagnostic.Diagnostic>) -> Vec<str> {
+priv fn texts_of(source: str, diagnostics: Vec<clingore.diagnostic.Diagnostic>) -> Vec<str> {
     let findings: Vec<str> = []
     for diagnostic in diagnostics {
-        let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))
+        let text = std.text.from_utf8_lossy(clingore.syntax.text_of(source, diagnostic.span))
         findings.push("${diagnostic.category} ${text.replace(" ", "").replace("\n", "").replace("\t", "")}")
     }
     findings
@@ -28,14 +28,14 @@ priv fn texts_of(source: str, diagnostics: Vec<clok.diagnostic.Diagnostic>) -> V
 
 priv fn program(mut t: std.Tape) -> str {
     let source: str = ""
-    for _ in 0..=t.pick(3) { source.push("${clok.testing.statement(mut t)}\n") }
+    for _ in 0..=t.pick(3) { source.push("${clingore.testing.statement(mut t)}\n") }
     source
 }
 
 priv fn depends_on_layout(mut t: std.Tape) -> str {
     let source = program(mut t)
-    let output = try { clok.format.format(source, clok.testing.style(mut t))? } catch {
-        clok.format.FormatError.Syntax(_) | clok.format.FormatError.Unfaithful(_) => return "not formatted: $source"
+    let output = try { clingore.format.format(source, clingore.testing.style(mut t))? } catch {
+        clingore.format.FormatError.Syntax(_) | clingore.format.FormatError.Unfaithful(_) => return "not formatted: $source"
     }
     let formatted = std.text.from_utf8_lossy(output.view_of())
     let before = std.text.join(findings_in_program(source), "\n")
@@ -44,7 +44,7 @@ priv fn depends_on_layout(mut t: std.Tape) -> str {
 }
 
 test "formatting does not change what lint finds" (seed: u64) {
-    clok.testing.assert_holds("depends on layout", seed, 300, depends_on_layout)
+    clingore.testing.assert_holds("depends on layout", seed, 300, depends_on_layout)
 }
 
 /// Without the rule that compares statements.
@@ -55,8 +55,8 @@ priv fn findings_in_statements(source: str) -> Vec<str> {
 }
 
 priv fn depends_on_neighbours(mut t: std.Tape) -> str {
-    let first = clok.testing.statement(mut t)
-    let second = clok.testing.statement(mut t)
+    let first = clingore.testing.statement(mut t)
+    let second = clingore.testing.statement(mut t)
     if first == second { return "" }
     let apart = findings_in_statements(first)
     for finding in findings_in_statements(second) { apart.push(finding.clone()) }
@@ -67,12 +67,12 @@ priv fn depends_on_neighbours(mut t: std.Tape) -> str {
 }
 
 test "what is found in a statement does not depend on its neighbours" (seed: u64) {
-    clok.testing.assert_holds("depends on neighbours", seed, 300, depends_on_neighbours)
+    clingore.testing.assert_holds("depends on neighbours", seed, 300, depends_on_neighbours)
 }
 
 priv fn finds_wrong_atom(mut t: std.Tape) -> str {
     let source = program(mut t)
-    let tree = clok.syntax.parse(source).tree
+    let tree = clingore.syntax.parse(source).tree
     for token in 0..tree.tokens.len().to_u32() {
         // Atoms do not nest, so there is at most one.
         let expected: Option<u32> = .None
@@ -81,14 +81,14 @@ priv fn finds_wrong_atom(mut t: std.Tape) -> str {
             if expected is .Some(_) { return "nested atoms: $source" }
             expected = .Some(node.token_start)
         }
-        let found = clok.syntax.atom_around(tree, token).map { move node => node.token_start }
+        let found = clingore.syntax.atom_around(tree, token).map { move node => node.token_start }
         if found != expected { return "token $token: $source" }
     }
     ""
 }
 
 test "the atom around a token is the one that spans it" (seed: u64) {
-    clok.testing.assert_holds("finds wrong atom", seed, 300, finds_wrong_atom)
+    clingore.testing.assert_holds("finds wrong atom", seed, 300, finds_wrong_atom)
 }
 
 /// A few names with a few arguments, so that they often differ in nothing but the number.
@@ -116,14 +116,14 @@ priv fn finds_defined_arity(mut t: std.Tape) -> str {
 }
 
 test "an arity is mismatched only where the predicate would be undefined in a program" (seed: u64) {
-    clok.testing.assert_holds("finds defined arity", seed, 1_000, finds_defined_arity)
+    clingore.testing.assert_holds("finds defined arity", seed, 1_000, finds_defined_arity)
 }
 
 /// Pieces that mean something to the tokenizer, put together without any grammar.
 priv const PIECES: [str; 48] = [
     "a", " ", ".", "(", ")", "{", "}", "[", "]", ",", ";", ":", ":-", ":~", "X", "_", "'", "\"", "\\", "\n", "%", "%*", "*%", "#", "#show ", "#!",
     "#sum", "#theory ", "#script(lua)", "#end", "&", "&$$k|raw", "not ", "1", "0x", "|", "..", "**", "@", "=", "-", "é", "\r", "/", "#const ",
-    "4294967296", "% clok-ignore-start lint/unusedVariable\n", "% clok-ignore-end format\n",
+    "4294967296", "% clingore-ignore-start lint/unusedVariable\n", "% clingore-ignore-end format\n",
 ]
 
 /// A crash fails the test by itself, though without a smallest example.
@@ -131,10 +131,10 @@ priv fn mishandles_garbage(mut t: std.Tape) -> str {
     let source: str = ""
     for _ in 0..t.pick(30) { source.push(PIECES[t.pick(PIECES.len())]) }
     let is_parsed = true
-    let locator = clok.diagnostic.Locator.new(source)
+    let locator = clingore.diagnostic.Locator.new(source)
     let out = std.bytes.Bytes.new()
     // Programs are read after line ends are made normal.
-    let diagnostics = if clok.format.is_normal(source) {
+    let diagnostics = if clingore.format.is_normal(source) {
         lint(source, Levels.default(), [program_of(source)], [0])
     } else {
         lint(source, Levels.default(), [], [])
@@ -143,12 +143,12 @@ priv fn mishandles_garbage(mut t: std.Tape) -> str {
         let span = diagnostic.span
         if span.start > span.end || span.end.to_u64() > source.len() { return "outside: ${diagnostic.message}\n$source" }
         if diagnostic.category == "parse" { is_parsed = false }
-        clok.diagnostic.render(mut out, clok.diagnostic.Palette { is_enabled: false }, "f.lp", source, mut locator, diagnostic)
+        clingore.diagnostic.render(mut out, clingore.diagnostic.Palette { is_enabled: false }, "f.lp", source, mut locator, diagnostic)
     }
-    if !clok.format.is_normal(source) { return "" }
-    let verdict = try { clok.format.format(source, clok.testing.style(mut t))? } catch {
-        clok.format.FormatError.Syntax(_) => return if is_parsed { "only the formatter refuses:\n$source" } else { "" }
-        clok.format.FormatError.Unfaithful(_) => return "unfaithful:\n$source"
+    if !clingore.format.is_normal(source) { return "" }
+    let verdict = try { clingore.format.format(source, clingore.testing.style(mut t))? } catch {
+        clingore.format.FormatError.Syntax(_) => return if is_parsed { "only the formatter refuses:\n$source" } else { "" }
+        clingore.format.FormatError.Unfaithful(_) => return "unfaithful:\n$source"
     }
     if !is_parsed { return "only lint refuses:\n$source" }
     let text = std.text.from_utf8_lossy(verdict.view_of())
@@ -159,5 +159,5 @@ priv fn mishandles_garbage(mut t: std.Tape) -> str {
 }
 
 test "garbage is reported in its place, by formatter and linter alike" (seed: u64) {
-    clok.testing.assert_holds("mishandles garbage", seed, 3_000, mishandles_garbage)
+    clingore.testing.assert_holds("mishandles garbage", seed, 3_000, mishandles_garbage)
 }

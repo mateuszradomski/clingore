@@ -3,7 +3,7 @@
 ///
 /// Most spaces follow from the two tokens around them (`blanks_of`). The rest depend on what a token
 /// is for, as in `-x` and `a - x`, and are marked per token by the nodes they belong to.
-namespace clok.format
+namespace clingore.format
 
 /// What a kind of token leaves behind it, as a bit for each reason a space could have, and which of
 /// those the next one accepts in front of it, shifted by a byte. There is a space where the two
@@ -23,7 +23,7 @@ priv const USUAL: u16 = AFTER_ANY + ACCEPTS * (AFTER_COMMA + AFTER_SEPARATOR + A
 priv const SPACE_BEFORE: u16 = ACCEPTS * AFTER_ANY
 
 @inline
-pub fn blanks_of(kind: clok.syntax.TokenKind) -> Blanks {
+pub fn blanks_of(kind: clingore.syntax.TokenKind) -> Blanks {
     let bits: u16 = match kind {
         .Comma => USUAL + AFTER_COMMA
         // `(a,)` and `(a,;b)`: the item after the comma is missing.
@@ -69,7 +69,7 @@ pub struct Spacing {
 pub fn Spacing.new() -> Spacing { Spacing { marks: [] } }
 
 /// Whether the token at `index` has a space before it. The first one of a statement never does.
-pub fn Spacing.has_space(s: Spacing, tree: clok.syntax.Tree, index: u32) -> bool {
+pub fn Spacing.has_space(s: Spacing, tree: clingore.syntax.Tree, index: u32) -> bool {
     if index == s.start { return false }
     let previous = blanks_of(tree.token(index - 1).kind)
     s.has_space_between(previous, blanks_of(tree.token(index).kind), (index - s.start).to_u64())
@@ -92,14 +92,14 @@ pub fn Spacing.has_space_between(s: Spacing, previous: Blanks, next: Blanks, pla
 
 /// Prepares the marks for the statement in `tree`, whose first token is `start`.
 @inline
-pub fn Spacing.read(mut s: Spacing, source: [u8], mut tree: clok.syntax.Tree, start: u32) {
+pub fn Spacing.read(mut s: Spacing, source: [u8], mut tree: clingore.syntax.Tree, start: u32) {
     s.start = start
     if s.marks.len() > 0 { s.marks.clear() }
     if tree.has_context { s.read_nodes(source, mut tree) }
 }
 
 @inline(never)
-priv fn Spacing.read_nodes(mut s: Spacing, source: [u8], mut tree: clok.syntax.Tree) {
+priv fn Spacing.read_nodes(mut s: Spacing, source: [u8], mut tree: clingore.syntax.Tree) {
     tree.link()
     // One more, because a node may ask for a space behind its last token.
     let token_end = tree.nodes[tree.nodes.len() - 1].token_end
@@ -115,7 +115,7 @@ priv fn Spacing.read_nodes(mut s: Spacing, source: [u8], mut tree: clok.syntax.T
 @inline
 priv fn Spacing.mark(mut s: Spacing, index: u32) { s.marks[(index - s.start).to_u64()] = .Space }
 
-priv fn Spacing.read_node(mut s: Spacing, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) {
+priv fn Spacing.read_node(mut s: Spacing, source: [u8], tree: clingore.syntax.Tree, node: clingore.syntax.Node) {
     match node.kind {
         .BracedSet => s.read_braced_set(tree, node)
         .BinaryTerm => s.read_binary_term(tree, node)
@@ -134,7 +134,7 @@ priv fn Spacing.read_node(mut s: Spacing, source: [u8], tree: clok.syntax.Tree, 
 }
 
 /// `f { a; b } 1`, but `{}` when there is nothing inside.
-priv fn Spacing.read_braced_set(mut s: Spacing, tree: clok.syntax.Tree, node: clok.syntax.Node) {
+priv fn Spacing.read_braced_set(mut s: Spacing, tree: clingore.syntax.Tree, node: clingore.syntax.Node) {
     let parent = tree.node(node.parent)
     if node.token_start > parent.token_start { s.mark(node.token_start) }
     if !is_empty_bracket(tree, node) {
@@ -145,7 +145,7 @@ priv fn Spacing.read_braced_set(mut s: Spacing, tree: clok.syntax.Tree, node: cl
 }
 
 /// `a + b`, except in an interval or a priority, where `0..n-1` reads as one thing.
-priv fn Spacing.read_binary_term(mut s: Spacing, tree: clok.syntax.Tree, node: clok.syntax.Node) {
+priv fn Spacing.read_binary_term(mut s: Spacing, tree: clingore.syntax.Tree, node: clingore.syntax.Node) {
     let parent = tree.node(node.parent)
     while parent.kind is .UnaryTerm { parent = tree.node(parent.parent) }
     if parent.kind is .IntervalTerm | .PriorityTerm { return }
@@ -155,14 +155,14 @@ priv fn Spacing.read_binary_term(mut s: Spacing, tree: clok.syntax.Tree, node: c
     s.mark(operator + 1)
 }
 
-pub fn operator_index(tree: clok.syntax.Tree, node: clok.syntax.Node) -> u32 {
+pub fn operator_index(tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> u32 {
     assert node.kind is .BinaryTerm
     tree.node(node.first_child).token_end
 }
 
-priv fn Spacing.read_disjunction(mut s: Spacing, tree: clok.syntax.Tree, node: clok.syntax.Node) {
+priv fn Spacing.read_disjunction(mut s: Spacing, tree: clingore.syntax.Tree, node: clingore.syntax.Node) {
     let child = tree.node(node.first_child)
-    while child.next_sibling != clok.syntax.NONE {
+    while child.next_sibling != clingore.syntax.NONE {
         if tree.token(child.token_end).kind is .Pipe {
             s.mark(child.token_end)
             s.mark(child.token_end + 1)
@@ -172,9 +172,9 @@ priv fn Spacing.read_disjunction(mut s: Spacing, tree: clok.syntax.Tree, node: c
 }
 
 /// `&sum { .. } <= 3`: the guard's operator.
-priv fn Spacing.read_theory_atom(mut s: Spacing, tree: clok.syntax.Tree, node: clok.syntax.Node) {
+priv fn Spacing.read_theory_atom(mut s: Spacing, tree: clingore.syntax.Tree, node: clingore.syntax.Node) {
     let child = node.first_child
-    while child != clok.syntax.NONE {
+    while child != clingore.syntax.NONE {
         let set = tree.node(child)
         if set.kind is .BracedSet && set.token_end < node.token_end {
             s.mark(set.token_end)
@@ -185,12 +185,12 @@ priv fn Spacing.read_theory_atom(mut s: Spacing, tree: clok.syntax.Tree, node: c
 }
 
 /// Two operators next to each other would read as one, so they always keep a space between them.
-priv fn Spacing.read_theory_operation(mut s: Spacing, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) {
+priv fn Spacing.read_theory_operation(mut s: Spacing, source: [u8], tree: clingore.syntax.Tree, node: clingore.syntax.Node) {
     let is_tight = has_interval_operator(source, tree, node)
     let token = node.token_start
     let child = node.first_child
     while token < node.token_end {
-        if child != clok.syntax.NONE && tree.node(child).token_start == token {
+        if child != clingore.syntax.NONE && tree.node(child).token_start == token {
             token = tree.node(child).token_end
             child = tree.node(child).next_sibling
             continue
@@ -209,40 +209,40 @@ priv fn Spacing.read_theory_operation(mut s: Spacing, source: [u8], tree: clok.s
     }
 }
 
-pub fn is_theory_operator(tree: clok.syntax.Tree, index: u32) -> bool {
+pub fn is_theory_operator(tree: clingore.syntax.Tree, index: u32) -> bool {
     tree.token(index).kind is .TheoryOperator | .Not
 }
 
 /// Arithmetic and logical signs hug their operand (`-x`, `~p`); arrows and temporal operators,
 /// like telingo's `>?` and `<*`, do not.
-priv fn hugs_operand(source: [u8], operator: clok.syntax.Token) -> bool {
+priv fn hugs_operand(source: [u8], operator: clingore.syntax.Token) -> bool {
     if operator.span.end - operator.span.start != 1 { return false }
     let byte = source[operator.span.start.to_u64()]
     byte != '<' && byte != '>'
 }
 
 /// Theories define their own operators, but `..` means an interval wherever it is used.
-pub fn has_interval_operator(source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+pub fn has_interval_operator(source: [u8], tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> bool {
     let token = node.token_start
     let child = node.first_child
     while token < node.token_end {
-        if child != clok.syntax.NONE && tree.node(child).token_start == token {
+        if child != clingore.syntax.NONE && tree.node(child).token_start == token {
             token = tree.node(child).token_end
             child = tree.node(child).next_sibling
             continue
         }
-        if std.bytes.eq(clok.syntax.text_of(source, tree.token(token).span), b"..") { return true }
+        if std.bytes.eq(clingore.syntax.text_of(source, tree.token(token).span), b"..") { return true }
         token += 1
     }
     false
 }
 
 /// `#script (lua) .. #end.` Newlines at either end of the code already separate it.
-priv fn Spacing.read_script(mut s: Spacing, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) {
+priv fn Spacing.read_script(mut s: Spacing, source: [u8], tree: clingore.syntax.Tree, node: clingore.syntax.Node) {
     s.mark(node.token_start + 1)
     for index in node.token_start..node.token_end {
         if !(tree.token(index).kind is .ScriptCode) { continue }
-        let code = clok.syntax.text_of(source, tree.token(index).span)
+        let code = clingore.syntax.text_of(source, tree.token(index).span)
         if code.len() > 0 && code[0] != '\n' { s.mark(index) }
         if code.len() == 0 || code[code.len() - 1] != '\n' { s.mark(index + 1) }
     }
@@ -250,9 +250,9 @@ priv fn Spacing.read_script(mut s: Spacing, source: [u8], tree: clok.syntax.Tree
 
 /// L2BEAT's template engine reads dots as part of a placeholder's key, so `&key .` must not
 /// become `&key.`. A modifier such as `|orNil` ends the key and makes the space unnecessary.
-priv fn Spacing.read_placeholder(mut s: Spacing, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) {
+priv fn Spacing.read_placeholder(mut s: Spacing, source: [u8], tree: clingore.syntax.Tree, node: clingore.syntax.Node) {
     if !(tree.token(node.token_end).kind is .Dot | .DotDot) { return }
-    for byte in clok.syntax.text_of(source, tree.token(node.token_start).span) {
+    for byte in clingore.syntax.text_of(source, tree.token(node.token_start).span) {
         if byte == '|' || byte == ':' { return }
     }
     s.mark(node.token_end)

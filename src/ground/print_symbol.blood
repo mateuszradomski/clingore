@@ -1,5 +1,5 @@
 /// Symbols as clingo prints them.
-namespace clok.ground
+namespace clingore.ground
 
 priv fn push_quoted(mut out: std.bytes.Bytes, text: [u8]) {
     out.push_byte('"')

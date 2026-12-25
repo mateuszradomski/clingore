@@ -1,5 +1,5 @@
 /// Terminal colour, off when nobody is there to see it.
-namespace clok.diagnostic
+namespace clingore.diagnostic
 
 @derive(Copy, Eq)
 pub enum Colour { Red, Green, Yellow, Blue, Dim, Bold }

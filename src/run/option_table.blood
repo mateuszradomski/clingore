@@ -1,5 +1,5 @@
-/// The options of clingo 5.8.0, except those for input formats that `clok run` does not read.
-namespace clok.run
+/// The options of clingo 5.8.0, except those for input formats that `clingore run` does not read.
+namespace clingore.run
 
 pub const GROUP_CONFIGURATION: u32 = 0
 pub const GROUP_PROGRAM: u32 = 1

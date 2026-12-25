@@ -1,6 +1,6 @@
 /// Removes variables and clauses before the search, after SatELite: a clause that another one subsumes goes away, and
 /// so does a variable whose clauses are not more than their resolvents.
-namespace clok.solve
+namespace clingore.solve
 
 /// How many operations pass between two looks at the clock.
 const OPERATIONS_PER_CLOCK_CHECK: u32 = 1024

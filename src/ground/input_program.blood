@@ -1,5 +1,5 @@
 /// What the files say, before and after it is made ready for grounding.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy)
 pub struct Parameter {

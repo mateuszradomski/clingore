@@ -1,5 +1,5 @@
 /// Which predicates a statement mentions, and what for.
-namespace clok.lint
+namespace clingore.lint
 
 @derive(Copy, Eq)
 pub enum Role {
@@ -18,12 +18,12 @@ pub enum Role {
 @derive(Copy)
 pub struct Atom {
     pub role: Role
-    pub name: clok.syntax.Span
+    pub name: clingore.syntax.Span
     pub arity: u32
     /// `-p` is a predicate of its own.
     pub is_negative: bool
     /// The node with its arguments. `NONE` when it has none.
-    pub terms: u32 = clok.syntax.NONE
+    pub terms: u32 = clingore.syntax.NONE
 }
 
 /// What a statement means for the whole program.
@@ -34,7 +34,7 @@ pub struct Mentions {
     /// Why the predicates cannot be known from the source.
     pub obstacle: Option<str> = .None
     /// The file name of an `#include`, with its quotes.
-    pub include: Option<clok.syntax.Span> = .None
+    pub include: Option<clingore.syntax.Span> = .None
 }
 
 pub fn Mentions.clear(mut m: Mentions) {
@@ -45,7 +45,7 @@ pub fn Mentions.clear(mut m: Mentions) {
 }
 
 /// Reads the one statement in the tree.
-pub fn Mentions.read(mut m: Mentions, source: [u8], mut tree: clok.syntax.Tree) {
+pub fn Mentions.read(mut m: Mentions, source: [u8], mut tree: clingore.syntax.Tree) {
     m.clear()
     let count = tree.extents.len()
     assert count > 0
@@ -82,7 +82,7 @@ pub fn Mentions.read(mut m: Mentions, source: [u8], mut tree: clok.syntax.Tree) 
     }
 }
 
-priv fn role_of(tree: clok.syntax.Tree, literal: u32) -> Role {
+priv fn role_of(tree: clingore.syntax.Tree, literal: u32) -> Role {
     let node = tree.node(literal)
     // `not a :- b.` is another way to write `:- b, a.`
     if tree.token(node.token_start).kind is .Not { return .Used }
@@ -104,7 +104,7 @@ priv fn role_of(tree: clok.syntax.Tree, literal: u32) -> Role {
     }
 }
 
-priv fn Mentions.add_literal(mut m: Mentions, tree: clok.syntax.Tree, literal: u64, role: Role) {
+priv fn Mentions.add_literal(mut m: Mentions, tree: clingore.syntax.Tree, literal: u64, role: Role) {
     assert tree.extents[literal].kind is .PredicateLiteral
     // A term finishes right before what it is wrapped in.
     let term = literal - 1
@@ -123,7 +123,7 @@ priv fn Mentions.add_literal(mut m: Mentions, tree: clok.syntax.Tree, literal: u
 }
 
 /// `p(1, 2; 3;)` mentions p/2, p/1 and p/0.
-priv fn Mentions.add_alternatives(mut m: Mentions, tree: clok.syntax.Tree, arguments: u64, atom: Atom) {
+priv fn Mentions.add_alternatives(mut m: Mentions, tree: clingore.syntax.Tree, arguments: u64, atom: Atom) {
     let list = tree.extents[arguments]
     assert list.kind is .ArgumentList
     // Between the alternatives there is nothing but `;`. One without terms has no node.
@@ -141,7 +141,7 @@ priv fn Mentions.add_alternatives(mut m: Mentions, tree: clok.syntax.Tree, argum
 }
 
 priv fn Mentions.add_signature(
-    mut m: Mentions, source: [u8], tree: clok.syntax.Tree, index: u32, statement: clok.syntax.NodeKind,
+    mut m: Mentions, source: [u8], tree: clingore.syntax.Tree, index: u32, statement: clingore.syntax.NodeKind,
 ) {
     let role: Role = match statement {
         .ShowStatement => .Used
@@ -151,7 +151,7 @@ priv fn Mentions.add_signature(
     let node = tree.node(index)
     let is_negative = tree.token(node.token_start).kind is .Minus
     let name = tree.token(node.token_start + if is_negative { 1 } else { 0 }).span
-    let number = clok.syntax.text_of(source, tree.token(node.token_end - 1).span)
+    let number = clingore.syntax.text_of(source, tree.token(node.token_end - 1).span)
     m.atoms.push(Atom { role, name, arity: arity_of(number), is_negative })
 }
 

@@ -1,5 +1,5 @@
 /// Brave and cautious consequences.
-namespace clok.solve
+namespace clingore.solve
 
 @inline
 fn open_mark(literal: Literal) -> u32 { VALUE_OPEN_POSITIVE << (if literal.is_negative() { 1 } else { 0 }) }

@@ -2,7 +2,7 @@
 ///
 /// A literal that depends on its own statement is used three times: once for atoms that are new in a round, and otherwise
 /// for old atoms or for all of them, so that there is one list of steps for each such literal.
-namespace clok.ground
+namespace clingore.ground
 
 /// What is known while the steps of one list are made.
 priv struct Plan {
@@ -296,7 +296,7 @@ priv fn Grounder.plan_steps(
 }
 
 priv fn distinct_steps(mut steps: Vec<u32>) -> Vec<u32> {
-    clok.sort.sort_indices(mut steps)
+    clingore.sort.sort_indices(mut steps)
     let distinct: Vec<u32> = []
     for step in steps { if distinct.len() == 0 || distinct[distinct.len() - 1] != step { distinct.push(step) } }
     distinct

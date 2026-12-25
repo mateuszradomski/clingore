@@ -1,5 +1,5 @@
 /// What entering and leaving each kind of node adds to the document: groups and indentation.
-namespace clok.format
+namespace clingore.format
 
 @derive(Copy, Eq)
 pub enum Separator {
@@ -24,7 +24,7 @@ pub struct Layout {
     pub has_indent: bool = false
 }
 
-pub fn enter_node(mut f: Formatter, source: [u8], tree: clok.syntax.Tree, index: u32) {
+pub fn enter_node(mut f: Formatter, source: [u8], tree: clingore.syntax.Tree, index: u32) {
     let node = tree.node(index)
     // Statements are laid out on their own, so what surrounds them does not matter.
     let is_statement = f.layouts.len() == 0
@@ -61,7 +61,7 @@ pub fn enter_node(mut f: Formatter, source: [u8], tree: clok.syntax.Tree, index:
     f.layouts.push(layout)
 }
 
-pub fn leave_node(mut f: Formatter, tree: clok.syntax.Tree, _index: u32) {
+pub fn leave_node(mut f: Formatter, tree: clingore.syntax.Tree, _index: u32) {
     assert f.layouts.len() > 0
     let last = f.layouts.len() - 1
     let layout = f.layouts[last]
@@ -73,7 +73,7 @@ pub fn leave_node(mut f: Formatter, tree: clok.syntax.Tree, _index: u32) {
 /// `head :-` puts the body on indented lines below. Integrity and weak constraints have nothing
 /// to stand under, so their literals line up behind the `:- ` instead.
 priv fn enter_body(
-    mut f: Formatter, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node, parent: clok.syntax.Node,
+    mut f: Formatter, source: [u8], tree: clingore.syntax.Tree, node: clingore.syntax.Node, parent: clingore.syntax.Node,
 ) -> Layout {
     let shares_group = parent.kind is .WeakConstraint | .ExternalStatement | .HeuristicStatement
     if !shares_group { f.document.open_group() }
@@ -89,7 +89,7 @@ priv fn enter_body(
 }
 
 priv fn enter_braced_set(
-    mut f: Formatter, tree: clok.syntax.Tree, node: clok.syntax.Node, parent: clok.syntax.Node,
+    mut f: Formatter, tree: clingore.syntax.Tree, node: clingore.syntax.Node, parent: clingore.syntax.Node,
 ) -> Layout {
     f.document.open_group()
     let is_block = !is_empty_bracket(tree, node)
@@ -98,7 +98,7 @@ priv fn enter_braced_set(
     Layout { separator: .LineOrBlank, is_block, has_group: true }
 }
 
-priv fn enter_brackets(mut f: Formatter, tree: clok.syntax.Tree, node: clok.syntax.Node) -> Layout {
+priv fn enter_brackets(mut f: Formatter, tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> Layout {
     f.document.open_group()
     let is_block = !is_empty_bracket(tree, node) && !wraps_single_bracket(tree, node)
     let separator: Separator = if can_fill(tree, node) { .Fill } else { .Line }
@@ -106,7 +106,7 @@ priv fn enter_brackets(mut f: Formatter, tree: clok.syntax.Tree, node: clok.synt
 }
 
 /// Nothing between the brackets, not even a comment.
-pub fn is_empty_bracket(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+pub fn is_empty_bracket(tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> bool {
     let closer = node.token_end - 1
     let has_comment = tree.comment_start(closer) < tree.token(closer).comment_end
     node.token_end - node.token_start == 2 && !has_comment
@@ -114,7 +114,7 @@ pub fn is_empty_bracket(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool 
 
 /// `error((..))` and `(f(..))`: when the only content is itself bracketed, both pairs open and
 /// close together instead of indenting twice.
-priv fn wraps_single_bracket(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+priv fn wraps_single_bracket(tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> bool {
     if tree.child_count_up_to(node, 2) != 1 { return false }
     let list = tree.node(node.first_child)
     if !(list.kind is .TermList) || tree.child_count_up_to(list, 2) != 1 { return false }
@@ -131,14 +131,14 @@ priv fn wraps_single_bracket(tree: clok.syntax.Tree, node: clok.syntax.Node) -> 
 priv const FILL_TOKENS_MAX: u32 = 3
 
 /// Short arguments fill lines. Pools fill only when every alternative is a single short term.
-priv fn can_fill(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+priv fn can_fill(tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> bool {
     let is_pool = tree.child_count_up_to(node, 2) > 1
     let list = node.first_child
-    while list != clok.syntax.NONE {
+    while list != clingore.syntax.NONE {
         let alternative = tree.node(list)
         if is_pool && tree.child_count_up_to(alternative, 2) > 1 { return false }
         let term = alternative.first_child
-        while term != clok.syntax.NONE {
+        while term != clingore.syntax.NONE {
             let content = tree.node(term)
             if content.token_end - content.token_start > FILL_TOKENS_MAX { return false }
             term = content.next_sibling
@@ -149,17 +149,17 @@ priv fn can_fill(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
 }
 
 /// `child_count` that stops early, so asking "more than one?" of a huge pool stays cheap.
-priv fn clok.syntax.Tree.child_count_up_to(tree: clok.syntax.Tree, node: clok.syntax.Node, limit: u64) -> u64 {
+priv fn clingore.syntax.Tree.child_count_up_to(tree: clingore.syntax.Tree, node: clingore.syntax.Node, limit: u64) -> u64 {
     let count: u64 = 0
     let child = node.first_child
-    while child != clok.syntax.NONE && count < limit {
+    while child != clingore.syntax.NONE && count < limit {
         count += 1
         child = tree.node(child).next_sibling
     }
     count
 }
 
-priv fn enter_term_list(mut f: Formatter, tree: clok.syntax.Tree, parent: clok.syntax.Node, outer: Layout) -> Layout {
+priv fn enter_term_list(mut f: Formatter, tree: clingore.syntax.Tree, parent: clingore.syntax.Node, outer: Layout) -> Layout {
     if parent.kind is .Annotation | .AbsoluteTerm { return Layout {} }
     if parent.kind is .AggregateElement | .TheoryElement {
         f.document.open_group()
@@ -177,7 +177,7 @@ priv fn enter_term_list(mut f: Formatter, tree: clok.syntax.Tree, parent: clok.s
 
 /// `a + b - c` is one chain that breaks as a whole; an operand that binds tighter keeps together.
 priv fn enter_binary_term(
-    mut f: Formatter, tree: clok.syntax.Tree, node: clok.syntax.Node, parent: clok.syntax.Node,
+    mut f: Formatter, tree: clingore.syntax.Tree, node: clingore.syntax.Node, parent: clingore.syntax.Node,
 ) -> Layout {
     if !f.has_space_before(tree, operator_index(tree, node)) { return Layout {} }
     let extends_chain = parent.kind is .BinaryTerm
@@ -189,7 +189,7 @@ priv fn enter_binary_term(
     Layout { has_group: true, has_indent: true }
 }
 
-priv fn operator_rank(tree: clok.syntax.Tree, node: clok.syntax.Node) -> u32 {
+priv fn operator_rank(tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> u32 {
     match tree.token(operator_index(tree, node)).kind {
         .Plus | .Minus => 1
         .Star | .Slash | .Backslash => 2

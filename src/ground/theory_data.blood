@@ -1,5 +1,5 @@
 /// Ground terms, elements and atoms of theories. Each is stored once and known by the number under which it was first seen.
-namespace clok.ground
+namespace clingore.ground
 
 /// The bases of terms that are no functions, as in `aspif`.
 const BASE_PARENTHESIS: i32 = -1
@@ -214,15 +214,15 @@ priv fn TheoryData.unwritten_terms(mut data: TheoryData, term: u32) -> Vec<u32> 
     found
 }
 
-priv fn TheoryData.write_term(mut data: TheoryData, symbols: Symbols, mut program: clok.program.Program, root: u32) {
+priv fn TheoryData.write_term(mut data: TheoryData, symbols: Symbols, mut program: clingore.program.Program, root: u32) {
     for term in data.unwritten_terms(root) {
-        let written: clok.program.TheoryTerm = match data.nodes[term.to_u64()] {
+        let written: clingore.program.TheoryTerm = match data.nodes[term.to_u64()] {
             .Number(number) => .Number(number)
             .Name(name) => .Symbol(program.push_text(symbols.text(name)))
             .Compound { base, start, end } => {
                 let first = program.theory_ids.len().to_u32()
                 for i in start..end { program.theory_ids.push(data.arguments[i.to_u64()]) }
-                .Compound { base, arguments: clok.program.Range { start: first, end: program.theory_ids.len().to_u32() } }
+                .Compound { base, arguments: clingore.program.Range { start: first, end: program.theory_ids.len().to_u32() } }
             }
         }
         while program.theory_terms.len() <= term.to_u64() { program.theory_terms.push(.Undefined) }
@@ -231,10 +231,10 @@ priv fn TheoryData.write_term(mut data: TheoryData, symbols: Symbols, mut progra
     }
 }
 
-priv fn push_ids(mut program: clok.program.Program, ids: [u32]) -> clok.program.Range {
+priv fn push_ids(mut program: clingore.program.Program, ids: [u32]) -> clingore.program.Range {
     let start = program.theory_ids.len().to_u32()
     for id in ids { program.theory_ids.push(id) }
-    clok.program.Range { start, end: program.theory_ids.len().to_u32() }
+    clingore.program.Range { start, end: program.theory_ids.len().to_u32() }
 }
 
 /// Writes the atoms that are new, each after all it is made of.
@@ -244,16 +244,16 @@ pub fn Output.write_theory(mut output: Output, mut domains: Domains, symbols: Sy
         output.theory.written_atom_count += 1
         output.theory.write_term(symbols, mut output.program, output.theory.atoms[index].term)
         for element in output.theory.atoms[index].elements.clone() { output.write_element(mut domains, symbols, element) }
-        let guard: Option<clok.program.TheoryGuard> = .None
+        let guard: Option<clingore.program.TheoryGuard> = .None
         if output.theory.atoms[index].guard is .Some(pair) {
             output.theory.write_term(symbols, mut output.program, pair.0)
             output.theory.write_term(symbols, mut output.program, pair.1)
-            guard = .Some(clok.program.TheoryGuard { operator: pair.0, term: pair.1 })
+            guard = .Some(clingore.program.TheoryGuard { operator: pair.0, term: pair.1 })
         }
         let elements = push_ids(mut output.program, output.theory.atoms[index].elements)
         let atom = output.theory.atoms[index].atom
         output.program.atom_max = std.num.max(output.program.atom_max, atom)
-        output.program.theory_atoms.push(clok.program.TheoryAtom {
+        output.program.theory_atoms.push(clingore.program.TheoryAtom {
             atom, term: output.theory.atoms[index].term, elements, guard
         })
         output.program.sequence.push(.TheoryAtom)
@@ -271,13 +271,13 @@ priv fn Output.write_element(mut output: Output, mut domains: Domains, symbols: 
     for literal in output.theory.elements[index].condition.clone() {
         condition.push(output.number_of(mut domains, literal))
     }
-    let written = clok.program.TheoryElement {
+    let written = clingore.program.TheoryElement {
         is_defined: true, terms: push_ids(mut output.program, output.theory.elements[index].terms)
         condition: output.program.push_literals(condition)
     }
     while output.program.theory_elements.len() <= index {
-        output.program.theory_elements.push(clok.program.TheoryElement {
-            terms: clok.program.Range { start: 0, end: 0 }, condition: clok.program.Range { start: 0, end: 0 }
+        output.program.theory_elements.push(clingore.program.TheoryElement {
+            terms: clingore.program.Range { start: 0, end: 0 }, condition: clingore.program.Range { start: 0, end: 0 }
         })
     }
     output.program.theory_elements[index] = written

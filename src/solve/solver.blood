@@ -1,5 +1,5 @@
 /// All state of one solver, and what changes it a literal or a level at a time.
-namespace clok.solve
+namespace clingore.solve
 
 @derive(Copy)
 pub struct Level {

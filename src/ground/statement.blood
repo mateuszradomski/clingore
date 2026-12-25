@@ -1,5 +1,5 @@
 /// Statements with variables: what the parser makes, and what the passes before grounding rewrite.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy, Eq)
 pub enum AggregateFunction { Count, Sum, SumPlus, Minimum, Maximum }

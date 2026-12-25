@@ -27,32 +27,32 @@ jobs:
         run: blood lint src tests npm/runner/src
 
       - name: Find dead code
-        run: blood lint --dead --entry clok.main --entry clok.wasm.format_into --entry clok.wasm.lint_into --entry clok_runner.run_arguments src npm/runner/src
+        run: blood lint --dead --entry clingore.main --entry clingore.wasm.format_into --entry clingore.wasm.lint_into --entry clingore_runner.run_arguments src npm/runner/src
 
       # With GNU ld, Blood 0.0.19 cannot link a development test build.
       - name: Test
         run: blood test --release
 
       - name: Build
-        run: blood build --opt 2 --strip-blame -o clok
+        run: blood build --opt 2 --strip-blame -o clingore
 
       - name: Run a program
         run: |
-          echo '1 { a; b } 1. :- a.' | ./clok run - 0 --verbose=0 > answers.txt || test $? = 30
+          echo '1 { a; b } 1. :- a.' | ./clingore run - 0 --verbose=0 > answers.txt || test $? = 30
           printf 'b\nSATISFIABLE\n' | diff - answers.txt
 
       # Each step ends at once, so the limit has to hold between them.
       - name: Stop at the time limit
         run: |
           printf '#include <incmode>.\n#program check(t).\n:- query(t).\n' > endless.lp
-          timeout 10 ./clok run --time-limit=1 --quiet endless.lp > limit.txt || test $? = 1
+          timeout 10 ./clingore run --time-limit=1 --quiet endless.lp > limit.txt || test $? = 1
           grep 'TIME LIMIT' limit.txt
 
       - name: Format a program
         run: |
-          printf 'a(X):-b(X,Y),not c.' | ./clok format - > formatted.lp
+          printf 'a(X):-b(X,Y),not c.' | ./clingore format - > formatted.lp
           printf 'a(X) :- b(X, Y), not c.\n' | diff - formatted.lp
-          ./clok format formatted.lp
+          ./clingore format formatted.lp
 
       # Not in the checkout, where Blood refuses to build next to a symbolic link.
       - name: Format files with permissions and links in place
@@ -61,7 +61,7 @@ jobs:
           mkdir "$RUNNER_TEMP/files" && cd "$RUNNER_TEMP/files"
           for mode in 600 644 666 755; do echo 'a:-b.' > $mode.lp; chmod $mode $mode.lp; done
           echo 'a:-b.' > target; ln -s target link.lp
-          "$GITHUB_WORKSPACE/clok" format --write . link.lp
+          "$GITHUB_WORKSPACE/clingore" format --write . link.lp
           for mode in 600 644 666 755; do test "$(stat -c %a $mode.lp)" = $mode; done
           test -L link.lp
           for file in *; do echo 'a :- b.' | diff - $file; done

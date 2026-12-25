@@ -1,8 +1,8 @@
-/// The command line of `clok format` and `clok lint`, before anything is known about what it means.
-namespace clok.cli
+/// The command line of `clingore format` and `clingore lint`, before anything is known about what it means.
+namespace clingore.cli
 
 priv const HELP: str = """
-Usage: clok <COMMAND>
+Usage: clingore <COMMAND>
 
 Commands:
   run     Ground and solve clingo programs, with the options of clingo
@@ -17,7 +17,7 @@ Options:
 priv const FORMAT_HELP: str = """
 Format clingo programs (.lp files)
 
-Usage: clok format [OPTIONS] [PATH]...
+Usage: clingore format [OPTIONS] [PATH]...
 
 Arguments:
   [PATH]...  Files and directories; - is stdin (default: .)
@@ -28,7 +28,7 @@ Options:
       --line-width <COLUMNS>    Longest line to aim for (default: 80)
       --indent-width <COLUMNS>  Columns per indentation level (default: 2)
       --indent-style <STYLE>    space or tab (default: space)
-      --config-path <FILE>      Read this file instead of looking for clok.json
+      --config-path <FILE>      Read this file instead of looking for clingore.json
       --color <WHEN>            auto, always or never (default: auto)
   -h, --help                    Print help
 """
@@ -36,14 +36,14 @@ Options:
 priv const LINT_HELP: str = """
 Look for mistakes in clingo programs (.lp files)
 
-Usage: clok lint [OPTIONS] [PATH]...
+Usage: clingore lint [OPTIONS] [PATH]...
 
 Arguments:
   [PATH]...  Files and directories; - is stdin (default: .)
 
 Options:
       --stdin-file-path <PATH>  Lint stdin; PATH names it in messages
-      --config-path <FILE>      Read this file instead of looking for clok.json
+      --config-path <FILE>      Read this file instead of looking for clingore.json
       --color <WHEN>            auto, always or never (default: auto)
   -h, --help                    Print help
 """
@@ -199,7 +199,7 @@ priv fn failure_without_command(words: Vec<str>) -> OptionError {
     let word = words.get_cloned(0) ?? "--"
     if word == "--" {
         let .Some(next) = words.get_cloned(1) else {
-            return usage_error(.None, "'clok' requires a subcommand but one was not provided")
+            return usage_error(.None, "'clingore' requires a subcommand but one was not provided")
         }
         return usage_error(.None, "unexpected argument '$next' found")
     }
@@ -209,7 +209,7 @@ priv fn failure_without_command(words: Vec<str>) -> OptionError {
         if message is .Some(text) { return OptionError.Message(text) }
         return usage_error(.None, "unexpected argument '$word' found")
     }
-    if word == "run" { return OptionError.Usage("clok: run has to be the first argument.") }
+    if word == "run" { return OptionError.Usage("clingore: run has to be the first argument.") }
     let problem = "unrecognized subcommand '$word'"
     let similar = most_similar(word, ["run", "format", "lint"])
     if !similar.is_empty() { problem.push("\n\n  tip: a similar subcommand exists: '$similar'") }
@@ -236,7 +236,7 @@ priv fn usage_error(command: Command, problem: str) -> OptionError {
         .Format => "format [OPTIONS] [PATH]..."
         .Lint => "lint [OPTIONS] [PATH]..."
     }
-    OptionError.Usage("error: $problem\n\nUsage: clok $usage\n\nFor more information, try '--help'.")
+    OptionError.Usage("error: $problem\n\nUsage: clingore $usage\n\nFor more information, try '--help'.")
 }
 
 priv fn titled(spec: FlagSpec) -> str { "${spec.name} <${spec.value_name}>" }

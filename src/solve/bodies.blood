@@ -1,5 +1,5 @@
 /// Bodies of rules: creation from a draft, simplification, and what their value says about goals and heads.
-namespace clok.solve
+namespace clingore.solve
 
 fn LogicProgram.new_body(mut program: LogicProgram, adds_uses: bool) -> u32 {
     let body = program.bodies.len().to_u32()
@@ -425,7 +425,7 @@ fn LogicProgram.sort_heads(mut program: LogicProgram, body: u32) {
     if span.len < 2 { return }
     if span.len > 16 {
         let heads = program.body_heads.words.slice(span.start.to_u64(), (span.start + span.len).to_u64())
-        clok.sort.sort_indices(mut heads)
+        clingore.sort.sort_indices(mut heads)
         for i in 0..span.len { program.body_heads.words[span.start + i] = heads[i] }
         return
     }
@@ -651,7 +651,7 @@ fn LogicProgram.sort_draft(mut program: LogicProgram) {
     for i in 0..program.draft.goals.len() {
         pairs.push(WeightedLiteral { literal: program.draft.goals[i], weight: program.draft.weights[i] })
     }
-    clok.sort.sort_by(mut pairs, |left, right| rank_of(left.literal).cmp(rank_of(right.literal)))
+    clingore.sort.sort_by(mut pairs, |left, right| rank_of(left.literal).cmp(rank_of(right.literal)))
     for i in 0..pairs.len() {
         program.draft.goals[i] = pairs[i].literal
         program.draft.weights[i] = pairs[i].weight

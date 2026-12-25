@@ -1,6 +1,6 @@
 /// Preprocessing of the logic program: gives variables to bodies and atoms on the way up from the facts, finds what is
 /// equivalent, and does that again as long as it helps.
-namespace clok.solve
+namespace clingore.solve
 
 /// The body was reached.
 const BODY_REACHED: u32 = 1
@@ -73,7 +73,7 @@ fn LogicProgram.sort_supported(mut program: LogicProgram) {
         let entry = program.bodies[body]
         keyed.push(SupportedBody { body, key: entry.len.to_u64() * 4 + entry.kind.to_u64() })
     }
-    clok.sort.sort_by(mut keyed, |left, right| left.key.cmp(right.key))
+    clingore.sort.sort_by(mut keyed, |left, right| left.key.cmp(right.key))
     supported.clear()
     for item in keyed { supported.push(item.body) }
     program.supported = supported

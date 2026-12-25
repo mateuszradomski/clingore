@@ -1,5 +1,5 @@
 /// Takes arithmetic out of atoms. `p(X*Y)` can not be matched, so it becomes `p(#Arith0)` with `#Arith0 = X*Y`.
-namespace clok.ground
+namespace clingore.ground
 
 /// `variable = term`
 @derive(Copy)

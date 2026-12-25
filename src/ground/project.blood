@@ -1,6 +1,6 @@
 /// Projection: `p(X,_)` in a body becomes `#p_p(#b(X),#p)`, which holds for each `X` only once. A rule derives it from
 /// `p(X,Y)`.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy)
 pub struct Projection {

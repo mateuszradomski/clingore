@@ -1,5 +1,5 @@
 /// What makes the search go on after a model: which answers count as new, and what is known about all of them.
-namespace clok.solve
+namespace clingore.solve
 
 /// How to enumerate, or what to compute from all answers, as in `--enum-mode`.
 pub const ENUMERATE_AUTO: u32 = 0

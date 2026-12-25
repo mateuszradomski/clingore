@@ -1,5 +1,5 @@
 /// `#theory` definitions, and what they do to theory atoms.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy)
 pub struct TheoryOperator {

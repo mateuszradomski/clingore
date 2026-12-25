@@ -2,7 +2,7 @@
 ///
 /// The literals of a body become a list of steps. Each step gives values to some variables, and it goes through all ways
 /// to do so before the step before it takes its next value.
-namespace clok.ground
+namespace clingore.ground
 
 /// Which atoms a step looks at. In a component whose statements depend on each other, every instance has to be found once:
 /// in the round in which the last of its atoms is new.

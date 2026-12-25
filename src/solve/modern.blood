@@ -1,6 +1,6 @@
 /// Modern CDCL search strategies (Kissat/CaDiCaL style): target phases, periodic rephasing,
 /// stable/focused mode alternation, 3-tier learned clause reduction, and binary resolution minimization.
-namespace clok.solve
+namespace clingore.solve
 
 const REPHASE_STEP: u64 = 1000
 const MODE_BUDGET_INIT: u64 = 1000
@@ -184,7 +184,7 @@ pub fn Solver.reduce_tiered(mut solver: Solver) -> u32 {
         let key = (LBD_MAX - lbd).to_u64() << 24 | activity_of(info).to_u64()
         candidates.push(Keyed { key, index: i.to_u32() })
     }
-    clok.sort.sort_by(mut candidates, |left, right| left.key.cmp(right.key))
+    clingore.sort.sort_by(mut candidates, |left, right| left.key.cmp(right.key))
     let remove_len = candidates.len() / 2
     for i in 0..remove_len { destroy_constraint(mut solver, solver.learnts[candidates[i].index], true) }
     for i in remove_len..candidates.len() {

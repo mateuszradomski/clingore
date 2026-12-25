@@ -1,6 +1,6 @@
 /// Terms with variables. All of them lie in one arena and never change, so that a copy of a term is a copy of its id.
 /// Children come before their parents.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy, Eq, Hash)
 pub struct TermId {

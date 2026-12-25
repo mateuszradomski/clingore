@@ -1,5 +1,5 @@
 /// Which atoms `--dom-mod` applies to.
-namespace clok.solve
+namespace clingore.solve
 
 /// After the constraints and the objective, before the end of the setup.
 fn Solver.collect_domain_defaults(mut solver: Solver, shown: [Shown]) {

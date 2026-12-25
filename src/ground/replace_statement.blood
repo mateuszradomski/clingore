@@ -1,5 +1,5 @@
 /// Replaces constants in whole statements and in facts.
-namespace clok.ground
+namespace clingore.ground
 
 priv fn Context.replace_values(mut context: Context, constants: Constants, terms: [TermId]) -> Vec<TermId> {
     let results: Vec<TermId> = []

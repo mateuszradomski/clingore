@@ -1,5 +1,5 @@
 /// What is known about the atoms that stand for aggregates, conditional literals and theory atoms.
-namespace clok.ground
+namespace clingore.ground
 
 /// One instance of an element of an aggregate.
 @derive(Copy)
@@ -323,7 +323,7 @@ priv fn Compound.add_value(mut compound: Compound, symbols: Symbols, weight: Sym
 pub fn Compound.possible_values(compound: Compound, symbols: Symbols) -> Vec<Symbol> {
     if is_extremum(compound.function) {
         let sorted = compound.values.clone()
-        clok.sort.sort_by(mut sorted, |left, right| symbols.compare(left, right))
+        clingore.sort.sort_by(mut sorted, |left, right| symbols.compare(left, right))
         let distinct: Vec<Symbol> = []
         for value in sorted { if distinct.len() == 0 || distinct[distinct.len() - 1] != value { distinct.push(value) } }
         return distinct

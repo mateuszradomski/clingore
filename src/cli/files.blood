@@ -1,5 +1,5 @@
 /// Finds the programs to work on.
-namespace clok.cli
+namespace clingore.cli
 
 priv const EXTENSION: str = ".lp"
 priv const DIRECTORIES_PER_TASK: u64 = 16
@@ -25,7 +25,7 @@ pub fn collect_files(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.tasks.
             for path in listing.files { files.push(path.clone()) }
         }
     }
-    clok.sort.sort_texts(mut files)
+    clingore.sort.sort_texts(mut files)
     without_repeats(files)
 }
 

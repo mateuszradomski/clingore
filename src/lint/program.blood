@@ -1,6 +1,6 @@
 /// A program: files that clingo gets together. Only as a whole it can tell that a predicate is never
 /// derived, or never used.
-namespace clok.lint
+namespace clingore.lint
 
 pub struct ProgramSignature {
     pub text: str
@@ -59,11 +59,11 @@ pub fn Program.symbol_place(p: Program, symbol: SymbolUse) -> str {
 
 /// Its index in the program.
 priv fn Program.add_signature(mut p: Program, signature: SummarySignature, file: u32) -> u32 {
-    let place = if signature.roles.has_source() { file } else { clok.syntax.NONE }
+    let place = if signature.roles.has_source() { file } else { clingore.syntax.NONE }
     let known = p.index_of(signature.text, signature.text_hash)
-    if known != clok.syntax.NONE {
+    if known != clingore.syntax.NONE {
         let index = known.to_u64()
-        if p.signatures[index].file == clok.syntax.NONE {
+        if p.signatures[index].file == clingore.syntax.NONE {
             p.signatures[index].file = place
             p.signatures[index].line = signature.line
             p.signatures[index].column = signature.column
@@ -79,7 +79,7 @@ priv fn Program.add_signature(mut p: Program, signature: SummarySignature, file:
     let name = p.by_name.id_of(signature.name_hash, { other =>
         std.bytes.eq(signatures[latest[other.to_u64()].to_u64()].name, signature.name)
     }).to_u64()
-    if name == p.latest.len() { p.latest.push(clok.syntax.NONE) }
+    if name == p.latest.len() { p.latest.push(clingore.syntax.NONE) }
     p.signatures.push(ProgramSignature {
         text: signature.text.clone(), name: signature.name.clone(), arity: signature.arity
         is_negative: signature.is_negative, roles: signature.roles, file: place, line: signature.line
@@ -97,14 +97,14 @@ pub fn Program.index_of(p: Program, text: str, hash: u32) -> u32 {
 /// was read, so there is nothing to say.
 pub fn Program.find(p: Program, text: str, hash: u32, role: Role) -> Option<u32> {
     let index = p.index_of(text, hash)
-    if index == clok.syntax.NONE { return .None }
+    if index == clingore.syntax.NONE { return .None }
     if p.signatures[index.to_u64()].roles.has(role) { .Some(index) } else { .None }
 }
 
 /// Where it is first derived, as `path:line:column`. It has to be.
 pub fn Program.place_of(p: Program, index: u32) -> str {
     let signature = p.signature_at(index)
-    assert signature.file != clok.syntax.NONE
+    assert signature.file != clingore.syntax.NONE
     "${p.files[signature.file.to_u64()]}:${signature.line}:${signature.column}"
 }
 
@@ -114,7 +114,7 @@ pub fn Program.has_defined_opposite(p: Program, index: u32) -> bool {
     let signature = p.signature_at(index)
     let text = signature_text(signature.name, signature.arity, !signature.is_negative)
     let opposite = p.index_of(text, hash_of(text))
-    if opposite == clok.syntax.NONE { return false }
+    if opposite == clingore.syntax.NONE { return false }
     p.signatures[opposite.to_u64()].roles.has_source()
 }
 
@@ -129,8 +129,8 @@ pub fn Program.closest_defined(p: Program, index: u32, sign: SignChoice) -> Opti
     let name = p.by_name.find(hash_of(signature.name), { known =>
         std.bytes.eq(p.signatures[p.latest[known.to_u64()].to_u64()].name, signature.name)
     })
-    let other = if name == clok.syntax.NONE { name } else { p.latest[name.to_u64()] }
-    while other != clok.syntax.NONE {
+    let other = if name == clingore.syntax.NONE { name } else { p.latest[name.to_u64()] }
+    while other != clingore.syntax.NONE {
         let candidate = p.signature_at(other)
         let arities = (candidate.arity.to_u64(), signature.arity.to_u64())
         let distance = std.num.max(arities.0, arities.1) - std.num.min(arities.0, arities.1)

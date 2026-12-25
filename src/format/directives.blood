@@ -1,14 +1,14 @@
-/// What `% clok-ignore format` comments ask of the formatter.
-namespace clok.format
+/// What `% clingore-ignore format` comments ask of the formatter.
+namespace clingore.format
 
 priv const TOOL: str = "format"
 
 /// What the comments before a statement ask for.
 @derive(Copy)
 pub struct Coverage {
-    /// `% clok-ignore-start` is in force.
+    /// `% clingore-ignore-start` is in force.
     pub is_range_open: bool = false
-    /// `% clok-ignore` covers the next statement, whether or not a range does as well.
+    /// `% clingore-ignore` covers the next statement, whether or not a range does as well.
     priv is_statement_ignored: bool = false
 }
 
@@ -16,13 +16,13 @@ pub fn Coverage.includes_next(c: Coverage) -> bool { c.is_range_open || c.is_sta
 
 /// Goes on from whether a range was open before `comments`.
 @inline
-pub fn coverage_after(source: [u8], comments: [clok.syntax.Comment], was_range_open: bool) -> Coverage {
+pub fn coverage_after(source: [u8], comments: [clingore.syntax.Comment], was_range_open: bool) -> Coverage {
     if comments.len() == 0 { return Coverage { is_range_open: was_range_open } }
     read_coverage(source, comments, was_range_open)
 }
 
 @inline(never)
-priv fn read_coverage(source: [u8], comments: [clok.syntax.Comment], was_range_open: bool) -> Coverage {
+priv fn read_coverage(source: [u8], comments: [clingore.syntax.Comment], was_range_open: bool) -> Coverage {
     let coverage = Coverage { is_range_open: was_range_open }
     for comment in comments {
         let .Some(scope) = format_directive_of(source, comment) else { continue }
@@ -36,15 +36,15 @@ priv fn read_coverage(source: [u8], comments: [clok.syntax.Comment], was_range_o
     coverage
 }
 
-pub fn has_file_directive(source: [u8], comments: [clok.syntax.Comment]) -> bool {
+pub fn has_file_directive(source: [u8], comments: [clingore.syntax.Comment]) -> bool {
     for comment in comments {
         if format_directive_of(source, comment) is .Some(.File) { return true }
     }
     false
 }
 
-priv fn format_directive_of(source: [u8], comment: clok.syntax.Comment) -> Option<clok.directive.Scope> {
-    let .Some(directive) = clok.directive.directive_of(source, comment) else { return .None }
-    if !std.bytes.eq(clok.syntax.text_of(source, directive.tool), TOOL) { return .None }
+priv fn format_directive_of(source: [u8], comment: clingore.syntax.Comment) -> Option<clingore.directive.Scope> {
+    let .Some(directive) = clingore.directive.directive_of(source, comment) else { return .None }
+    if !std.bytes.eq(clingore.syntax.text_of(source, directive.tool), TOOL) { return .None }
     .Some(directive.scope)
 }

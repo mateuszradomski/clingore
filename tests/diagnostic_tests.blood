@@ -1,5 +1,5 @@
 /// Diagnostics: where they point, and what they look like.
-namespace clok.diagnostic
+namespace clingore.diagnostic
 
 /// Line and column the slow and obvious way.
 priv fn place_of(source: str, offset: u64) -> (u64, u64) {
@@ -34,7 +34,7 @@ test "a diagnostic shows its line, the lines around it and a marker" {
     let source = "one\ntwo\nthree\nfour\nfive\nsix\n"
     let out = std.bytes.Bytes.new()
     let diagnostic = Diagnostic {
-        category: "test", message: "Bad.", span: clok.syntax.Span { start: 9, end: 12 }, hint: .Some("Do better.")
+        category: "test", message: "Bad.", span: clingore.syntax.Span { start: 9, end: 12 }, hint: .Some("Do better.")
     }
     render(mut out, Palette { is_enabled: false }, "f.lp", source, mut Locator.new(source), diagnostic)
     assert std.text.from_utf8_lossy(out.view_of()) == """
@@ -58,7 +58,7 @@ test "a diagnostic shows its line, the lines around it and a marker" {
 test "the end of the source can be pointed at" {
     let source = "a\n"
     let out = std.bytes.Bytes.new()
-    let diagnostic = Diagnostic { category: "test", message: "Bad.", span: clok.syntax.Span { start: 2, end: 2 } }
+    let diagnostic = Diagnostic { category: "test", message: "Bad.", span: clingore.syntax.Span { start: 2, end: 2 } }
     render(mut out, Palette { is_enabled: false }, "f.lp", source, mut Locator.new(source), diagnostic)
     assert std.text.from_utf8_lossy(out.view_of()).contains("    1 │ a\n  > 2 │\n      │ ^\n")
 }
@@ -72,7 +72,7 @@ test "a long line is not cut in the middle of a character" {
             for _ in 0..200 { source.push(character) }
             for index in 0..200 {
                 let start = (shift + index * character.len()).to_u32()
-                let span = clok.syntax.Span { start, end: start + character.len().to_u32() }
+                let span = clingore.syntax.Span { start, end: start + character.len().to_u32() }
                 let out = std.bytes.Bytes.new()
                 let diagnostic = Diagnostic { category: "test", message: "Bad.", span }
                 render(mut out, Palette { is_enabled: false }, "f.lp", source, mut Locator.new(source), diagnostic)

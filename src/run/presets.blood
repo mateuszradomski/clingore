@@ -1,6 +1,6 @@
 /// `--configuration`: sets of options that go together.
 /// A port of the configurations of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
-namespace clok.run
+namespace clingore.run
 
 struct Preset {
     name: str
@@ -8,7 +8,7 @@ struct Preset {
 }
 
 /// Whatever fits the other options.
-const PRESET_AUTO: u64 = clok.solve.U64_MAX
+const PRESET_AUTO: u64 = clingore.solve.U64_MAX
 const PRESET_TWEETY: u64 = 0
 /// The default with `--no-lookback`. It has no name on the command line.
 const PRESET_NO_LOOKBACK: u64 = 6
@@ -48,19 +48,19 @@ const PRESETS: [Preset; 8] = [
 ]
 
 /// What clasp uses for options that neither the user nor the preset sets.
-fn unset_settings() -> clok.solve.Settings {
-    clok.solve.Settings {
-        order: clok.solve.ORDER_AUTO, order_parameter: 0, score_other: clok.solve.OTHER_AUTO, save_progress: 0, watches: clok.solve.WATCH_RANDOM
-        is_minimization_recursive: false, otfs: 0, update_lbd: clok.solve.LBD_FIXED, loops: clok.solve.LOOPS_COMMON
-        restarts: clok.solve.geometric(100, 1.5, 0), are_restarts_local: false
-        reduce_percent: 75, reduce_estimate: clok.solve.ESTIMATE_DYNAMIC, glue: 0
-        reduce_conflicts: clok.solve.SCHEDULE_NONE, reduce_growth: clok.solve.SCHEDULE_UNSET
-        learnt_grow: 1.100000023841858, learnt_max: clok.solve.U32_MAX
+fn unset_settings() -> clingore.solve.Settings {
+    clingore.solve.Settings {
+        order: clingore.solve.ORDER_AUTO, order_parameter: 0, score_other: clingore.solve.OTHER_AUTO, save_progress: 0, watches: clingore.solve.WATCH_RANDOM
+        is_minimization_recursive: false, otfs: 0, update_lbd: clingore.solve.LBD_FIXED, loops: clingore.solve.LOOPS_COMMON
+        restarts: clingore.solve.geometric(100, 1.5, 0), are_restarts_local: false
+        reduce_percent: 75, reduce_estimate: clingore.solve.ESTIMATE_DYNAMIC, glue: 0
+        reduce_conflicts: clingore.solve.SCHEDULE_NONE, reduce_growth: clingore.solve.SCHEDULE_UNSET
+        learnt_grow: 1.100000023841858, learnt_max: clingore.solve.U32_MAX
     }
 }
 
-fn unset_program_options() -> clok.solve.ProgramOptions {
-    clok.solve.ProgramOptions { equivalence_passes: 5, translation: clok.solve.TRANSLATE_NONE }
+fn unset_program_options() -> clingore.solve.ProgramOptions {
+    clingore.solve.ProgramOptions { equivalence_passes: 5, translation: clingore.solve.TRANSLATE_NONE }
 }
 
 fn preset_named(name: str) -> u64 fails { UsageError } {
@@ -104,10 +104,10 @@ fn RunOptions.apply_unseen(mut options: RunOptions, preset: u64, seen: Vec<bool>
 }
 
 /// What needs learning although there is none. Empty if nothing does.
-fn clok.solve.Settings.lookback_problem(settings: clok.solve.Settings) -> str {
+fn clingore.solve.Settings.lookback_problem(settings: clingore.solve.Settings) -> str {
     let has_growth = settings.reduce_growth.base != 0
     let has_reductions = settings.reduce_conflicts.base != 0 || has_growth || settings.reduce_percent != 0
-    if settings.order != clok.solve.ORDER_NONE {
+    if settings.order != clingore.solve.ORDER_NONE {
         "Heuristic requires lookback strategy!"
     } else if settings.restarts.base != 0 || settings.dynamic_restarts.is_enabled {
         "'no-lookback': restart options disabled!"
@@ -118,21 +118,21 @@ fn clok.solve.Settings.lookback_problem(settings: clok.solve.Settings) -> str {
     }
 }
 
-fn clok.solve.Settings.disable_lookback(mut settings: clok.solve.Settings) {
+fn clingore.solve.Settings.disable_lookback(mut settings: clingore.solve.Settings) {
     settings.contraction = 0
     settings.save_progress = 0
     settings.reverse_arcs = 0
     settings.otfs = 0
-    settings.update_lbd = clok.solve.LBD_FIXED
-    settings.antecedents = clok.solve.ANTECEDENTS_NONE
+    settings.update_lbd = clingore.solve.LBD_FIXED
+    settings.antecedents = clingore.solve.ANTECEDENTS_NONE
     settings.bumps_by_lbd = false
 }
 
 /// Options that depend on each other.
 fn RunOptions.complete_settings(mut options: RunOptions, preset: u64) fails { UsageError } {
-    if options.solve.settings.order == clok.solve.ORDER_AUTO {
+    if options.solve.settings.order == clingore.solve.ORDER_AUTO {
         let learns = options.solve.settings.learns
-        options.solve.settings.order = if learns { clok.solve.ORDER_BERKMIN } else { clok.solve.ORDER_NONE }
+        options.solve.settings.order = if learns { clingore.solve.ORDER_BERKMIN } else { clingore.solve.ORDER_NONE }
     }
     if !options.solve.settings.learns {
         let problem = options.solve.settings.lookback_problem()
@@ -141,8 +141,8 @@ fn RunOptions.complete_settings(mut options: RunOptions, preset: u64) fails { Us
     }
     let settings = options.solve.settings
     let has_growth = settings.reduce_growth.base != 0
-    let is_growth_unset = settings.reduce_growth.kind == clok.solve.SCHEDULE_ARITHMETIC && !has_growth
-    let has_schedule = settings.reduce_conflicts.base != 0 || has_growth || settings.learnt_max != clok.solve.U32_MAX
+    let is_growth_unset = settings.reduce_growth.kind == clingore.solve.SCHEDULE_ARITHMETIC && !has_growth
+    let has_schedule = settings.reduce_conflicts.base != 0 || has_growth || settings.learnt_max != clingore.solve.U32_MAX
     if has_schedule && settings.reduce_percent == 0 && !is_growth_unset {
         fail options.preset_error(preset, "'no-deletion': deletion strategies disabled!")
     }
@@ -155,27 +155,27 @@ fn RunOptions.complete_settings(mut options: RunOptions, preset: u64) fails { Us
         std.num.max(settings.learnt_factor_max, settings.learnt_first_fraction)
     }
     if settings.lookahead.is_heuristic {
-        if settings.lookahead.types == clok.solve.LOOKAHEAD_NONE {
-            settings.lookahead.types = clok.solve.LOOKAHEAD_ATOMS
+        if settings.lookahead.types == clingore.solve.LOOKAHEAD_NONE {
+            settings.lookahead.types = clingore.solve.LOOKAHEAD_ATOMS
             options.warnings.push("Heuristic 'Unit' implies lookahead. Using 'atom'.")
         }
         settings.lookahead.rounds_max = 0
     }
     options.solve.settings = settings
-    if settings.order != clok.solve.ORDER_DOMAIN { options.drop_domain_options() }
-    if settings.update_lbd == clok.solve.LBD_FIXED && settings.protected_lbd != 0 {
+    if settings.order != clingore.solve.ORDER_DOMAIN { options.drop_domain_options() }
+    if settings.update_lbd == clingore.solve.LBD_FIXED && settings.protected_lbd != 0 {
         options.warnings.push("Deletion protection requires LBD updates, which are off!")
     }
 }
 
 fn RunOptions.drop_domain_options(mut options: RunOptions) {
-    if options.solve.enumeration.mode == clok.solve.ENUMERATE_DOMAIN {
+    if options.solve.enumeration.mode == clingore.solve.ENUMERATE_DOMAIN {
         options.warnings.push("Reasoning mode requires domain heuristic and is ignored.")
-        options.solve.enumeration.mode = clok.solve.ENUMERATE_AUTO
+        options.solve.enumeration.mode = clingore.solve.ENUMERATE_AUTO
     }
     let domain = options.solve.settings.domain
     if domain.modifier != 0 || domain.preference != 0 {
         options.warnings.push("Domain options require heuristic 'Domain'!")
-        options.solve.settings.domain = clok.solve.DomainDefaults {}
+        options.solve.settings.domain = clingore.solve.DomainDefaults {}
     }
 }

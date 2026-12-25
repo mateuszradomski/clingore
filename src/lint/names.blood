@@ -1,8 +1,8 @@
 /// Gives equal names equal numbers, counted from 0. Names stay in the source; only places are kept.
-namespace clok.lint
+namespace clingore.lint
 
 pub struct Names {
-    priv spans: Vec<clok.syntax.Span>
+    priv spans: Vec<clingore.syntax.Span>
     priv table: HashTable
 }
 
@@ -16,11 +16,11 @@ pub fn Names.clear(mut n: Names) {
     n.spans.clear()
 }
 
-pub fn Names.id_of(mut n: Names, source: [u8], span: clok.syntax.Span) -> u32 {
-    let text = clok.syntax.text_of(source, span)
+pub fn Names.id_of(mut n: Names, source: [u8], span: clingore.syntax.Span) -> u32 {
+    let text = clingore.syntax.text_of(source, span)
     let spans = n.spans.view_of()
     let id = n.table.id_of(hash_of(text), { known =>
-        std.bytes.eq(clok.syntax.text_of(source, spans[known.to_u64()]), text)
+        std.bytes.eq(clingore.syntax.text_of(source, spans[known.to_u64()]), text)
     })
     if id.to_u64() == n.spans.len() { n.spans.push(span) }
     id

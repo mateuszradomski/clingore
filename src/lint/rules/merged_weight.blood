@@ -1,5 +1,5 @@
 /// clingo adds up a set of tuples, so in `#sum { W : cost(T, W) }` two T with the same W count once.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn merged_weight() -> Rule {
     Rule {

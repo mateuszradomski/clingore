@@ -1,5 +1,5 @@
 /// The whole command on an in-memory file system: exit codes, output, and what ends up on disk.
-namespace clok.cli
+namespace clingore.cli
 
 priv struct Outcome {
     code: u8
@@ -52,7 +52,7 @@ priv fn replaced(root: str, mode: u32) -> (str, u32, u64) needs { std.sys.Fs } f
 test "replacing a file keeps its permissions and leaves nothing else behind" {
     provide { std.sys.Host } {
         for mode in [0o600u32, 0o700] {
-            let directory = std.test.TempDir.with_prefix("clok")?
+            let directory = std.test.TempDir.with_prefix("clingore")?
             let outcome: Option<(str, u32, u64)> = try replaced(std.test.TempDir.path(directory), mode)
             std.test.TempDir.close(move directory)?
             let .Some((text, mode_after, file_count)) = outcome else {
@@ -85,7 +85,7 @@ test "many files are reported in the order of their paths, whichever is done fir
             let text: str = ""
             for _ in 0..(60 - index) * 20 { text.push("a:-b.\n") }
             if index % 7 == 0 { text.push("a :- X.\n") }
-            std.sys.Fs.write("/f${index + 100}.lp", std.bytes.Bytes.into_vec(clok.format.copy_of(text)))?
+            std.sys.Fs.write("/f${index + 100}.lp", std.bytes.Bytes.into_vec(clingore.format.copy_of(text)))?
         }
         let outcome = run_captured(["format", "/"])?
         assert outcome.code == EXIT_FOUND
@@ -136,7 +136,7 @@ test "mistakes in options and configuration are usage errors" {
         assert run_captured(["format", "--write", "-"])?.code == EXIT_USAGE
         assert run_captured(["format", "--indent-style", "both"])?.code == EXIT_USAGE
         assert run_captured(["fromat"])?.code == EXIT_USAGE
-        assert run_captured(["--version"])?.out.starts_with("clok ")
+        assert run_captured(["--version"])?.out.starts_with("clingore ")
     }
 }
 
@@ -193,13 +193,13 @@ priv fn write_program(files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.
 test "a program is judged as a whole, but only the given files are reported" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         write_program([
-            ("/p/clok.json", "{\"linter\":{\"programs\":[[\"main.lp\",\"sub/**/*.lp\"]]}}")
+            ("/p/clingore.json", "{\"linter\":{\"programs\":[[\"main.lp\",\"sub/**/*.lp\"]]}}")
             ("/p/main.lp", "a :- b(1), c(1, 2), other.\n#show a/0.\n")
             ("/p/sub/b.lp", "b(1). c(1).\n")
             ("/p/sub/deep/unused.lp", "idle.\n")
             ("/p/alone.lp", "x :- nowhere.\n")
         ])?
-        let all = run_captured(["lint", "--config-path", "/p/clok.json", "/p"])?
+        let all = run_captured(["lint", "--config-path", "/p/clingore.json", "/p"])?
         assert all.code == EXIT_FOUND
         assert all.out.contains("/p/main.lp:1:12 lint/undefinedPredicate")
         assert all.out.contains("p/sub/b.lp:1:7.")
@@ -209,7 +209,7 @@ test "a program is judged as a whole, but only the given files are reported" {
         assert !all.out.contains("nowhere/0")
         assert all.out.ends_with("Checked 4 files: 2 errors, 2 warnings.\n")
 
-        let one = run_captured(["lint", "--config-path", "/p/clok.json", "/p/sub/b.lp"])?
+        let one = run_captured(["lint", "--config-path", "/p/clingore.json", "/p/sub/b.lp"])?
         assert one.code == EXIT_OK
         assert one.out.contains("uses or shows `c/1`")
         assert one.out.ends_with("Checked 1 file: 0 errors, 1 warning.\n")
@@ -220,11 +220,11 @@ test "an entry that several programs share is looked up once" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         write_program([("/p/a.lp", "a."), ("/p/sub/b.lp", "b."), ("/p/sub/deep/c.lp", "c.")])?
         let expanded = ExpandedEntries {}
-        assert expand_program(["sub/**/*.lp", "a.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/a.lp", "/p/sub/b.lp", "/p/sub/deep/c.lp"]
+        assert expand_program(["sub/**/*.lp", "a.lp"], "/p", "/p/clingore.json", mut expanded)? == ["/p/a.lp", "/p/sub/b.lp", "/p/sub/deep/c.lp"]
         // Looking again would not find it.
         std.sys.Fs.remove("/p/sub/b.lp")?
-        assert expand_program(["sub/**/*.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/sub/b.lp", "/p/sub/deep/c.lp"]
-        assert expand_program(["sub/*/*.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/sub/deep/c.lp"]
+        assert expand_program(["sub/**/*.lp"], "/p", "/p/clingore.json", mut expanded)? == ["/p/sub/b.lp", "/p/sub/deep/c.lp"]
+        assert expand_program(["sub/*/*.lp"], "/p", "/p/clingore.json", mut expanded)? == ["/p/sub/deep/c.lp"]
         assert expanded.paths.len() == 3
     }
 }
@@ -232,24 +232,24 @@ test "an entry that several programs share is looked up once" {
 test "programs that share files are still judged one by one" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         write_program([
-            ("/p/clok.json", "{\"linter\":{\"programs\":[[\"sub/**/*.lp\",\"a.lp\"],[\"sub/**/*.lp\",\"b.lp\"],[\"sub/**/*.lp\",\"c.lp\"]]}}")
+            ("/p/clingore.json", "{\"linter\":{\"programs\":[[\"sub/**/*.lp\",\"a.lp\"],[\"sub/**/*.lp\",\"b.lp\"],[\"sub/**/*.lp\",\"c.lp\"]]}}")
             ("/p/sub/shared.lp", "shared(1).\nx :- own(1).\n#show x/0.\n")
             ("/p/a.lp", "own(1) :- shared(1).\n"), ("/p/b.lp", "own(1).\n"), ("/p/c.lp", "y :- shared(2), z.\n#show y/0.\n")
         ])?
-        let shared = run_captured(["lint", "--config-path", "/p/clok.json", "/p/sub/shared.lp"])?
+        let shared = run_captured(["lint", "--config-path", "/p/clingore.json", "/p/sub/shared.lp"])?
         // Only the third program lacks `own/1`, and only the second does not use `shared/1`.
         assert shared.out.contains("/p/sub/shared.lp:2:6 lint/undefinedPredicate")
         assert shared.out.ends_with("Checked 1 file: 1 error, 0 warnings.\n")
         // The same file under two names belongs to its program under both.
-        let own = run_captured(["lint", "--config-path", "/p/clok.json", "/p/c.lp", "/p/sub/../c.lp"])?
+        let own = run_captured(["lint", "--config-path", "/p/clingore.json", "/p/c.lp", "/p/sub/../c.lp"])?
         assert own.out.contains("/p/c.lp:1:17 lint/undefinedPredicate")
         assert own.out.contains("/p/sub/../c.lp:1:17 lint/undefinedPredicate")
         assert own.out.ends_with("Checked 2 files: 2 errors, 0 warnings.\n")
     }
 }
 
-priv fn knows(program: clok.lint.Program, signature: str) -> bool {
-    program.find(signature, clok.lint.hash_of(signature), .Derived) is .Some(_)
+priv fn knows(program: clingore.lint.Program, signature: str) -> bool {
+    program.find(signature, clingore.lint.hash_of(signature), .Derived) is .Some(_)
 }
 
 test "programs keep their order, whichever is put together first" {
@@ -265,7 +265,7 @@ test "programs keep their order, whichever is put together first" {
             std.sys.Fs.write("/p/f$index.lp", std.bytes.of_str(text))?
             lists.push(["shared.lp", "f$index.lp"])
         }
-        let loaded = load_programs(ProgramPatterns { lists, config_path: "/p/clok.json" }, clok.lint.Levels.default(), ["/p/shared.lp"], .None)?
+        let loaded = load_programs(ProgramPatterns { lists, config_path: "/p/clingore.json" }, clingore.lint.Levels.default(), ["/p/shared.lp"], .None)?
         assert loaded.programs.len() == 60
         for index in 0..60 {
             let obstacle = loaded.programs[index].obstacle.clone() ?? ""
@@ -280,9 +280,9 @@ test "programs keep their order, whichever is put together first" {
 test "every file knows its programs, by whatever name it is given" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         write_program([("/p/a.lp", "a."), ("/p/b.lp", "b."), ("/p/sub/c.lp", "c."), ("/p/alone.lp", "d.")])?
-        let patterns = ProgramPatterns { lists: [["b.lp", "sub"], ["a.lp"], ["*.lp", "b.lp"], ["sub/c.lp"]], config_path: "/p/clok.json" }
+        let patterns = ProgramPatterns { lists: [["b.lp", "sub"], ["a.lp"], ["*.lp", "b.lp"], ["sub/c.lp"]], config_path: "/p/clingore.json" }
         let files: Vec<str> = ["/p/b.lp", "/p/sub/../b.lp", "/p/a.lp", "/p/./b.lp"]
-        let loaded = load_programs(patterns, clok.lint.Levels.default(), files, .None)?
+        let loaded = load_programs(patterns, clingore.lint.Levels.default(), files, .None)?
         assert loaded.own == [[0u32, 2], [0u32, 2], [1u32, 2], [0u32, 2]]
         assert loaded.programs.len() == 4
     }
@@ -291,9 +291,9 @@ test "every file knows its programs, by whatever name it is given" {
 test "stdin stands in for its file" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         write_program([
-            ("/p/clok.json", "{\"linter\":{\"programs\":[[\"*.lp\"]]}}"), ("/p/a.lp", "a :- b.\n"), ("/p/b.lp", "b.\n")
+            ("/p/clingore.json", "{\"linter\":{\"programs\":[[\"*.lp\"]]}}"), ("/p/a.lp", "a :- b.\n"), ("/p/b.lp", "b.\n")
         ])?
-        let arguments: Vec<str> = ["lint", "--config-path", "/p/clok.json", "--stdin-file-path", "/p/b.lp"]
+        let arguments: Vec<str> = ["lint", "--config-path", "/p/clingore.json", "--stdin-file-path", "/p/b.lp"]
         std.sys.Stdio.Capture.feed_text("c :- a, d.")
         let edited = run_captured(arguments)?
         assert edited.out.contains("/p/b.lp:1:9 lint/undefinedPredicate")
@@ -310,18 +310,18 @@ test "a program that cannot be judged says so and blames nobody" {
             ("#include <incmode>.", "includes one of clingo's own files"), ("#include \"no.lp\".", "includes `no.lp`, which is not in its list")
         ] {
             write_program([
-                ("/p/clok.json", "{\"linter\":{\"programs\":[[\"a.lp\",\"b.lp\"]]}}")
-                ("/p/a.lp", "% clok-ignore lint/undefinedPredicate: elsewhere\na :- c.\n"), ("/p/b.lp", other.clone())
+                ("/p/clingore.json", "{\"linter\":{\"programs\":[[\"a.lp\",\"b.lp\"]]}}")
+                ("/p/a.lp", "% clingore-ignore lint/undefinedPredicate: elsewhere\na :- c.\n"), ("/p/b.lp", other.clone())
             ])?
-            let outcome = run_captured(["lint", "--config-path", "/p/clok.json", "/p/a.lp"])?
+            let outcome = run_captured(["lint", "--config-path", "/p/clingore.json", "/p/a.lp"])?
             assert outcome.code == EXIT_OK
-            assert outcome.out.contains("Program 1 of /p/clok.json was not checked for what takes all of its files: ")
+            assert outcome.out.contains("Program 1 of /p/clingore.json was not checked for what takes all of its files: ")
             assert outcome.out.contains("b.lp $reason.\n")
             assert outcome.out.ends_with("Checked 1 file: no problems.\n")
         }
         write_program([("/p/b.lp", "#include \"sub/c.lp\"."), ("/p/sub/c.lp", "c.")])?
-        write_program([("/p/clok.json", "{\"linter\":{\"programs\":[[\"*.lp\",\"sub\"]]}}")])?
-        let included = run_captured(["lint", "--config-path", "/p/clok.json", "/p/a.lp"])?
+        write_program([("/p/clingore.json", "{\"linter\":{\"programs\":[[\"*.lp\",\"sub\"]]}}")])?
+        let included = run_captured(["lint", "--config-path", "/p/clingore.json", "/p/a.lp"])?
         assert !included.out.contains("was not checked")
     }
 }
@@ -329,8 +329,8 @@ test "a program that cannot be judged says so and blames nobody" {
 test "a program that lists what is not there is a usage error" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks } {
         for entry in ["none.lp", "none/*.lp", "*.asp"] {
-            write_program([("/p/clok.json", "{\"linter\":{\"programs\":[[\"$entry\"]]}}"), ("/p/a.lp", "a.")])?
-            let outcome = run_captured(["lint", "--config-path", "/p/clok.json", "/p/a.lp"])?
+            write_program([("/p/clingore.json", "{\"linter\":{\"programs\":[[\"$entry\"]]}}"), ("/p/a.lp", "a.")])?
+            let outcome = run_captured(["lint", "--config-path", "/p/clingore.json", "/p/a.lp"])?
             assert outcome.code == EXIT_USAGE
             assert outcome.err.contains(entry)
         }
@@ -530,7 +530,7 @@ test "a diff follows statements that are split and joined" {
 
 test "a diff shows changes with their context" {
     let out = std.bytes.Bytes.new()
-    let palette = clok.diagnostic.Palette { is_enabled: false }
+    let palette = clingore.diagnostic.Palette { is_enabled: false }
     push_diff(mut out, palette, "f.lp", "1\n2\n3\n4\n5\n6\n", "1\n2\n3\n4\nx\n6\n")
     assert std.text.from_utf8_lossy(out.view_of())
         == "--- f.lp\n+++ f.lp (formatted)\n@@ -2,5 +2,5 @@\n 2\n 3\n 4\n-5\n+x\n 6\n"
@@ -552,7 +552,7 @@ test "usage errors say what is wrong and what may have been meant" {
             ("format --line-width x", "invalid value 'x' for '--line-width <COLUMNS>': expected a number")
             ("lint --color a --color b", "cannot be used multiple times"), ("format --write=1", "unexpected value '1' for '--write'")
             ("--foo", "unexpected argument '--foo' found"), ("lint -x", "unexpected argument '-x' found")
-            ("lint --help", "Usage: clok lint [OPTIONS] [PATH]..."), ("format -hV", "Usage: clok format"), ("-V", VERSION)
+            ("lint --help", "Usage: clingore lint [OPTIONS] [PATH]..."), ("format -hV", "Usage: clingore format"), ("-V", VERSION)
         ] {
             let problem = usage_problem(item.0.split(" "))
             assert problem.contains(item.1)

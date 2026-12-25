@@ -1,7 +1,7 @@
 /// `--stats` in JSON.
-namespace clok.run
+namespace clingore.run
 
-fn Reporter.push_json_statistics(mut reporter: Reporter, solving: clok.solve.Solving, is_final: bool) {
+fn Reporter.push_json_statistics(mut reporter: Reporter, solving: clingore.solve.Solving, is_final: bool) {
     reporter.close_json_until(if is_final { 1 } else { 3 })
     reporter.open_json("Stats", '{', false)
     let s = reporter.search_statistics(solving)
@@ -21,7 +21,7 @@ fn Reporter.push_json_statistics(mut reporter: Reporter, solving: clok.solve.Sol
     reporter.close_json()
 }
 
-fn Reporter.push_json_details(mut reporter: Reporter, s: clok.solve.Statistics) {
+fn Reporter.push_json_details(mut reporter: Reporter, s: clingore.solve.Statistics) {
     reporter.open_json("More", '{', false)
     reporter.json_number("CPU", 0.0)
     reporter.json_count("Models", s.models)
@@ -61,7 +61,7 @@ fn Reporter.push_json_details(mut reporter: Reporter, s: clok.solve.Statistics) 
     for _ in 0..3 { reporter.close_json() }
 }
 
-fn Reporter.push_json_jumps(mut reporter: Reporter, s: clok.solve.Statistics) {
+fn Reporter.push_json_jumps(mut reporter: Reporter, s: clingore.solve.Statistics) {
     reporter.open_json("Jumps", '{', false)
     reporter.json_count("Sum", s.jumps)
     reporter.json_count("Max", s.jump_longest)
@@ -84,7 +84,7 @@ fn Reporter.json_change(mut reporter: Reporter, before: u64, after: u64) {
     reporter.json_count("Final", after)
 }
 
-fn Reporter.push_json_program(mut reporter: Reporter, s: clok.solve.ProgramStatistics) {
+fn Reporter.push_json_program(mut reporter: Reporter, s: clingore.solve.ProgramStatistics) {
     reporter.open_json("LP", '{', false)
     reporter.open_json("Rules", '{', false)
     reporter.json_change(sum_of(s.rules), sum_of(s.rules_translated))
@@ -129,7 +129,7 @@ fn Reporter.push_json_program(mut reporter: Reporter, s: clok.solve.ProgramStati
     reporter.close_json()
 }
 
-fn Reporter.push_json_problem(mut reporter: Reporter, solver: clok.solve.Solver) {
+fn Reporter.push_json_problem(mut reporter: Reporter, solver: clingore.solve.Solver) {
     reporter.open_json("Problem", '{', false)
     reporter.json_count("Variables", solver.problem_variables().to_u64())
     reporter.json_count("Eliminated", solver.assignment.eliminated_count.to_u64())

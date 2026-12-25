@@ -1,5 +1,5 @@
 /// Arithmetic on numbers as clingo does it: 32 bits that wrap around.
-namespace clok.ground
+namespace clingore.ground
 
 @overflow(wrap)
 pub fn UnaryOperator.apply(operator: UnaryOperator, number: i32) -> i32 {

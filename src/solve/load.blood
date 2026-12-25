@@ -1,11 +1,11 @@
 /// From the ground program of the grounder to the logic program of the solver.
-namespace clok.solve
+namespace clingore.solve
 
 /// The highest number of an atom that the solver can store.
 pub const ATOMS_MAX: u32 = NODE_NONE - 1
 
 /// Reads all statements. The result has a `failure` if the solver can not represent the program.
-pub fn load_program(ground: clok.program.Program, options: ProgramOptions) -> LogicProgram {
+pub fn load_program(ground: clingore.program.Program, options: ProgramOptions) -> LogicProgram {
     let program = LogicProgram.new(options)
     if ground.atom_max > ATOMS_MAX / 2 {
         program.failure = "Too many atoms!"
@@ -22,10 +22,10 @@ pub fn load_program(ground: clok.program.Program, options: ProgramOptions) -> Lo
 
 fn LogicProgram.is_closed(program: LogicProgram) -> bool { program.has_conflict && program.options.stops_at_conflict }
 
-fn goal_of(literal: i32) -> Literal { literal_of(clok.program.atom_of(literal), literal < 0) }
+fn goal_of(literal: i32) -> Literal { literal_of(clingore.program.atom_of(literal), literal < 0) }
 
 /// In the order of `VALUE_*`, and 3 to release the atom.
-fn external_value(value: clok.program.ExternalValue) -> u32 {
+fn external_value(value: clingore.program.ExternalValue) -> u32 {
     match value {
         .Free => VALUE_FREE
         .True => VALUE_TRUE
@@ -34,7 +34,7 @@ fn external_value(value: clok.program.ExternalValue) -> u32 {
     }
 }
 
-fn heuristic_modifier(modifier: clok.program.HeuristicModifier) -> u32 {
+fn heuristic_modifier(modifier: clingore.program.HeuristicModifier) -> u32 {
     match modifier {
         .Level => MODIFIER_LEVEL
         .Sign => MODIFIER_SIGN
@@ -50,7 +50,7 @@ fn fill_goals(literals: [i32], mut goals: Vec<Literal>) {
     for literal in literals { goals.push(goal_of(literal)) }
 }
 
-fn fill_weighted(literals: [clok.program.WeightedLiteral], mut goals: Vec<Literal>, mut weights: Vec<i32>) {
+fn fill_weighted(literals: [clingore.program.WeightedLiteral], mut goals: Vec<Literal>, mut weights: Vec<i32>) {
     goals.clear()
     weights.clear()
     for item in literals {
@@ -60,8 +60,8 @@ fn fill_weighted(literals: [clok.program.WeightedLiteral], mut goals: Vec<Litera
 }
 
 /// The order matters because each condition with more than one literal gets a body of its own.
-fn LogicProgram.load_statements(mut program: LogicProgram, ground: clok.program.Program) {
-    let cursor = clok.program.StatementCursor.new()
+fn LogicProgram.load_statements(mut program: LogicProgram, ground: clingore.program.Program) {
+    let cursor = clingore.program.StatementCursor.new()
     let goals: Vec<Literal> = []
     let weights: Vec<i32> = []
     while cursor.next(ground) is .Some(placed) {
@@ -91,7 +91,7 @@ fn LogicProgram.load_statements(mut program: LogicProgram, ground: clok.program.
 }
 
 fn LogicProgram.load_rule(
-    mut program: LogicProgram, ground: clok.program.Program, rule: clok.program.Rule, mut goals: Vec<Literal>
+    mut program: LogicProgram, ground: clingore.program.Program, rule: clingore.program.Rule, mut goals: Vec<Literal>
     mut weights: Vec<i32>
 ) {
     let is_choice = rule.head_kind == .Choice
@@ -107,7 +107,7 @@ fn LogicProgram.load_rule(
     }
 }
 
-fn LogicProgram.load_output(mut program: LogicProgram, ground: clok.program.Program, index: u64, mut goals: Vec<Literal>) {
+fn LogicProgram.load_output(mut program: LogicProgram, ground: clingore.program.Program, index: u64, mut goals: Vec<Literal>) {
     let output = ground.outputs[index]
     if program.options.hides_auxiliary && ground.is_hidden(output) { return }
     fill_goals(ground.literals_of(output.condition), mut goals)
@@ -115,13 +115,13 @@ fn LogicProgram.load_output(mut program: LogicProgram, ground: clok.program.Prog
 }
 
 fn LogicProgram.load_heuristic(
-    mut program: LogicProgram, ground: clok.program.Program, heuristic: clok.program.Heuristic, mut goals: Vec<Literal>
+    mut program: LogicProgram, ground: clingore.program.Program, heuristic: clingore.program.Heuristic, mut goals: Vec<Literal>
 ) {
     fill_goals(ground.literals_of(heuristic.condition), mut goals)
     program.add_heuristic(heuristic.atom, heuristic_modifier(heuristic.modifier), heuristic.bias, heuristic.priority, goals)
 }
 
-fn LogicProgram.load_minimizes(mut program: LogicProgram, ground: clok.program.Program) {
+fn LogicProgram.load_minimizes(mut program: LogicProgram, ground: clingore.program.Program) {
     let goals: Vec<Literal> = []
     let weights: Vec<i32> = []
     for minimize in ground.minimizes {

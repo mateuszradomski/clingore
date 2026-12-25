@@ -1,6 +1,6 @@
 /// Finds out which variables have a value, from implications such as "once Y and Z have one, so has
 /// X". Each implication waits for a count to run out, so the time taken is linear in their size.
-namespace clok.lint
+namespace clingore.lint
 
 /// Like clingo, a variable also gets its values from a lower and an upper bound: `0 < X, X < 5`.
 @derive(Copy, Eq)
@@ -64,10 +64,10 @@ pub fn Bindings.reset(mut b: Bindings, slot_count: u64) {
     b.latest_term.clear()
     b.news.clear()
     for _ in 0..slot_count {
-        b.latest_term.push(clok.syntax.NONE)
+        b.latest_term.push(clingore.syntax.NONE)
         for _ in 0..FACT_COUNT {
             b.is_known.push(false)
-            b.watched_by.push(clok.syntax.NONE)
+            b.watched_by.push(clingore.syntax.NONE)
         }
     }
 }
@@ -115,7 +115,7 @@ pub fn Bindings.add_term(mut b: Bindings, slot: u32, sign: Sign, can_gain: bool)
     let last = b.implications.len() - 1
     assert b.implications[last].is_sum
     let known = b.latest_term[slot.to_u64()]
-    if known != clok.syntax.NONE && known >= b.implications[last].start {
+    if known != clingore.syntax.NONE && known >= b.implications[last].start {
         // `X - X` may leave nothing of X, `2 * X - X` does not.
         if b.terms[known.to_u64()].sign != sign { b.terms[known.to_u64()].sign = .Either }
         return
@@ -160,7 +160,7 @@ pub fn Bindings.conclude(mut b: Bindings) {
         let has_bounds = b.is_known[index_of(slot, .Lower).to_u64()] && b.is_known[index_of(slot, .Upper).to_u64()]
         if has_bounds { b.learn(slot, .Value) }
         let watcher = b.watched_by[index.to_u64()]
-        while watcher != clok.syntax.NONE {
+        while watcher != clingore.syntax.NONE {
             let current = b.watchers[watcher.to_u64()]
             assert b.implications[current.implication.to_u64()].missing > 0
             b.implications[current.implication.to_u64()].missing -= 1

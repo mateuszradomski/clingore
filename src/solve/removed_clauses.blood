@@ -1,6 +1,6 @@
 /// Clauses that are gone with a variable, or because no answer needs them. They tell afterwards which value such a
 /// variable has.
-namespace clok.solve
+namespace clingore.solve
 
 /// By variable while a model is extended: nothing needs a value yet.
 const VALUE_UNDECIDED: u32 = 4

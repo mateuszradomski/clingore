@@ -1,5 +1,5 @@
 /// Memory for clauses and loop formulas: one buffer of words, given out in blocks.
-namespace clok.solve
+namespace clingore.solve
 
 const BLOCK_WORDS: u32 = 8
 /// Small clauses have 8 words and should not lie across two cache lines, because propagation waits for that memory more

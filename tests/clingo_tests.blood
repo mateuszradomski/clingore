@@ -1,6 +1,6 @@
 /// What clingo 5.8.0 prints for a few programs, to the byte. The wider comparison with clingo needs its binary; these
-/// tests keep what it found. Where clingo is wrong, so is clok, on purpose.
-namespace clok.run
+/// tests keep what it found. Where clingo is wrong, so is clingore, on purpose.
+namespace clingore.run
 
 /// The program is in `/program.lp`.
 priv fn assert_prints(options: str, source: str, expected: str) needs { std.test.Asserts } {

@@ -3,7 +3,7 @@
 /// Newlines, indentation and spaces are only requested, and written when text follows. Repeated
 /// requests merge, so the output never has trailing blanks or runs of empty lines, whatever the
 /// document says.
-namespace clok.pretty
+namespace clingore.pretty
 
 @derive(Copy, Eq)
 pub enum IndentStyle { Space, Tab }

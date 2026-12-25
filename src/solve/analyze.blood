@@ -1,5 +1,5 @@
 /// Conflict analysis: resolves the conflict up to the first unique implication point and learns the clause.
-namespace clok.solve
+namespace clingore.solve
 
 /// States of a variable during recursive minimization, relative to `Solver.epoch_open`.
 const EPOCH_OPEN: u32 = 0

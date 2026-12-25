@@ -2,7 +2,7 @@
 ///
 /// Each atom has a source, a body that supports it without going through the atom itself. If a source is lost and there
 /// is no other one, the atom is in an unfounded set, together with the atoms that were looked at on the way.
-namespace clok.solve
+namespace clingore.solve
 
 const UNFOUNDED: Reference = Reference { code: KIND_UNFOUNDED }
 

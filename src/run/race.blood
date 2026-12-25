@@ -3,7 +3,7 @@
 /// How long a search takes depends on its strategy, and no strategy is best for all programs. So after some work without
 /// an answer, others join. They run in rounds of the same amount of work, not of time, and whoever needed the least work
 /// wins, so that the same command always gives the same answer.
-namespace clok.run
+namespace clingore.run
 
 priv struct RivalSpec {
     options: str
@@ -47,10 +47,10 @@ priv const WORK_BEFORE_RACE_PER_RULE: u64 = 60
 priv const WORK_BEFORE_RACE_PER_RULE_OPT: u64 = 40
 
 pub struct Racer {
-    solving: clok.solve.Solving
-    options: clok.solve.Options
+    solving: clingore.solve.Solving
+    options: clingore.solve.Options
     is_started: bool
-    event: u32 = clok.solve.EVENT_PAUSE
+    event: u32 = clingore.solve.EVENT_PAUSE
     /// Of the last round.
     work: u64 = 0
     has_new_model: bool = false
@@ -90,7 +90,7 @@ fn leaves_strategy_open(given: Vec<GivenOption>) -> bool {
 
 /// The strategy comes first, because everything after `--` is a file.
 /// Rivals keep the program options of the first search so all racers share variable numbers.
-fn rival_options(arguments: Vec<str>, spec: RivalSpec, program: clok.solve.ProgramOptions) -> clok.solve.Options {
+fn rival_options(arguments: Vec<str>, spec: RivalSpec, program: clingore.solve.ProgramOptions) -> clingore.solve.Options {
     let all = spec.options.split(" ")
     for argument in arguments { all.push(argument.clone()) }
     let options = try { RunOptions.parse(all)? } catch {
@@ -100,18 +100,18 @@ fn rival_options(arguments: Vec<str>, spec: RivalSpec, program: clok.solve.Progr
         }
     }
     options.solve.program = program
-    options.solve.settings.prepare = clok.solve.PrepareSettings {}
+    options.solve.settings.prepare = clingore.solve.PrepareSettings {}
     options.solve.settings.is_modern = spec.is_modern
     options.solve.pause_steps = PAUSE_STEPS
     options.solve.clone()
 }
 
-fn idle_solving() -> clok.solve.Solving {
-    clok.solve.Solving.start(clok.program.Program.new(), clok.solve.Options.new())
+fn idle_solving() -> clingore.solve.Solving {
+    clingore.solve.Solving.start(clingore.program.Program.new(), clingore.solve.Options.new())
 }
 
 /// Lets others join if the first search has worked long enough for that.
-fn Run.start_race_if_due(mut run: Run, ground: clok.program.Program) {
+fn Run.start_race_if_due(mut run: Run, ground: clingore.program.Program) {
     assert !run.race.is_on()
     if !run.options.can_race { return }
     let is_optimizing = run.solving.solver.is_optimizing()
@@ -131,9 +131,9 @@ fn Run.start_race_if_due(mut run: Run, ground: clok.program.Program) {
     race.reported_len = run.solving.models_len
     if race.reported_len > 0 { race.costs = run.solving.solver.enumeration.costs.clone() }
     let first = std.mem.replace(mut run.solving, idle_solving())
-    let shares = !is_optimizing && run.options.solve.settings.prepare.kind == clok.solve.PREPARE_NOTHING
+    let shares = !is_optimizing && run.options.solve.settings.prepare.kind == clingore.solve.PREPARE_NOTHING
     if shares { first.solver.is_sharing = true }
-    race.racers.push(Racer { solving: first, options: clok.solve.Options.new(), is_started: true })
+    race.racers.push(Racer { solving: first, options: clingore.solve.Options.new(), is_started: true })
     for index in 0..rivals_len {
         let spec = if is_optimizing { OPTIMIZING_RIVALS[index] } else { RIVAL_STRATEGIES[index] }
         let options = rival_options(run.options.arguments, spec, run.options.solve.program)
@@ -151,19 +151,19 @@ pub struct Round {
 }
 
 /// Searches for as much work as a round has. An optimization goes on after a better answer.
-fn Racer.advance(mut racer: Racer, ground: clok.program.Program, round: Round) {
+fn Racer.advance(mut racer: Racer, ground: clingore.program.Program, round: Round) {
     if !racer.is_started {
-        racer.solving = clok.solve.Solving.start(ground, racer.options)
+        racer.solving = clingore.solve.Solving.start(ground, racer.options)
         if round.shares { racer.solving.solver.is_sharing = true }
         racer.is_started = true
     }
     let start = racer.solving.solver.work
     racer.solving.solver.work_end = start + round.work_max
     racer.has_new_model = false
-    racer.event = clok.solve.EVENT_PROGRESS
-    while racer.event == clok.solve.EVENT_PROGRESS || (round.is_optimizing && racer.event == clok.solve.EVENT_MODEL) {
+    racer.event = clingore.solve.EVENT_PROGRESS
+    while racer.event == clingore.solve.EVENT_PROGRESS || (round.is_optimizing && racer.event == clingore.solve.EVENT_MODEL) {
         racer.event = racer.solving.next()
-        if racer.event == clok.solve.EVENT_MODEL { racer.has_new_model = true }
+        if racer.event == clingore.solve.EVENT_MODEL { racer.has_new_model = true }
     }
     racer.work = racer.solving.solver.work - start
 }
@@ -183,7 +183,7 @@ fn Race.is_decided(race: Race) -> bool { race.find_winner().is_some() }
 
 /// As much of a round as there are threads for. Returns `EVENT_PAUSE` if nobody won. If somebody did, the race is over,
 /// and `Run.solving` is the winner.
-fn Run.race_round(mut run: Run, ground: clok.program.Program) -> u32 needs { Workers } {
+fn Run.race_round(mut run: Run, ground: clingore.program.Program) -> u32 needs { Workers } {
     assert run.race.is_on()
     run.race.has_news = false
     if run.race.next == 0 { run.race.round = run.new_round() }
@@ -192,7 +192,7 @@ fn Run.race_round(mut run: Run, ground: clok.program.Program) -> u32 needs { Wor
     assert end > run.race.next
     Workers.advance(mut run.race.racers[run.race.next..end], ground, round)
     run.race.next = end
-    if end < run.race.racers.len() { return clok.solve.EVENT_PAUSE }
+    if end < run.race.racers.len() { return clingore.solve.EVENT_PAUSE }
     run.race.next = 0
     if round.is_optimizing { run.race.find_news() }
     let winner = run.race.find_winner()
@@ -203,16 +203,16 @@ fn Run.race_round(mut run: Run, ground: clok.program.Program) -> u32 needs { Wor
     }
     if round.is_optimizing && run.race.share_bounds() {
         run.end_race_optimal()
-        return clok.solve.EVENT_END
+        return clingore.solve.EVENT_END
     }
     if round.shares { run.race.share_clauses() }
-    clok.solve.EVENT_PAUSE
+    clingore.solve.EVENT_PAUSE
 }
 
 fn Race.find_winner(race: Race) -> Option<u64> {
     let winner: Option<u64> = .None
     for index in 0..race.racers.len() {
-        if race.racers[index].event == clok.solve.EVENT_PAUSE { continue }
+        if race.racers[index].event == clingore.solve.EVENT_PAUSE { continue }
         // The first one is what a run without a race would be, so its failure is one of the run.
         if index > 0 && race.racers[index].is_out() { continue }
         if winner is .Some(other) { if race.racers[other].work <= race.racers[index].work { continue } }
@@ -223,7 +223,7 @@ fn Race.find_winner(race: Race) -> Option<u64> {
 
 /// Shares best upper and level-0 lower bounds across optimizing racers. True if optimality is proven.
 priv fn Race.share_bounds(mut race: Race) -> bool {
-    let best_lower0 = clok.solve.I64_MIN
+    let best_lower0 = clingore.solve.I64_MIN
     for index in 0..race.racers.len() {
         if race.racers[index].is_out() { continue }
         if race.racers[index].solving.has_lower_bound() {
@@ -235,7 +235,7 @@ priv fn Race.share_bounds(mut race: Race) -> bool {
     let is_proven = false
     for index in 0..race.racers.len() {
         if race.racers[index].is_out() { continue }
-        if best_lower0 > clok.solve.I64_MIN { race.racers[index].solving.import_lower_bound(best_lower0) }
+        if best_lower0 > clingore.solve.I64_MIN { race.racers[index].solving.import_lower_bound(best_lower0) }
         if race.reported_len > 0 && race.racers[index].solving.import_upper_bound(race.costs) { is_proven = true }
     }
     is_proven
@@ -244,7 +244,7 @@ priv fn Race.share_bounds(mut race: Race) -> bool {
 /// Deterministically exchanges level-0 units and short learned clauses between racers.
 priv fn Race.share_clauses(mut race: Race) {
     let vars = race.racers[0].solving.solver.setup_variables
-    let units: Vec<clok.solve.Literal> = []
+    let units: Vec<clingore.solve.Literal> = []
     let clauses: Vec<Vec<u32>> = []
     for index in 0..race.racers.len() {
         if race.racers[index].is_out() || race.racers[index].solving.solver.setup_variables != vars {
@@ -292,7 +292,7 @@ fn is_cheaper(costs: Vec<i64>, than: Vec<i64>) -> bool {
 fn Run.end_race(mut run: Run, index: u64) {
     assert run.race.is_on()
     let kept = index
-    if run.race.is_optimizing && run.race.reported_len > 0 && run.race.racers[index].event == clok.solve.EVENT_END {
+    if run.race.is_optimizing && run.race.reported_len > 0 && run.race.racers[index].event == clingore.solve.EVENT_END {
         let costs = run.race.racers[index].solving.solver.enumeration.costs
         if run.race.racers[index].solving.models_len == 0 || costs.len() != run.race.costs.len()
             || is_cheaper(run.race.costs, costs) {
@@ -319,7 +319,7 @@ fn Run.end_race_optimal(mut run: Run) {
 }
 
 /// Reports the last answer, in a race the best one.
-fn Run.report_model(mut run: Run, ground: clok.program.Program) {
+fn Run.report_model(mut run: Run, ground: clingore.program.Program) {
     if run.race.is_on() {
         run.reporter.model(run.race.racers[run.race.best].solving, ground)
     } else {

@@ -1,6 +1,6 @@
 /// What the arguments of predicates can be: numbers, or names and strings. Worked out for a whole program,
 /// from its facts through its rules, because what a rule derives is what others look at.
-namespace clok.lint
+namespace clingore.lint
 
 /// Enough to say where one comes from. More than these count as anything.
 priv const SYMBOLS_MAX: u64 = 7
@@ -96,13 +96,13 @@ pub fn KindTable.add_constant(mut t: KindTable, text: [u8], is_number: bool) {
 }
 
 pub fn KindTable.is_number_constant(t: KindTable, symbol: u32) -> bool {
-    symbol != clok.syntax.NONE && t.symbols[symbol.to_u64()].is_number
+    symbol != clingore.syntax.NONE && t.symbols[symbol.to_u64()].is_number
 }
 
 /// The index of its first argument. Signatures that nothing derives take no space.
 pub fn KindTable.arguments_of(mut t: KindTable, signature: u32, arity: u32) -> u32 {
-    while t.first_arguments.len() <= signature.to_u64() { t.first_arguments.push(clok.syntax.NONE) }
-    if t.first_arguments[signature.to_u64()] == clok.syntax.NONE {
+    while t.first_arguments.len() <= signature.to_u64() { t.first_arguments.push(clingore.syntax.NONE) }
+    if t.first_arguments[signature.to_u64()] == clingore.syntax.NONE {
         t.first_arguments[signature.to_u64()] = t.arguments.len().to_u32()
         for _ in 0..arity { t.arguments.push(Kinds {}) }
     }
@@ -210,10 +210,10 @@ pub fn KindTable.add_file(mut t: KindTable, other: KindTable, signatures: Vec<u3
     for place in other.places { t.places.push(Place { file, ..place }) }
 
     // For each argument of the file, the index of the program's.
-    let arguments = Vec.filled(other.arguments.len(), clok.syntax.NONE)
+    let arguments = Vec.filled(other.arguments.len(), clingore.syntax.NONE)
     for index in 0..other.first_arguments.len() {
         let first = other.first_arguments[index]
-        if first == clok.syntax.NONE { continue }
+        if first == clingore.syntax.NONE { continue }
         let target = t.arguments_of(signatures[index], arities[index])
         for position in 0..arities[index] {
             arguments[(first + position).to_u64()] = target + position
@@ -286,13 +286,13 @@ priv fn KindTable.kinds_of_symbol(t: KindTable, known: SymbolUse) -> Kinds {
 
 /// `NONE` when nothing derives it, or it has too many arguments.
 priv fn KindTable.first_argument_of(t: KindTable, signature: u32) -> u32 {
-    if signature.to_u64() < t.first_arguments.len() { t.first_arguments[signature.to_u64()] } else { clok.syntax.NONE }
+    if signature.to_u64() < t.first_arguments.len() { t.first_arguments[signature.to_u64()] } else { clingore.syntax.NONE }
 }
 
 priv fn KindTable.argument_kinds(t: KindTable, signature: u32, position: u32, signatures: [ProgramSignature]) -> Kinds {
     let roles = signatures[signature.to_u64()].roles
     let first = t.first_argument_of(signature)
-    if first == clok.syntax.NONE || !roles.has_source() { return Kinds { is_open: true } }
+    if first == clingore.syntax.NONE || !roles.has_source() { return Kinds { is_open: true } }
     let kinds = t.arguments[(first + position).to_u64()]
     // `#defined` says that there is more of it elsewhere.
     kinds.is_open = kinds.is_open || roles.is_declared
@@ -311,7 +311,7 @@ priv struct Readers {
 
 priv fn KindTable.readers(t: KindTable) -> Readers {
     let readers = Readers {
-        first: Vec.filled(t.arguments.len(), clok.syntax.NONE), next: Vec.filled(t.limits.len(), clok.syntax.NONE), flows: []
+        first: Vec.filled(t.arguments.len(), clingore.syntax.NONE), next: Vec.filled(t.limits.len(), clingore.syntax.NONE), flows: []
     }
     for flow_index in 0..t.flows.len() {
         let flow = t.flows[flow_index]
@@ -320,7 +320,7 @@ priv fn KindTable.readers(t: KindTable) -> Readers {
             readers.flows.push(flow_index.to_u32())
             let .Argument { signature, position } = t.limits[index.to_u64()] else { continue }
             let first_argument = t.first_argument_of(signature)
-            if first_argument == clok.syntax.NONE { continue }
+            if first_argument == clingore.syntax.NONE { continue }
             let argument = (first_argument + position).to_u64()
             readers.next[index.to_u64()] = readers.first[argument]
             readers.first[argument] = index
@@ -350,7 +350,7 @@ pub fn KindTable.settle(mut t: KindTable, signatures: [ProgramSignature]) {
         let kinds = t.kinds_within(t.limits.view_of()[first..first + flow.limit_count.to_u64()], signatures)
         if !t.arguments[flow.argument.to_u64()].join(kinds) { continue }
         let reader = readers.first[flow.argument.to_u64()]
-        while reader != clok.syntax.NONE {
+        while reader != clingore.syntax.NONE {
             let affected = readers.flows[reader.to_u64()]
             if !is_waiting[affected.to_u64()] {
                 is_waiting[affected.to_u64()] = true

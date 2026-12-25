@@ -1,6 +1,6 @@
 /// Splits the command line into options with values, like clingo does.
 /// A port of the option parser of libpotassco, Copyright (c) 2004-2024 Benjamin Kaufmann, MIT License.
-namespace clok.run
+namespace clingore.run
 
 /// The command line can not be used.
 pub struct UsageError {
@@ -160,7 +160,7 @@ fn candidates_of(name: str, found: Vec<u64>) -> str {
     let names: Vec<str> = []
     for option in found { names.push("  ${OPTIONS[option].name}\n") }
     if "opt-sat".starts_with(name) { names.push("  opt-sat\n") }
-    clok.sort.sort_texts(mut names)
+    clingore.sort.sort_texts(mut names)
     let text: str = " could be:\n"
     for name in names { text.push(name) }
     text

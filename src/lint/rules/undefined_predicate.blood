@@ -1,6 +1,6 @@
 /// A predicate that is used but that nothing defines: `p(X)` never holds, and `not p(X)` always does. The
 /// name is misspelled, or an argument is missing.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn undefined_predicate() -> Rule {
     Rule {

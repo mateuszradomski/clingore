@@ -1,5 +1,5 @@
 /// `5..1` has no numbers, so nothing holds for any of them.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn empty_interval() -> Rule {
     Rule {

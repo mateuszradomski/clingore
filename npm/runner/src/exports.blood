@@ -1,12 +1,12 @@
 /// What JavaScript calls. Input and output go through what `run.js` passes in as `env`.
-namespace clok_runner
+namespace clingore_runner
 
-/// Runs `clok run` with these arguments, each of which ends with a zero byte. Returns the exit status.
-@export("clok_run")
+/// Runs `clingore run` with these arguments, each of which ends with a zero byte. Returns the exit status.
+@export("clingore_run")
 pub fn run_arguments(arguments: [u8]) -> u32 {
     provide { JavaScript, JavaScriptClock, JavaScriptFiles, JavaScriptStreams, WallProcessClock } {
-        provide { std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Env.Empty, clok.run.Workers.Alone } {
-            clok.run.run(split_arguments(arguments)).to_u32()
+        provide { std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Env.Empty, clingore.run.Workers.Alone } {
+            clingore.run.run(split_arguments(arguments)).to_u32()
         }
     }
 }

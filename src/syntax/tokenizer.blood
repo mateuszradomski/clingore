@@ -1,6 +1,6 @@
 /// Hand written scanner. Every function is pure: bytes and an offset in, a token out. clingo's
 /// lexical rules depend on where the parser is, so the parser passes the mode for each token.
-namespace clok.syntax
+namespace clingore.syntax
 
 @derive(Copy, Eq)
 pub enum LexMode {

@@ -1,18 +1,18 @@
 /// What rules look at, and everything they can ask about it. Rules use the functions, not the fields.
-namespace clok.lint
+namespace clingore.lint
 
 /// The name of a variable in a statement. `_` is not one.
 @derive(Copy)
 pub struct VariableName {
     priv source: [u8]
     /// Linked if the name occurs once.
-    priv tree: view clok.syntax.Tree
+    priv tree: view clingore.syntax.Tree
     priv uses: NameUses
 }
 
-priv fn VariableName.span(n: VariableName) -> clok.syntax.Span { n.tree.token(n.uses.first_token).span }
+priv fn VariableName.span(n: VariableName) -> clingore.syntax.Span { n.tree.token(n.uses.first_token).span }
 
-pub fn VariableName.text(n: VariableName) -> str { std.text.from_utf8_lossy(clok.syntax.text_of(n.source, n.span())) }
+pub fn VariableName.text(n: VariableName) -> str { std.text.from_utf8_lossy(clingore.syntax.text_of(n.source, n.span())) }
 
 /// In the whole statement. Two elements that both have an X count as two.
 pub fn VariableName.occurs_once(n: VariableName) -> bool { n.uses.count == 1 }
@@ -25,8 +25,8 @@ pub fn VariableName.could_be_anonymous(n: VariableName) -> bool {
     n.occurs_once() && is_in_positive_atom(n.tree, n.uses.first_token)
 }
 
-pub fn is_in_positive_atom(tree: clok.syntax.Tree, token: u32) -> bool {
-    let .Some(node) = clok.syntax.atom_around(tree, token) else { return false }
+pub fn is_in_positive_atom(tree: clingore.syntax.Tree, token: u32) -> bool {
+    let .Some(node) = clingore.syntax.atom_around(tree, token) else { return false }
     if tree.token(node.token_start).kind is .Not { return false }
     tree.node(node.parent).kind is .Body | .Condition
 }
@@ -35,15 +35,15 @@ pub fn is_in_positive_atom(tree: clok.syntax.Tree, token: u32) -> bool {
 @derive(Copy)
 pub struct Variable {
     priv source: [u8]
-    priv tree: view clok.syntax.Tree
+    priv tree: view clingore.syntax.Tree
     priv slot: Slot
     priv is_bound: bool
 }
 
 /// Its first occurrence in its scope. For one of the statement, the first outside of all elements.
-pub fn Variable.span(v: Variable) -> clok.syntax.Span { v.tree.token(v.slot.token).span }
+pub fn Variable.span(v: Variable) -> clingore.syntax.Span { v.tree.token(v.slot.token).span }
 
-pub fn Variable.name(v: Variable) -> str { std.text.from_utf8_lossy(clok.syntax.text_of(v.source, v.span())) }
+pub fn Variable.name(v: Variable) -> str { std.text.from_utf8_lossy(clingore.syntax.text_of(v.source, v.span())) }
 
 /// `_`.
 pub fn Variable.is_anonymous(v: Variable) -> bool { v.slot.is_anonymous }
@@ -51,19 +51,19 @@ pub fn Variable.is_anonymous(v: Variable) -> bool { v.slot.is_anonymous }
 /// "statement", or "element" when it means something only in there, as in the `X : p(X)` of an aggregate.
 pub fn Variable.scope(v: Variable) -> str { if v.slot.scope == SCOPE_STATEMENT { "statement" } else { "element" } }
 
-/// Whether nothing gives it a value, so that clingo refuses it. False when clok cannot tell.
+/// Whether nothing gives it a value, so that clingo refuses it. False when clingore cannot tell.
 pub fn Variable.lacks_value(v: Variable) -> bool { !v.is_bound }
 
 /// A literal of a body or a condition.
 @derive(Copy)
 pub struct Literal {
     priv source: [u8]
-    priv tree: view clok.syntax.Tree
+    priv tree: view clingore.syntax.Tree
     priv variables: view Variables
     priv place: LiteralPlace
 }
 
-priv fn Literal.node(l: Literal) -> clok.syntax.Node { l.tree.node(l.place.node) }
+priv fn Literal.node(l: Literal) -> clingore.syntax.Node { l.tree.node(l.place.node) }
 
 /// It is in the same body or condition before.
 pub fn Literal.repeats_earlier(l: Literal) -> bool {
@@ -100,8 +100,8 @@ pub fn Literal.grows_without_end(l: Literal) -> bool {
 @derive(Copy)
 pub struct Term {
     priv source: [u8]
-    priv tree: view clok.syntax.Tree
-    priv node: clok.syntax.Node
+    priv tree: view clingore.syntax.Tree
+    priv node: clingore.syntax.Node
 }
 
 /// `"a"` in `"a" + 1`, `f(X)` in `1..f(X)`, or 0 in `X / 0`.
@@ -116,7 +116,7 @@ pub fn Term.is_empty_interval(t: Term) -> bool { is_backwards_interval(t.source,
 @derive(Copy)
 pub struct LongNumber {
     priv source: [u8]
-    priv tree: view clok.syntax.Tree
+    priv tree: view clingore.syntax.Tree
     priv token: u32
 }
 
@@ -124,19 +124,19 @@ pub struct LongNumber {
 pub fn LongNumber.overflows(n: LongNumber) -> bool { is_overflowing(n.source, n.tree, n.token) }
 
 /// The number that clingo makes of it.
-pub fn LongNumber.as_read(n: LongNumber) -> i64 { number_as_read(clok.syntax.text_of(n.source, n.tree.token(n.token).span)) }
+pub fn LongNumber.as_read(n: LongNumber) -> i64 { number_as_read(clingore.syntax.text_of(n.source, n.tree.token(n.token).span)) }
 
 /// A variable where only a number makes sense, although one program gives it a name or a string.
 @derive(Copy)
 pub struct Operand {
     priv source: [u8]
     priv program: view Program
-    priv span: clok.syntax.Span
+    priv span: clingore.syntax.Span
     priv symbol: Option<SymbolUse>
     priv is_compared: bool
 }
 
-pub fn Operand.name(o: Operand) -> str { std.text.from_utf8_lossy(clok.syntax.text_of(o.source, o.span)) }
+pub fn Operand.name(o: Operand) -> str { std.text.from_utf8_lossy(clingore.syntax.text_of(o.source, o.span)) }
 
 /// Compared with a number that it is to be greater than. Otherwise it is calculated with.
 pub fn Operand.is_compared(o: Operand) -> bool { o.is_compared }
@@ -161,14 +161,14 @@ pub fn Operand.symbol_place(o: Operand) -> str {
 /// `{ .. }` or `#sum { .. }` in a body.
 @derive(Copy)
 pub struct Aggregate {
-    priv tree: view clok.syntax.Tree
-    priv node: clok.syntax.Node
+    priv tree: view clingore.syntax.Tree
+    priv node: clingore.syntax.Node
 }
 
 /// `1 { .. }`, `{ .. } = N`: something that it is compared with.
 pub fn Aggregate.has_bounds(a: Aggregate) -> bool { a.node.token_end - a.set().token_end > 0 || !a.starts_with_set() }
 
-priv fn Aggregate.set(a: Aggregate) -> clok.syntax.Node {
+priv fn Aggregate.set(a: Aggregate) -> clingore.syntax.Node {
     let first = a.tree.node(a.node.first_child)
     if first.kind is .BracedSet { first } else { a.tree.node(first.next_sibling) }
 }
@@ -181,13 +181,13 @@ pub fn Aggregate.is_negated(a: Aggregate) -> bool { negations_of(a.tree, a.node)
 @derive(Copy)
 pub struct Element {
     priv source: [u8]
-    priv tree: view clok.syntax.Tree
+    priv tree: view clingore.syntax.Tree
     priv variables: view Variables
-    priv node: clok.syntax.Node
+    priv node: clingore.syntax.Node
 }
 
 priv fn Element.text_of(e: Element, token: u32) -> str {
-    std.text.from_utf8_lossy(clok.syntax.text_of(e.source, e.tree.token(token).span))
+    std.text.from_utf8_lossy(clingore.syntax.text_of(e.source, e.tree.token(token).span))
 }
 
 /// The aggregate has no other elements, and is compared with something.
@@ -214,7 +214,7 @@ pub fn Element.own_variable(e: Element) -> Option<str> {
 @derive(Copy)
 pub struct Weight {
     priv source: [u8]
-    priv tree: view clok.syntax.Tree
+    priv tree: view clingore.syntax.Tree
     priv variables: view Variables
     priv tuple: WeightedTuple
 }
@@ -223,7 +223,7 @@ pub struct Weight {
 /// `None` for a weight that is the same for all, because `#sum { 1 : p(X) } > 0` asks whether there is any.
 pub fn Weight.left_out(w: Weight) -> Option<str> {
     let .Some(token) = left_out_variable(w.tree, w.variables, w.tuple) else { return .None }
-    .Some(std.text.from_utf8_lossy(clok.syntax.text_of(w.source, w.tree.token(token).span)))
+    .Some(std.text.from_utf8_lossy(clingore.syntax.text_of(w.source, w.tree.token(token).span)))
 }
 
 /// Anything but facts.

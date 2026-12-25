@@ -1,5 +1,5 @@
 /// Grounds a program without solving it, like gringo.
-namespace clok.ground
+namespace clingore.ground
 
 /// What `Failure` means for the user, after the messages about it.
 pub fn Failure.text(failure: Failure) -> str {
@@ -22,14 +22,14 @@ pub fn Session.flush_messages(mut session: Session) needs { std.sys.Stdio } fail
 /// Where the ground program goes. Only the writer for `format` is used.
 priv struct GroundPrinter {
     format: OutputFormat
-    intermediate: clok.program.AspifWriter
+    intermediate: clingore.program.AspifWriter
     reify: ReifyWriter
     smodels: SmodelsWriter
 }
 
 priv fn GroundPrinter.new(options: GroundOptions, is_incremental: bool) -> GroundPrinter {
     GroundPrinter {
-        format: options.format, intermediate: clok.program.AspifWriter.new(is_incremental)
+        format: options.format, intermediate: clingore.program.AspifWriter.new(is_incremental)
         reify: ReifyWriter.new(is_incremental, options.reifies_components, options.reifies_steps)
         smodels: SmodelsWriter.new(is_incremental)
     }

@@ -1,5 +1,5 @@
 {
-  "name": "@mradomski/clok",
+  "name": "@mradomski/clingore",
   "version": "0.1.0",
   "description": "Formatter, linter and solver for clingo programs, as WebAssembly",
   "type": "module",

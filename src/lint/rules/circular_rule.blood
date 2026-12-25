@@ -1,5 +1,5 @@
 /// A rule that needs what it derives never derives anything new.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn circular_rule() -> Rule {
     Rule {

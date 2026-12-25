@@ -1,5 +1,5 @@
 /// `--stats` as text.
-namespace clok.run
+namespace clingore.run
 
 fn Reporter.push_blank(mut reporter: Reporter) {
     reporter.push_comment_prefix()
@@ -12,7 +12,7 @@ fn Reporter.push_count(mut reporter: Reporter, key: str, value: u64) {
     push_natural_left(mut reporter.out, value, 8)
 }
 
-fn Reporter.push_statistics(mut reporter: Reporter, solving: clok.solve.Solving, is_final: bool) {
+fn Reporter.push_statistics(mut reporter: Reporter, solving: clingore.solve.Solving, is_final: bool) {
     if reporter.options.format == FORMAT_JSON { return reporter.push_json_statistics(solving, is_final) }
     reporter.push_blank()
     reporter.push_search_statistics(reporter.search_statistics(solving))
@@ -35,7 +35,7 @@ fn Reporter.push_change(mut reporter: Reporter, key: str, before: u64, after: u6
     reporter.out.push_byte('\n')
 }
 
-fn Reporter.push_program_statistics(mut reporter: Reporter, statistics: clok.solve.ProgramStatistics) {
+fn Reporter.push_program_statistics(mut reporter: Reporter, statistics: clingore.solve.ProgramStatistics) {
     let s = statistics
     reporter.push_change("Rules", sum_of(s.rules), sum_of(s.rules_translated))
     let rule_names = ["  Normal", "  Choice", "  Minimize", "  Acyc", "  Heuristic"]
@@ -75,7 +75,7 @@ fn Reporter.push_program_statistics(mut reporter: Reporter, statistics: clok.sol
     }
 }
 
-fn Reporter.push_problem_statistics(mut reporter: Reporter, solver: clok.solve.Solver) {
+fn Reporter.push_problem_statistics(mut reporter: Reporter, solver: clingore.solve.Solver) {
     let count = solver.setup_constraints.to_u64()
     reporter.push_count("Variables", solver.problem_variables().to_u64())
     reporter.out.push_str(" (Eliminated: ")
@@ -99,13 +99,13 @@ fn Reporter.push_problem_statistics(mut reporter: Reporter, solver: clok.solve.S
 }
 
 /// With more than the basic statistics, clasp resets them once more before it solves.
-fn Reporter.search_statistics(reporter: Reporter, solving: clok.solve.Solving) -> clok.solve.Statistics {
+fn Reporter.search_statistics(reporter: Reporter, solving: clingore.solve.Solving) -> clingore.solve.Statistics {
     let statistics = solving.solver.statistics
     if reporter.options.statistics == 1 { statistics.conflicts += solving.setup_conflicts }
     statistics
 }
 
-fn Reporter.push_search_statistics(mut reporter: Reporter, s: clok.solve.Statistics) {
+fn Reporter.push_search_statistics(mut reporter: Reporter, s: clingore.solve.Statistics) {
     reporter.push_count("Choices", s.choices)
     if s.domain_choices > 0 { reporter.out.push_str(" (Domain: ${s.domain_choices})") }
     reporter.out.push_byte('\n')
@@ -137,7 +137,7 @@ fn Reporter.push_search_statistics(mut reporter: Reporter, s: clok.solve.Statist
     reporter.push_jump_statistics(s)
 }
 
-fn Reporter.push_lemma_statistics(mut reporter: Reporter, s: clok.solve.Statistics) {
+fn Reporter.push_lemma_statistics(mut reporter: Reporter, s: clingore.solve.Statistics) {
     let sum = s.learnt[0] + s.learnt[1] + s.learnt[2]
     reporter.push_count("Lemmas", sum)
     reporter.out.push_str(" (Deleted: ${s.deleted})\n")
@@ -160,7 +160,7 @@ fn Reporter.push_share(mut reporter: Reporter, before: str, part: u64, whole: u6
     reporter.out.push_str(after)
 }
 
-fn Reporter.push_jump_statistics(mut reporter: Reporter, s: clok.solve.Statistics) {
+fn Reporter.push_jump_statistics(mut reporter: Reporter, s: clingore.solve.Statistics) {
     let done = s.jump_levels - s.bounded_levels
     let done_share = ratio(done, s.jump_levels) * 100.0
     reporter.push_count("Backjumps", s.jumps)
@@ -189,5 +189,5 @@ fn Reporter.push_jumps(mut reporter: Reporter, average: f64, longest: u64, sum: 
 
 /// clasp counts no atoms at all if translating shows a conflict, but still the auxiliary ones.
 fn wrapped_difference(left: u32, right: u32) -> u32 {
-    (left.to_u64() + (1 << 32) - right.to_u64() & clok.solve.U32_MAX.to_u64()).to_u32()
+    (left.to_u64() + (1 << 32) - right.to_u64() & clingore.solve.U32_MAX.to_u64()).to_u32()
 }

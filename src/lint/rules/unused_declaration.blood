@@ -1,5 +1,5 @@
 /// `#defined` for a predicate that nothing uses. It is left over or misspelled.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn unused_declaration() -> Rule {
     Rule {

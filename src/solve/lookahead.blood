@@ -1,6 +1,6 @@
 /// Failed-literal detection: tries each free variable, and learns that a literal is false if it leads to a conflict.
 /// How much every try decided also tells the search which literal to take.
-namespace clok.solve
+namespace clingore.solve
 
 const LOOKAHEAD: Reference = Reference { code: KIND_LOOKAHEAD }
 

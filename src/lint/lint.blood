@@ -1,6 +1,6 @@
 /// Lints one file: one statement after another, each forgotten before the next is read, so memory
 /// does not grow with the file.
-namespace clok.lint
+namespace clingore.lint
 
 /// What there is to lint, and with what.
 priv struct Job {
@@ -15,7 +15,7 @@ priv struct Job {
 
 pub struct Linter {
     priv suppressions: Suppressions
-    priv diagnostics: Vec<clok.diagnostic.Diagnostic>
+    priv diagnostics: Vec<clingore.diagnostic.Diagnostic>
     priv needs: Needs
     /// The indices of the rules about variables that are on.
     priv variable_rules: Vec<u32>
@@ -46,13 +46,13 @@ pub const RELEASE_TOKENS_MIN: u64 = 512
 
 /// Everything there is to say about a file, in the order of its source. `own` are the indices of the
 /// `programs` it belongs to; there may be none.
-pub fn lint(source: [u8], levels: Levels, programs: [Program], own: [u32]) -> Vec<clok.diagnostic.Diagnostic> {
+pub fn lint(source: [u8], levels: Levels, programs: [Program], own: [u32]) -> Vec<clingore.diagnostic.Diagnostic> {
     lint_with(source, rules_at(levels), programs, own)
 }
 
 /// What defines a predicate can come after what uses it. So a file that belongs to no program is read
 /// again if it turns out that a rule has something to say about its predicates, which is rare.
-priv fn lint_with(source: [u8], rules: [Rule], programs: [Program], own: [u32]) -> Vec<clok.diagnostic.Diagnostic> {
+priv fn lint_with(source: [u8], rules: [Rule], programs: [Program], own: [u32]) -> Vec<clingore.diagnostic.Diagnostic> {
     let asks_about_file = rules.any { rule => rule.is_on() && rule.is_about_file_alone() }
     let first = lint_once(Job { source, rules, programs, own, alone: [] }, own.len() == 0 && asks_about_file)
     if first.alone is .Some(alone) {
@@ -64,7 +64,7 @@ priv fn lint_with(source: [u8], rules: [Rule], programs: [Program], own: [u32]) 
 }
 
 priv struct Outcome {
-    diagnostics: Vec<clok.diagnostic.Diagnostic>
+    diagnostics: Vec<clingore.diagnostic.Diagnostic>
     /// The file as a program, if that was asked for.
     alone: Option<Program>
 }
@@ -73,7 +73,7 @@ priv fn lint_once(job: Job, needs_summary: bool) -> Outcome {
     let source = job.source
     let linter = Linter.new(job.rules)
     let summarizer = Summarizer.new(source, false)
-    let parser = clok.syntax.Parser.open(source)
+    let parser = clingore.syntax.Parser.open(source)
     let place: CommentPlace = .FileTop
     while true {
         linter.suppressions.read(source, job.rules, parser.lookahead_comments(), place, mut linter.diagnostics)
@@ -94,7 +94,7 @@ priv fn lint_once(job: Job, needs_summary: bool) -> Outcome {
     linter.suppressions.finish(job.rules, rules_that_judged(job, has_judged_alone), mut linter.diagnostics)
     let diagnostics = move linter.diagnostics
     diagnostics.append_move(move parser.diagnostics)
-    clok.sort.sort_by(mut diagnostics, |left, right| left.span.start.cmp(right.span.start))
+    clingore.sort.sort_by(mut diagnostics, |left, right| left.span.start.cmp(right.span.start))
     Outcome { diagnostics, alone }
 }
 
@@ -105,7 +105,7 @@ priv fn Linter.new(rules: [Rule]) -> Linter {
     let structure = Structure.new()
     let gives_way_to: Vec<u32> = []
     for index in 0..rules.len() {
-        gives_way_to.push(clok.syntax.NONE)
+        gives_way_to.push(clingore.syntax.NONE)
         if rules[index].gives_way_to is .Some(name) {
             // It has to exist, and to have run by then.
             let other = index_of_rule(rules, name) ?? rules.len()
@@ -165,7 +165,7 @@ priv fn has_judged_programs(programs: [Program], own: [u32]) -> bool {
 
 /// The tokens from `start` to `end`.
 priv fn Linter.statement(
-    mut l: Linter, job: Job, mut tree: clok.syntax.Tree, start: u64, end: u64, is_valid: bool,
+    mut l: Linter, job: Job, mut tree: clingore.syntax.Tree, start: u64, end: u64, is_valid: bool,
 ) {
     assert start < end
     let comments_start = tree.tokens[start].comment_end.to_u64()
@@ -190,7 +190,7 @@ priv fn Linter.statement(
     l.findings.clear()
 }
 
-priv fn Linter.judge_variables(mut l: Linter, job: Job, mut tree: clok.syntax.Tree) {
+priv fn Linter.judge_variables(mut l: Linter, job: Job, mut tree: clingore.syntax.Tree) {
     // Only a name that occurs once can be asked about its place.
     if l.needs.values || l.values.variables.has_lone_name() { tree.link() }
     let is_understood = l.needs.values && l.values.find(job.source, tree)
@@ -200,7 +200,7 @@ priv fn Linter.judge_variables(mut l: Linter, job: Job, mut tree: clok.syntax.Tr
 }
 
 /// Unpacks the rule only once, because Blood counts who holds a function.
-priv fn Linter.judge_rule(mut l: Linter, job: Job, tree: clok.syntax.Tree, rule: u64, is_understood: bool) {
+priv fn Linter.judge_rule(mut l: Linter, job: Job, tree: clingore.syntax.Tree, rule: u64, is_understood: bool) {
     match job.rules[rule].for_each {
         .VariableName { when, say } => {
             for index in 0..l.values.variables.names.len() {
@@ -227,9 +227,9 @@ priv fn Linter.judge_rule(mut l: Linter, job: Job, tree: clok.syntax.Tree, rule:
 
 /// Remembers a problem, also for rules that give way to this one. False when it is not to be reported,
 /// because it gives way itself or is suppressed.
-pub fn Linter.takes_note(mut l: Linter, rule: u64, span: clok.syntax.Span) -> bool {
+pub fn Linter.takes_note(mut l: Linter, rule: u64, span: clingore.syntax.Span) -> bool {
     if l.gives_way_to.contains(rule.to_u32()) { l.findings.add(rule, span) }
-    if l.gives_way_to[rule] != clok.syntax.NONE && l.findings.has(l.gives_way_to[rule].to_u64(), span) {
+    if l.gives_way_to[rule] != clingore.syntax.NONE && l.findings.has(l.gives_way_to[rule].to_u64(), span) {
         l.suppressions.leave_undecided(rule)
         return false
     }
@@ -237,9 +237,9 @@ pub fn Linter.takes_note(mut l: Linter, rule: u64, span: clok.syntax.Span) -> bo
 }
 
 /// Copies the problem, because Blood takes what a function in a rule returns for a view of its subject.
-pub fn Linter.report(mut l: Linter, rule: Rule, span: clok.syntax.Span, problem: Problem) {
+pub fn Linter.report(mut l: Linter, rule: Rule, span: clingore.syntax.Span, problem: Problem) {
     assert rule.is_on()
-    l.diagnostics.push(clok.diagnostic.Diagnostic {
+    l.diagnostics.push(clingore.diagnostic.Diagnostic {
         severity: if rule.level is .Error { .Error } else { .Warning }
         category: rule.category(), message: problem.message.clone(), span, hint: .Some(problem.hint.clone())
     })

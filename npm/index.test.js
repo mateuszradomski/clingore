@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ClokError, format, lint } from './index.js'
+import { ClingoreError, format, lint } from './index.js'
 
 test('formats, whatever the characters', () => {
   assert.equal(format('a:-b,c.'), 'a :- b, c.\n')
@@ -14,7 +14,7 @@ test('refuses to format what does not parse', () => {
   assert.throws(
     () => format('a :- X.', { path: 'x.lp' }),
     (error) =>
-      error instanceof ClokError &&
+      error instanceof ClingoreError &&
       error.message.includes('x.lp:1:6 parse') &&
       error.diagnostics.length === 1 &&
       error.diagnostics[0].column === 6,
@@ -36,10 +36,10 @@ test('lints parts and whole programs', () => {
 
 test('refuses wrong input and goes on', () => {
   for (const options of [{ lineWidht: 5 }, { lineWidth: 0 }, { lineWidth: '5' }, { indentWidth: 1.5 }, { indentStyle: 'both' }]) {
-    assert.throws(() => format('a.', options), ClokError)
+    assert.throws(() => format('a.', options), ClingoreError)
   }
   for (const options of [{ whole: true }, { isWholeProgram: 1 }, { rules: { unusedVarible: 'off' } }, { rules: { unusedVariable: 'loud' } }]) {
-    assert.throws(() => lint('a.', options), ClokError)
+    assert.throws(() => lint('a.', options), ClingoreError)
   }
   assert.throws(() => format(undefined), TypeError)
   assert.throws(() => format('a("\ud800").'), TypeError)

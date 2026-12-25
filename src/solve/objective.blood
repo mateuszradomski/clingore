@@ -1,5 +1,5 @@
 /// What to minimize, and the best values so far.
-namespace clok.solve
+namespace clingore.solve
 
 pub const GOAL_IGNORE: u32 = 0
 pub const GOAL_FIND: u32 = 1
@@ -227,9 +227,9 @@ pub fn Solver.build_objective(mut solver: Solver, items: Vec<ObjectiveLiteral>) 
         objective.adjust.push(0)
     }
     if weights.is_empty() {
-        clok.sort.sort_by(mut merged, |left, right| right.weight.cmp(left.weight))
+        clingore.sort.sort_by(mut merged, |left, right| right.weight.cmp(left.weight))
     } else {
-        clok.sort.sort_by(mut merged, |left, right| compare_weights(weights, left.weight, right.weight))
+        clingore.sort.sort_by(mut merged, |left, right| compare_weights(weights, left.weight, right.weight))
     }
     let last: u64 = 0
     let index: i32 = 0
@@ -275,7 +275,7 @@ fn compare_by_literal(left: ObjectiveItem, right: ObjectiveItem) -> Ordering {
 /// One entry for each variable and priority, with a positive weight.
 fn Solver.merge_priorities(mut solver: Solver, items: Vec<ObjectiveLiteral>, mut objective: Objective) -> Vec<ObjectiveItem> {
     let sorted = items.clone()
-    clok.sort.sort_by(mut sorted, compare_by_priority)
+    clingore.sort.sort_by(mut sorted, compare_by_priority)
     let merged: Vec<ObjectiveItem> = []
     let at: u64 = 0
     while at < sorted.len() {
@@ -319,7 +319,7 @@ fn Solver.merge_priorities(mut solver: Solver, items: Vec<ObjectiveLiteral>, mut
 
 /// One entry for each variable, with the literal that its most important level has.
 fn merge_levels(mut items: Vec<ObjectiveItem>, mut objective: Objective, mut weights: Vec<LevelWeight>) {
-    clok.sort.sort_by(mut items, compare_by_literal)
+    clingore.sort.sort_by(mut items, compare_by_literal)
     let kept: u64 = 0
     let at: u64 = 0
     while at < items.len() {

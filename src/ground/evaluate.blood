@@ -1,6 +1,6 @@
 /// Terms compiled to flat lists of operations. Variables are slots of a frame, so that a rule instance is made without
 /// following pointers or looking up names.
-namespace clok.ground
+namespace clingore.ground
 
 /// Of `Evaluator.operations` or of `Evaluator.patterns`.
 @derive(Copy, Eq)

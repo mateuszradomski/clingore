@@ -1,6 +1,6 @@
 /// Which literal gives which variable a value, and which needs one. From this follow the variables that never get a value
 /// and an order in which the literals can be used.
-namespace clok.ground
+namespace clingore.ground
 
 /// Entities are what gives and needs values, usually literals. Both are numbered in the order in which they were added.
 pub struct SafetyGraph {

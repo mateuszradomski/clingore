@@ -1,8 +1,8 @@
-/// Checks `% clok-ignore` for every short file there is, not just for some: each file is a sequence of
+/// Checks `% clingore-ignore` for every short file there is, not just for some: each file is a sequence of
 /// events, one per line, and `verify` goes through all of them, the shortest first. The expected outcome comes from a
 /// model that looks back over the whole file for each statement, as the README describes it, where
-/// clok keeps track of what is in force while it reads on.
-namespace clok.lint
+/// clingore keeps track of what is in force while it reads on.
+namespace clingore.lint
 
 @derive(Copy, Eq, Hash)
 priv enum Event { Ignore, Start, End, All, Bad, Good }
@@ -13,7 +13,7 @@ priv const EVENT_COUNT_MAX: u64 = 6
 @derive(Copy, Eq)
 priv enum Tool { Lint, Format }
 
-/// Its states are whole files, because what clok remembers may depend on all that came before.
+/// Its states are whole files, because what clingore remembers may depend on all that came before.
 @derive(Copy)
 priv struct Files {
     tool: Tool
@@ -41,7 +41,7 @@ impl verify.Model<Vec<Event>, Event> for Files {
             .Lint => reported_lines(events) == expected_lines(judged)
             .Format => formatted_file(events) == expected_file(events, judged)
         }
-        if !is_right { broken.push(verify.FailureId.invariant("suppression", .Custom("clok differs from the model"))) }
+        if !is_right { broken.push(verify.FailureId.invariant("suppression", .Custom("clingore differs from the model"))) }
     }
 }
 
@@ -105,10 +105,10 @@ priv fn written(events: Vec<Event>, tool: str) -> str {
     let source: str = ""
     for event in events {
         source.push(match event {
-            .Ignore => "% clok-ignore $tool: x\n"
-            .Start => "% clok-ignore-start $tool: x\n"
-            .End => "% clok-ignore-end $tool\n"
-            .All => "% clok-ignore-all $tool: x\n"
+            .Ignore => "% clingore-ignore $tool: x\n"
+            .Start => "% clingore-ignore-start $tool: x\n"
+            .End => "% clingore-ignore-end $tool\n"
+            .All => "% clingore-ignore-all $tool: x\n"
             .Bad => "a( X ) :- b(X,Y).\n"
             .Good => "a.\n"
         })
@@ -127,7 +127,7 @@ priv fn reported_lines(events: Vec<Event>) -> str {
     let source = written(events, "lint/unusedVariable")
     let lines: Vec<str> = []
     for diagnostic in lint(source, only([("unusedVariable", .Warn)]), [], []) {
-        lines.push("${clok.syntax.line_number_of(source, diagnostic.span.start)}")
+        lines.push("${clingore.syntax.line_number_of(source, diagnostic.span.start)}")
     }
     std.text.join(lines, " ")
 }
@@ -143,8 +143,8 @@ priv fn expected_file(events: Vec<Event>, judged: Vec<Event>) -> str {
 }
 
 priv fn formatted_file(events: Vec<Event>) -> str {
-    try { std.text.from_utf8_lossy(clok.format.format(written(events, "format"), clok.pretty.Style {})?.view_of()) } catch {
-        clok.format.FormatError.Syntax(_) | clok.format.FormatError.Unfaithful(_) => "failed"
+    try { std.text.from_utf8_lossy(clingore.format.format(written(events, "format"), clingore.pretty.Style {})?.view_of()) } catch {
+        clingore.format.FormatError.Syntax(_) | clingore.format.FormatError.Unfaithful(_) => "failed"
     }
 }
 
@@ -152,7 +152,7 @@ priv fn assert_like_model(tool: Tool) needs { std.test.Asserts } {
     let files = verify.spec<Files, Vec<Event>, Event>(Files { tool })
     let verdict = files.try_explore(.{ name: "suppressions" }).verdict
     if verdict is .Violated { witness: .Trace { steps, .. }, .. } {
-        std.test.fail_msg("clok differs from the model on this file:\n${written(steps, "TOOL")}")
+        std.test.fail_msg("clingore differs from the model on this file:\n${written(steps, "TOOL")}")
     }
     verdict.assert_proved()
 }
@@ -161,7 +161,7 @@ test "lint suppressions do what the model says in every short file" { assert_lik
 
 test "format suppressions do what the model says in every short file" { assert_like_model(.Format) }
 
-test "a model that forgets where ranges end is told apart from clok" {
+test "a model that forgets where ranges end is told apart from clingore" {
     for tool in [Tool.Lint, Tool.Format] {
         let files = verify.spec<Files, Vec<Event>, Event>(Files { tool, forgets_ends: true })
         let verdict = files.try_explore(.{ name: "forgets ends" }).verdict

@@ -1,5 +1,5 @@
 /// Folds constants, and takes intervals and calls of scripts out of terms.
-namespace clok.ground
+namespace clingore.ground
 
 /// `variable` takes each value from `lower` to `upper`.
 @derive(Copy)

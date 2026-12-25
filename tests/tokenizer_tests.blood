@@ -1,5 +1,5 @@
 /// Tokenizer tests: scan a string token by token in one mode and compare the kinds.
-namespace clok.syntax
+namespace clingore.syntax
 
 priv fn kinds_of(source: str, mode: LexMode) -> Vec<TokenKind> {
     let kinds: Vec<TokenKind> = []

@@ -1,13 +1,13 @@
 /// Lint tests. Findings are written as `line:column category name`, in the order they are reported.
-namespace clok.lint
+namespace clingore.lint
 
 priv fn findings_at(source: str, levels: Levels) -> str {
-    let locator = clok.diagnostic.Locator.new(source)
+    let locator = clingore.diagnostic.Locator.new(source)
     let output: str = ""
     for diagnostic in lint(source, levels, [], []) {
         locator.move_to(source, diagnostic.span.start.to_u64())
         let column = locator.column(source, diagnostic.span.start.to_u64())
-        let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))
+        let text = std.text.from_utf8_lossy(clingore.syntax.text_of(source, diagnostic.span))
         let shown = if diagnostic.category.starts_with("lint/") { " $text" } else { "" }
         if output.len() > 0 { output.push(", ") }
         output.push("${locator.line}:$column ${diagnostic.category}$shown")
@@ -47,30 +47,30 @@ test "`_` is suggested only where it means the same" {
 
 test "a suppression covers the next statement, a range or the file" {
     let bad = "a(X) :- b(X, Y).\n"
-    assert findings_of("% clok-ignore lint/unusedVariable: why\n$bad$bad") == "3:14 lint/unusedVariable Y"
-    let range = "% clok-ignore-start lint/unusedVariable: why\n$bad$bad% clok-ignore-end lint/unusedVariable\n$bad"
+    assert findings_of("% clingore-ignore lint/unusedVariable: why\n$bad$bad") == "3:14 lint/unusedVariable Y"
+    let range = "% clingore-ignore-start lint/unusedVariable: why\n$bad$bad% clingore-ignore-end lint/unusedVariable\n$bad"
     assert findings_of(range) == "5:14 lint/unusedVariable Y"
-    assert findings_of("%* clok-ignore-all lint/unusedVariable *%\n$bad$bad") == ""
-    assert findings_of("% clok-ignore format: columns\n$bad") == "2:14 lint/unusedVariable Y"
+    assert findings_of("%* clingore-ignore-all lint/unusedVariable *%\n$bad$bad") == ""
+    assert findings_of("% clingore-ignore format: columns\n$bad") == "2:14 lint/unusedVariable Y"
 }
 
 test "a suppression that does nothing is reported" {
-    assert findings_of("% clok-ignore lint/unusedVariable: why\na.") == "1:1 suppression"
-    assert findings_of("% clok-ignore-start lint/unusedVariable\na.\n% clok-ignore-end lint/unusedVariable") == "1:1 suppression"
-    assert findings_of("a.\n% clok-ignore-end lint/unusedVariable") == "2:1 suppression"
-    assert findings_of("a.\n% clok-ignore-all lint/unusedVariable\nb(X) :- c(X, Y).") == "2:1 suppression, 3:14 lint/unusedVariable Y"
-    assert findings_of("a :- % clok-ignore lint/unusedVariable\n  b(X).") == "1:6 suppression, 2:5 lint/unusedVariable X"
+    assert findings_of("% clingore-ignore lint/unusedVariable: why\na.") == "1:1 suppression"
+    assert findings_of("% clingore-ignore-start lint/unusedVariable\na.\n% clingore-ignore-end lint/unusedVariable") == "1:1 suppression"
+    assert findings_of("a.\n% clingore-ignore-end lint/unusedVariable") == "2:1 suppression"
+    assert findings_of("a.\n% clingore-ignore-all lint/unusedVariable\nb(X) :- c(X, Y).") == "2:1 suppression, 3:14 lint/unusedVariable Y"
+    assert findings_of("a :- % clingore-ignore lint/unusedVariable\n  b(X).") == "1:6 suppression, 2:5 lint/unusedVariable X"
 }
 
 test "a suppression is not blamed when nobody looked" {
-    assert findings_of("% clok-ignore lint/unusedVariable: why\na :- ,.") == "2:6 parse"
-    assert findings_at("% clok-ignore lint/unusedVariable: why\na.", only([])) == ""
+    assert findings_of("% clingore-ignore lint/unusedVariable: why\na :- ,.") == "2:6 parse"
+    assert findings_at("% clingore-ignore lint/unusedVariable: why\na.", only([])) == ""
 }
 
 test "a suppression has to name something that exists" {
-    assert findings_of("% clok-ignore lint/unusedVarible: typo\na.") == "1:15 suppression"
-    assert findings_of("% clok-ignore\na.") == "1:1 suppression"
-    assert findings_of("% clok-ignored words\na.") == ""
+    assert findings_of("% clingore-ignore lint/unusedVarible: typo\na.") == "1:19 suppression"
+    assert findings_of("% clingore-ignore\na.") == "1:1 suppression"
+    assert findings_of("% clingore-ignored words\na.") == ""
 }
 
 test "errors and findings come in the order of the source" {
@@ -91,7 +91,7 @@ priv fn program_findings_of(source: str) -> str {
     program.add("f.lp", summarize(source, false))
     let output: str = ""
     for diagnostic in lint(source, only([("undefinedPredicate", .Error), ("unusedPredicate", .Warn)]), [program], [0]) {
-        let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))
+        let text = std.text.from_utf8_lossy(clingore.syntax.text_of(source, diagnostic.span))
         if output.len() > 0 { output.push(", ") }
         output.push("${diagnostic.span.start} ${diagnostic.category.replace("lint/", "")} $text")
     }
@@ -138,9 +138,9 @@ test "a predicate is unused only when the output is filtered and nothing depends
 
 test "each predicate is reported once, at the first place that is not silenced" {
     assert program_findings_of("a :- p. b :- p.") == "5 undefinedPredicate p"
-    let ignore = "% clok-ignore lint/undefinedPredicate: x\n"
+    let ignore = "% clingore-ignore lint/undefinedPredicate: x\n"
     assert program_findings_of("${ignore}a :- p.") == ""
-    assert program_findings_of("${ignore}a :- p.\nb :- p.") == "54 undefinedPredicate p"
+    assert program_findings_of("${ignore}a :- p.\nb :- p.") == "58 undefinedPredicate p"
     assert program_findings_of("${ignore}a. b :- p.").contains("suppression")
 }
 
@@ -220,12 +220,12 @@ test "a file on its own is not judged when a definition may be out of sight" {
         let findings = arity_findings_of("p(1, 2). a :- p(1). $rest")
         assert !findings.contains("mismatchedArity")
         // Nor is a suppression blamed for it.
-        assert !arity_findings_of("% clok-ignore lint/mismatchedArity\nb. $rest").contains("suppression")
+        assert !arity_findings_of("% clingore-ignore lint/mismatchedArity\nb. $rest").contains("suppression")
     }
 }
 
 test "suppressions in a file on its own, whether it is read once or twice" {
-    let ignore = "% clok-ignore lint/mismatchedArity: x\n"
+    let ignore = "% clingore-ignore lint/mismatchedArity: x\n"
     assert arity_findings_of("p(1, 2).\n${ignore}a :- p(1).") == ""
     assert arity_findings_of("p(1, 2).\n${ignore}a :- p(1).\nb :- p(1).") == "4:6 lint/mismatchedArity p"
     assert arity_findings_of("p(1, 2).\n${ignore}a :- p(1, 2).") == "2:1 suppression"
@@ -252,16 +252,16 @@ test "equal names get equal numbers, also after the table grew or was cleared" (
     let names = Names.new()
     for _ in 0..3 {
         let source: str = ""
-        let spans: Vec<clok.syntax.Span> = []
+        let spans: Vec<clingore.syntax.Span> = []
         for _ in 0..300 {
             let start = source.len().to_u32()
             source.push("V${random.below(200)}")
-            spans.push(clok.syntax.Span { start, end: source.len().to_u32() })
+            spans.push(clingore.syntax.Span { start, end: source.len().to_u32() })
         }
         names.clear()
         let ids: Map<str, u32> = Map.new()
         for span in spans {
-            let text = std.text.from_utf8_lossy(clok.syntax.text_of(source, span))
+            let text = std.text.from_utf8_lossy(clingore.syntax.text_of(source, span))
             let id = names.id_of(source, span)
             if ids.lookup(text) is .Some(known) {
                 assert known == id

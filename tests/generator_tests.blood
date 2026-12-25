@@ -1,6 +1,6 @@
 /// Random programs for `verify.property`. All choices come from its tape, so it makes a failure smaller by
 /// making the tape smaller: every tape describes some valid program, and 0 is always the simplest choice.
-namespace clok.testing
+namespace clingore.testing
 
 /// How many smaller programs to try after a failure.
 priv const SHRINK_REPLAYS: u64 = 5_000
@@ -175,8 +175,8 @@ pub fn spaced(mut t: std.Tape, tokens: str, gaps: [str]) -> str {
     text
 }
 
-pub fn style(mut t: std.Tape) -> clok.pretty.Style {
-    clok.pretty.Style {
+pub fn style(mut t: std.Tape) -> clingore.pretty.Style {
+    clingore.pretty.Style {
         line_width: 80 - t.pick(80).to_u32()
         indent_width: 2 + t.pick(7).to_u32()
         indent_style: if t.pick(2) == 0 { .Space } else { .Tab }

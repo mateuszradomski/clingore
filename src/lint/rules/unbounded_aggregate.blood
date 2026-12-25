@@ -1,5 +1,5 @@
 /// `a :- { p(X) }.`: without anything to compare it with, an aggregate always holds.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn unbounded_aggregate() -> Rule {
     Rule {

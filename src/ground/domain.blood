@@ -3,7 +3,7 @@
 ///
 /// While the statements of a component depend on each other, they are instantiated in rounds. An atom belongs to the round
 /// (the generation) in which it was derived, which tells new atoms from old ones.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy, Eq)
 pub enum DomainKind { BodyAggregate, AssignmentAggregate, HeadAggregate, Disjunction, Conjunction, Theory, Predicate, Internal }

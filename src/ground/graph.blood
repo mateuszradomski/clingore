@@ -1,5 +1,5 @@
 /// Strongly connected components with Tarjan's algorithm.
-namespace clok.ground
+namespace clingore.ground
 
 /// Nodes are numbers. The components come out in the order of gringo: dependencies first, and starting from the node that
 /// was added last.

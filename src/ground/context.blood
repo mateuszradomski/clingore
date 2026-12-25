@@ -1,5 +1,5 @@
 /// What every step of grounding needs.
-namespace clok.ground
+namespace clingore.ground
 
 pub struct Context {
     pub symbols: Symbols

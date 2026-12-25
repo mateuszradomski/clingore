@@ -7,7 +7,7 @@
 ///
 /// A block has a header, then the undo stack, whose low bit marks the literal with the same index as processed, then
 /// the literals, each followed by its weight if there are any.
-namespace clok.solve
+namespace clingore.solve
 
 const WEIGHT_UP: u32 = 0
 const WEIGHT_FLAGS: u32 = 1

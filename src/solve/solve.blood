@@ -1,5 +1,5 @@
 /// Solving a ground program: from the statements to one answer after the other.
-namespace clok.solve
+namespace clingore.solve
 
 pub struct Options {
     pub settings: Settings = Settings {}
@@ -65,7 +65,7 @@ pub struct Solving {
     pub setup_conflicts: u64 = 0
 }
 
-pub fn Solving.start(ground: clok.program.Program, options: Options) -> Solving {
+pub fn Solving.start(ground: clingore.program.Program, options: Options) -> Solving {
     let program = load_program(ground, options.program)
     let solver = Solver.new(options.settings)
     solver.tester.settings = options.tester
@@ -139,7 +139,7 @@ fn Solver.prepare_objective(mut solver: Solver, mut problem: Problem, options: O
     solver.attach_objective(move objective)
 }
 
-fn visible_of(ground: clok.program.Program, problem: Problem) -> Visible {
+fn visible_of(ground: clingore.program.Program, problem: Problem) -> Visible {
     let visible = Visible {
         literals: [], is_hidden: [], has_facts: !problem.facts.is_empty(), has_projection: problem.has_projection
         projections: problem.projections.clone()

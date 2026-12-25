@@ -1,5 +1,5 @@
 /// The literals of a statement, and which of them say the same or the opposite in the same place.
-namespace clok.lint
+namespace clingore.lint
 
 /// What else a body or condition has with the same atom or comparison, before some literal.
 @derive(Copy)
@@ -38,17 +38,17 @@ pub struct Literals {
     priv table: HashTable
 }
 
-pub fn Literals.new() -> Literals { Literals { all: [], rule_body: clok.syntax.NONE, groups: [], table: HashTable.new() } }
+pub fn Literals.new() -> Literals { Literals { all: [], rule_body: clingore.syntax.NONE, groups: [], table: HashTable.new() } }
 
 /// The nodes of a statement are then to be added in their order. They have to be linked.
-pub fn Literals.start(mut l: Literals, tree: clok.syntax.Tree) {
+pub fn Literals.start(mut l: Literals, tree: clingore.syntax.Tree) {
     l.all.clear()
     l.groups.clear()
     l.table.clear()
     l.rule_body = body_of_rule(tree)
 }
 
-pub fn Literals.add(mut l: Literals, source: [u8], tree: clok.syntax.Tree, index: u32) {
+pub fn Literals.add(mut l: Literals, source: [u8], tree: clingore.syntax.Tree, index: u32) {
     let node = tree.node(index)
     let parent = tree.node(node.parent).kind
     if parent is .Body | .Condition {
@@ -60,19 +60,19 @@ pub fn Literals.add(mut l: Literals, source: [u8], tree: clok.syntax.Tree, index
     }
     // Heads come before bodies here as well.
     if !(parent is .Rule | .Disjunction) || !(node.kind is .PredicateLiteral) { return }
-    if l.rule_body == clok.syntax.NONE || negations_of(tree, node) > 0 { return }
+    if l.rule_body == clingore.syntax.NONE || negations_of(tree, node) > 0 { return }
     let group = l.group_of(source, tree, node, 0, l.rule_body)
     l.groups[group].seen.is_derived = true
 }
 
 /// `NONE` for a fact, and for anything but a rule.
-priv fn body_of_rule(tree: clok.syntax.Tree) -> u32 {
+priv fn body_of_rule(tree: clingore.syntax.Tree) -> u32 {
     let count = tree.nodes.len()
-    if count < 2 || !(tree.nodes[count - 1].kind is .Rule) { return clok.syntax.NONE }
-    if tree.nodes[count - 2].kind is .Body { (count - 2).to_u32() } else { clok.syntax.NONE }
+    if count < 2 || !(tree.nodes[count - 1].kind is .Rule) { return clingore.syntax.NONE }
+    if tree.nodes[count - 2].kind is .Body { (count - 2).to_u32() } else { clingore.syntax.NONE }
 }
 
-pub fn negations_of(tree: clok.syntax.Tree, literal: clok.syntax.Node) -> u32 {
+pub fn negations_of(tree: clingore.syntax.Tree, literal: clingore.syntax.Node) -> u32 {
     let count: u32 = 0
     while tree.token(literal.token_start + count).kind is .Not { count += 1 }
     assert count <= 2
@@ -80,7 +80,7 @@ pub fn negations_of(tree: clok.syntax.Tree, literal: clok.syntax.Node) -> u32 {
 }
 
 priv fn Literals.group_of(
-    mut l: Literals, source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node, negation_count: u32, parent: u32,
+    mut l: Literals, source: [u8], tree: clingore.syntax.Tree, node: clingore.syntax.Node, negation_count: u32, parent: u32,
 ) -> u64 {
     let range = TokenRange { start: node.token_start + negation_count, end: node.token_end }
     let groups = l.groups.view_of()
@@ -107,7 +107,7 @@ priv fn Seen.add(mut seen: Seen, negation_count: u32) {
 }
 
 /// `p(1;2)`, `p(1..2)` and `p(@f())` stand for several atoms, or for who knows which.
-pub fn has_one_meaning(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+pub fn has_one_meaning(tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> bool {
     for index in node.token_start..node.token_end {
         if tree.token(index).kind is .Semicolon | .DotDot | .At { return false }
     }
@@ -115,10 +115,10 @@ pub fn has_one_meaning(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
 }
 
 /// `X < X`, also as a part of `1 < X < X`.
-pub fn has_equal_sides(source: [u8], tree: clok.syntax.Tree, comparison: clok.syntax.Node) -> bool {
+pub fn has_equal_sides(source: [u8], tree: clingore.syntax.Tree, comparison: clingore.syntax.Node) -> bool {
     assert comparison.kind is .ComparisonLiteral
     let left = tree.node(comparison.first_child)
-    while left.next_sibling != clok.syntax.NONE {
+    while left.next_sibling != clingore.syntax.NONE {
         let right = tree.node(left.next_sibling)
         if are_same_tokens(source, tree, range_of(left), range_of(right)) && has_one_meaning(tree, left) { return true }
         left = right

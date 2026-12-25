@@ -1,5 +1,5 @@
 /// The search loop: decide, propagate, learn; and when to restart and to forget.
-namespace clok.solve
+namespace clingore.solve
 
 const WORK_OF_LITERAL: u64 = 4
 const WORK_OF_DECISION: u64 = 8

@@ -1,6 +1,6 @@
 /// Finds bounds for variables from comparisons. `X > 0, X < 10` alone does not say which values `X` takes, but with the
 /// bounds that follow from it `X` takes those from 1 to 9.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy)
 priv struct Bounds {
@@ -296,7 +296,7 @@ pub fn Context.solve_inequalities(
     solver.propagate_all()
     let order: Vec<u32> = []
     for i in 0..solver.found.names.len() { order.push(i.to_u32()) }
-    clok.sort.sort_by(mut order, |a, b|
+    clingore.sort.sort_by(mut order, |a, b|
         context.symbols.compare_strings(solver.found.names[a.to_u64()], solver.found.names[b.to_u64()])
     )
     let literals: Vec<Literal> = []

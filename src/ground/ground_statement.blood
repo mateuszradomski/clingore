@@ -3,7 +3,7 @@
 /// An aggregate, a conditional literal or a theory atom becomes several statements: some accumulate its elements, one
 /// completes it, and the statement that it was in asks for the complete atom. The auxiliary atoms `#d0(X)` stand for the
 /// aggregate with the values of its global variables.
-namespace clok.ground
+namespace clingore.ground
 
 /// How the atoms that an occurrence asks for are derived.
 @derive(Copy, Eq)

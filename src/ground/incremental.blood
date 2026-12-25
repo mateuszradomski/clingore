@@ -1,6 +1,6 @@
 /// The steps of programs that include `<incmode>`: each grounds the blocks `step(t)` and `check(t)` for the next `t`,
 /// until the solver finds what the program waits for.
-namespace clok.ground
+namespace clingore.ground
 
 /// What the solver said about a step.
 @derive(Copy, Eq)

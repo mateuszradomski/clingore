@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync } from 'node:zlib'
 
-const directory = mkdtempSync(join(tmpdir(), 'clok-'))
+const directory = mkdtempSync(join(tmpdir(), 'clingore-'))
 try {
-  build('clok.wasm', 'module.js', 'z')
+  build('clingore.wasm', 'module.js', 'z')
   // For speed, which matters more here than a sixth of the size.
-  build('clok_runner', 'runner-module.js', '2')
+  build('clingore_runner', 'runner-module.js', '2')
 } finally {
   rmSync(directory, { recursive: true })
 }

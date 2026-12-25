@@ -1,5 +1,5 @@
 /// Statements as gringo prints them in messages.
-namespace clok.ground
+namespace clingore.ground
 
 pub fn Negation.text(negation: Negation) -> str {
     match negation {

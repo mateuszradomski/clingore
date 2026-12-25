@@ -1,5 +1,5 @@
 /// Finds the learned constraints with the lowest scores.
-namespace clok.solve
+namespace clingore.solve
 
 /// The places in `Solver.learnts` with the infos.
 fn Solver.scored_learnts(solver: Solver, kind: u32) -> Vec<Keyed> {

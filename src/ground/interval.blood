@@ -1,5 +1,5 @@
 /// Sets of symbols as sorted lists of intervals: the values that an aggregate may have.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy, Eq)
 pub struct Bound {

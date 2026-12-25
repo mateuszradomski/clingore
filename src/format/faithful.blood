@@ -5,7 +5,7 @@
 /// Whitespace ends every token. Without any, a token can only run on into the next one when both
 /// are word-like or both are operators. The source settles that where it has the two side by side
 /// as well; anywhere else the pair is `doubtful` and the caller has to parse the output for real.
-namespace clok.format
+namespace clingore.format
 
 @derive(Copy)
 pub struct Comparison {
@@ -30,8 +30,8 @@ priv fn build_joins() -> [u8; 256] {
     let joins: [u8; 256] = [0; 256]
     for index in 0..256 {
         let byte = index.to_u8()
-        if clok.syntax.is_word_byte(byte) || byte == '$' { joins[index] = WORD }
-        if clok.syntax.is_operator_byte(byte) { joins[index] = OPERATOR }
+        if clingore.syntax.is_word_byte(byte) || byte == '$' { joins[index] = WORD }
+        if clingore.syntax.is_operator_byte(byte) { joins[index] = OPERATOR }
         // `&key` is a template placeholder where `& key` is not.
         if byte == '&' { joins[index] = WORD | OPERATOR }
     }
@@ -45,7 +45,7 @@ priv fn build_joins() -> [u8; 256] {
 /// Tokens that are not confirmed yet may wait: many at once take less time than few many times.
 @inline(never)
 pub fn Comparison.advance(
-    mut c: Comparison, source: [u8], tree: clok.syntax.Tree, start: u32, end: u32,
+    mut c: Comparison, source: [u8], tree: clingore.syntax.Tree, start: u32, end: u32,
     comment_start: u32, comment_end: u32, output: [u8],
 ) fails { FormatError } {
     let tokens = tree.tokens.view_of()[0..end.to_u64()]
@@ -56,7 +56,7 @@ pub fn Comparison.advance(
     c.advance_by_token(source, tokens[start.to_u64()..], comments, output)?
     c.next_token = end
     // What is behind the text may look like it, being left over from an earlier attempt.
-    if c.at + clok.pretty.VECTOR_BYTES > output.len() { fail FormatError.Unfaithful(c.source_at) }
+    if c.at + clingore.pretty.VECTOR_BYTES > output.len() { fail FormatError.Unfaithful(c.source_at) }
 }
 
 /// Counts tokens from 0 again. All of those before must be confirmed.
@@ -71,7 +71,7 @@ pub fn Comparison.release(mut c: Comparison, token_count: u32) {
 @inline(never)
 @overflow(wrap)
 priv fn Comparison.advance_by_text(
-    mut c: Comparison, source: [u8], tokens: [clok.syntax.Token], output: [u8],
+    mut c: Comparison, source: [u8], tokens: [clingore.syntax.Token], output: [u8],
 ) fails { FormatError } {
     let at = c.start_of_next(output)?
     let source_at = tokens[0].span.start.to_u64()
@@ -103,7 +103,7 @@ priv fn Comparison.advance_by_text(
 /// Looks for one token after the other, with comments wherever the output has them.
 @inline(never)
 priv fn Comparison.advance_by_token(
-    mut c: Comparison, source: [u8], tokens: [clok.syntax.Token], comments: [clok.syntax.Comment], output: [u8],
+    mut c: Comparison, source: [u8], tokens: [clingore.syntax.Token], comments: [clingore.syntax.Comment], output: [u8],
 ) fails { FormatError } {
     let comment_index: u64 = 0
     for index in 0..tokens.len() {
@@ -132,7 +132,7 @@ priv fn Comparison.advance_by_token(
 
 @inline(never)
 priv fn Comparison.confirm_comments(
-    mut c: Comparison, source: [u8], comments: [clok.syntax.Comment], output: [u8],
+    mut c: Comparison, source: [u8], comments: [clingore.syntax.Comment], output: [u8],
 ) fails { FormatError } {
     for comment in comments {
         let start = c.start_of_next(output)?
@@ -180,20 +180,20 @@ priv fn starts_comment(output: [u8], at: u64) -> bool {
 }
 
 /// True when `token`, which ends at `at` in the output, provably does so when read back.
-priv fn ends_here(output: [u8], token: clok.syntax.Token, at: u64) -> bool {
+priv fn ends_here(output: [u8], token: clingore.syntax.Token, at: u64) -> bool {
     if at >= output.len() { return true }
     // The keys of a template placeholder may contain dots.
     if token.kind is .Placeholder {
         let start = at - (token.span.end - token.span.start).to_u64()
         // A comment may have come in between.
         if output[start] != '&' { return false }
-        return clok.syntax.placeholder_end(output, start) is .Some(end) && end == at
+        return clingore.syntax.placeholder_end(output, start) is .Some(end) && end == at
     }
     if (JOINS[output[at - 1].to_u64()] & JOINS[output[at].to_u64()]) == 0 { return true }
     // How these are read depends on whether the parser is inside a theory atom.
     if token.kind is .TheoryOperator | .Dot | .Semicolon | .Colon | .If | .WeakIf | .Ampersand { return false }
     let length = (token.span.end - token.span.start).to_u64()
-    let scanned = clok.syntax.scan_token(output, at - length, .Normal)
+    let scanned = clingore.syntax.scan_token(output, at - length, .Normal)
     scanned.kind == token.kind && scanned.end == at
 }
 
@@ -205,7 +205,7 @@ priv fn equal_length(source: [u8], source_start: u64, output: [u8], start: u64, 
     while length < length_max {
         let source_at = source_start + length
         let at = start + length
-        if !clok.pretty.has_vector_at(source, source_at) || !clok.pretty.has_vector_at(output, at) {
+        if !clingore.pretty.has_vector_at(source, source_at) || !clingore.pretty.has_vector_at(output, at) {
             if source[source_at] != byte_or_zero(output, at) { return length }
             length += 1
             continue
@@ -213,7 +213,7 @@ priv fn equal_length(source: [u8], source_start: u64, output: [u8], start: u64, 
         let equal = std.simd.u8x16.load_slice(source, source_at) == std.simd.u8x16.load_slice(output, at)
         let different = equal.bitmask() ^ 0xFFFF
         if different != 0 { return std.num.min(length + different.trailing_zeros().to_u64(), length_max) }
-        length += clok.pretty.VECTOR_BYTES
+        length += clingore.pretty.VECTOR_BYTES
     }
     length_max
 }
@@ -223,10 +223,10 @@ priv fn byte_or_zero(bytes: [u8], at: u64) -> u8 { if at < bytes.len() { bytes[a
 
 @inline
 @overflow(wrap)
-priv fn is_same_text(source: [u8], span: clok.syntax.Span, output: [u8], at: u64) -> bool {
+priv fn is_same_text(source: [u8], span: clingore.syntax.Span, output: [u8], at: u64) -> bool {
     let start = span.start.to_u64()
     let length = span.end.to_u64() - start
-    let vector = clok.pretty.VECTOR_BYTES
+    let vector = clingore.pretty.VECTOR_BYTES
     if length > vector || start + vector > source.len() || at + vector > output.len() {
         return at + length <= output.len() && std.bytes.eq(source[start..start + length], output[at..at + length])
     }

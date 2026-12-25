@@ -1,6 +1,6 @@
 /// The order in which variables are decided: those that took part in recent conflicts first (VSIDS). The other
 /// heuristics start from here as well.
-namespace clok.solve
+namespace clingore.solve
 
 const NOT_QUEUED: u32 = U32_MAX
 const SCORE_LIMIT: f64 = 1e100

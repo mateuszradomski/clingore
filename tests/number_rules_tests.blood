@@ -1,6 +1,6 @@
 /// Tests of the rules about numbers: those that do not fit, and names where one is expected. What they say about
 /// clingo was compared with clingo 5.8.3, on these examples and on random programs.
-namespace clok.lint
+namespace clingore.lint
 
 /// What only this rule finds in a program of these files, as `file:line:text`. Files are counted from 1.
 priv fn found_in(rule: str, sources: Vec<str>) -> str {
@@ -14,8 +14,8 @@ priv fn found_in(rule: str, sources: Vec<str>) -> str {
         for diagnostic in lint(source, only([(rule.clone(), .Warn)]), programs, [0]) {
             assert diagnostic.category == "lint/$rule"
             if output.len() > 0 { output.push(", ") }
-            let line = clok.syntax.line_number_of(source, diagnostic.span.start)
-            output.push("${index + 1}:$line:${std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))}")
+            let line = clingore.syntax.line_number_of(source, diagnostic.span.start)
+            output.push("${index + 1}:$line:${std.text.from_utf8_lossy(clingore.syntax.text_of(source, diagnostic.span))}")
         }
     }
     output
@@ -25,7 +25,7 @@ priv fn assert_all(rule: str, expected: str, sources: Vec<str>) {
     for source in sources { assert "$source -> ${found_in(rule, [source.clone()])}" == "$source -> $expected" }
 }
 
-priv fn only_problem_of(rule: str, source: str) -> clok.diagnostic.Diagnostic {
+priv fn only_problem_of(rule: str, source: str) -> clingore.diagnostic.Diagnostic {
     let program = Program.new()
     program.add("f.lp", summarize(source, true))
     program.finish()
@@ -91,7 +91,7 @@ test "the message tells what happens, and the hint where the name comes from" {
 
 test "a variable is reported once for each statement, and can be silenced" {
     assert found_in("symbolAsNumber", ["p(nil).\na(X + 1) :- p(X), X > 1, X > 2.\nb :- p(X), X > 1."]) == "1:2:X, 1:3:X"
-    assert found_in("symbolAsNumber", ["p(nil).\n% clok-ignore lint/symbolAsNumber: why\na :- p(X), X > 1.\nb :- p(X), X > 1."]) == "1:4:X"
+    assert found_in("symbolAsNumber", ["p(nil).\n% clingore-ignore lint/symbolAsNumber: why\na :- p(X), X > 1.\nb :- p(X), X > 1."]) == "1:4:X"
 }
 
 test "nothing is said about a program that cannot be judged, or without one" {
@@ -222,5 +222,5 @@ priv fn misjudges_names(mut t: std.Tape) -> str {
 }
 
 test "a name is reported exactly where clingo's rules let one through" (seed: u64) {
-    clok.testing.assert_holds("misjudges names", seed, 1_000, misjudges_names)
+    clingore.testing.assert_holds("misjudges names", seed, 1_000, misjudges_names)
 }

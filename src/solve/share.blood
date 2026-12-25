@@ -1,5 +1,5 @@
 /// Deterministic sharing of units, short clauses, and optimization bounds between racing solvers.
-namespace clok.solve
+namespace clingore.solve
 
 /// Caps exported words per racer per round so imports never overwhelm a receiver.
 const SHARED_WORDS_MAX: u64 = 512

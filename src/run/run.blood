@@ -1,5 +1,5 @@
-/// `clok run`: grounds and solves programs like clingo 5.8.0.
-namespace clok.run
+/// `clingore run`: grounds and solves programs like clingo 5.8.0.
+namespace clingore.run
 
 pub const VERSION: str = "5.8.0"
 pub const SOLVER_NAME: str = "clingo"
@@ -18,7 +18,7 @@ fn print_warning(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(
 
 /// Returns the exit status.
 pub fn run(arguments: Vec<str>) -> u8
-    needs { clok.ground.ProgramFiles, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } {
+    needs { clingore.ground.ProgramFiles, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } {
     try { run_options(arguments)? } catch {
         UsageError { message, exit, has_hint } => {
             print_error(message)
@@ -33,7 +33,7 @@ pub fn run(arguments: Vec<str>) -> u8
 }
 
 fn run_options(arguments: Vec<str>) -> u8
-    needs { clok.ground.ProgramFiles, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } fails { UsageError, std.sys.IoError } {
+    needs { clingore.ground.ProgramFiles, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } fails { UsageError, std.sys.IoError } {
     let options = RunOptions.parse(arguments)?
     if options.help_level > 0 || options.shows_version || options.shows_presets {
         std.sys.Stdio.write_out(std.bytes.of_str(information(options)))?
@@ -58,7 +58,7 @@ fn run_options(arguments: Vec<str>) -> u8
     run.exit_status()
 }
 
-fn read_ground_input(inputs: Vec<str>) -> Vec<u8> needs { clok.ground.ProgramFiles, std.sys.Stdio } fails { UsageError } {
+fn read_ground_input(inputs: Vec<str>) -> Vec<u8> needs { clingore.ground.ProgramFiles, std.sys.Stdio } fails { UsageError } {
     let name = if inputs.is_empty() { "-" } else { inputs[0] }
     let input = read_input(name) catch {
         std.sys.IoError { .. } => fail UsageError { message: "Can not read from '$name'!", exit: EXIT_NO_RUN }
@@ -70,7 +70,7 @@ fn read_ground_input(inputs: Vec<str>) -> Vec<u8> needs { clok.ground.ProgramFil
         fail UsageError { message: "unsupported input format, 'asp' expected", exit: EXIT_NO_RUN }
     }
     for i in 1..inputs.len() {
-        if !is_standard_input(inputs[i]) && clok.ground.ProgramFiles.canonical(inputs[i]).is_none() {
+        if !is_standard_input(inputs[i]) && clingore.ground.ProgramFiles.canonical(inputs[i]).is_none() {
             fail UsageError { message: "'${inputs[i]}': could not open input file!", exit: EXIT_NO_RUN }
         }
     }
@@ -82,8 +82,8 @@ fn is_space(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte == '\n' || b
 pub fn is_standard_input(name: str) -> bool { name == "-" || name == "stdin" }
 
 /// Everything in a file, or in the standard input.
-pub fn read_input(name: str) -> Vec<u8> needs { clok.ground.ProgramFiles, std.sys.Stdio } fails { std.sys.IoError } {
-    if !is_standard_input(name) { return clok.ground.ProgramFiles.read(name)? }
+pub fn read_input(name: str) -> Vec<u8> needs { clingore.ground.ProgramFiles, std.sys.Stdio } fails { std.sys.IoError } {
+    if !is_standard_input(name) { return clingore.ground.ProgramFiles.read(name)? }
     let bytes = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut bytes)? > 0 {}
     bytes.into_vec()
@@ -92,8 +92,8 @@ pub fn read_input(name: str) -> Vec<u8> needs { clok.ground.ProgramFiles, std.sy
 /// `--mode=clasp`: one step after the other from input in the `aspif` format.
 fn solve_ground(mut run: Run, input: Vec<u8>)
     needs { std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } fails { RunError } {
-    let program = clok.program.Program.new()
-    let reader = clok.program.AspifReader {}
+    let program = clingore.program.Program.new()
+    let reader = clingore.program.AspifReader {}
     let has_more = true
     let is_first = true
     while has_more {
@@ -108,23 +108,23 @@ fn solve_ground(mut run: Run, input: Vec<u8>)
 }
 
 fn read_step(
-    mut reader: clok.program.AspifReader, input: Vec<u8>, mut program: clok.program.Program, is_first: bool
+    mut reader: clingore.program.AspifReader, input: Vec<u8>, mut program: clingore.program.Program, is_first: bool
 ) -> bool fails { RunError } {
     try {
         if is_first { reader.start(input, mut program)? }
         reader.read_step(input, mut program)?
     } catch {
-        clok.program.AspifError { line, message } => {
+        clingore.program.AspifError { line, message } => {
             fail RunError { message: "parse error in line $line: $message" }
         }
     }
 }
 
 /// `--compute`: a constraint that the literal is not false.
-fn clok.program.Program.compute(mut program: clok.program.Program, literal: i32) {
+fn clingore.program.Program.compute(mut program: clingore.program.Program, literal: i32) {
     if literal == 0 { return }
     let body = program.push_literals([-literal])
     let head = program.push_atoms([])
     program.sequence.push(.Rule)
-    program.rules.push(clok.program.Rule { head_kind: .Disjunction, head, body_kind: .Normal, body })
+    program.rules.push(clingore.program.Rule { head_kind: .Disjunction, head, body_kind: .Normal, body })
 }

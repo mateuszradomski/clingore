@@ -1,6 +1,6 @@
 /// Relaxes cores: constraints that count how many of the assumptions in a core do not hold.
 /// A port of `UncoreMinimize` of clasp, Copyright (c) 2010-2024 Benjamin Kaufmann, MIT License.
-namespace clok.solve
+namespace clingore.solve
 
 const CORE_CLAUSE_FLAGS: u32 = CLAUSE_EXPLICIT | CLAUSE_NOT_ROOT_SATISFIED | CLAUSE_NO_ADD
 const CORE_WEIGHT_FLAGS: u32 = WEIGHT_EXPLICIT | WEIGHT_NO_ADD | WEIGHT_NO_FREEZE

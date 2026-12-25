@@ -1,7 +1,7 @@
 /// The answer sets of random small programs, against a search that takes the definition of a stable model
 /// literally: a set of atoms that satisfies the program, while no smaller set satisfies it when every atom under
 /// `not` keeps its value. Slow and simple, so that the two can not be wrong in the same way.
-namespace clok.run
+namespace clingore.run
 
 const ATOM_COUNT: u64 = 5
 priv const ATOM_NAMES: [str; 5] = ["a", "b", "c", "d", "e"]
@@ -94,7 +94,7 @@ priv fn RandomProgram.has_disjunction(program: RandomProgram) -> bool {
     false
 }
 
-/// Looking for equivalent atoms gives clasp, and clok with it, wrong answers for some disjunctions: see "bugs of clingo"
+/// Looking for equivalent atoms gives clasp, and clingore with it, wrong answers for some disjunctions: see "bugs of clingo"
 /// in `clingo_tests.blood`.
 priv fn RandomProgram.safe_options(program: RandomProgram, options: str) -> str {
     if !program.has_disjunction() || options.contains("--eq=0") { return options.clone() }
@@ -242,7 +242,7 @@ priv fn listed(models: Vec<u64>) -> str {
     std.text.join(lines, "\n")
 }
 
-/// The answers of `clok run`, their atoms and themselves in alphabetical order.
+/// The answers of `clingore run`, their atoms and themselves in alphabetical order.
 fn answers(source: str, options: str) -> str {
     let out = output_of(source, "--verbose=0 $options")
     let lines: Vec<str> = []
@@ -261,12 +261,12 @@ priv layer StoppedClock: ProcessClock {
     fn used_ns() -> u64 { 0 }
 }
 
-priv layer OneFile(source: str): clok.ground.ProgramFiles {
+priv layer OneFile(source: str): clingore.ground.ProgramFiles {
     fn read(_path: str) -> Vec<u8> { std.bytes.of_str(source) }
     fn canonical(path: str) -> Option<str> { .Some(path.clone()) }
 }
 
-/// All that `clok run` prints for a program.
+/// All that `clingore run` prints for a program.
 fn output_of(source: str, options: str) -> str {
     let arguments: Vec<str> = ["/program.lp"]
     for option in options.split(" ") { if !option.is_empty() { arguments.push(option.clone()) } }
@@ -292,7 +292,7 @@ priv fn misses_stable_models(mut t: std.Tape) -> str {
 }
 
 test "the answer sets are the stable models, however they are searched" (seed: u64) {
-    clok.testing.assert_holds("misses stable models", seed, 400, misses_stable_models)
+    clingore.testing.assert_holds("misses stable models", seed, 400, misses_stable_models)
 }
 
 priv fn misses_optima(mut t: std.Tape) -> str {
@@ -309,13 +309,13 @@ priv fn misses_optima(mut t: std.Tape) -> str {
         best = std.num.min(best, cost)
         if cost == best { optima.push(model) }
     }
-    let strategy = clok.testing.one_of(mut t, STRATEGIES)
+    let strategy = clingore.testing.one_of(mut t, STRATEGIES)
     let options = program.safe_options("0 --opt-mode=optN --quiet=1 --opt-strategy=$strategy")
     difference(program.text(), options, listed(optima), answers(program.text(), options))
 }
 
 test "the optima are the stable models with the lowest cost, whatever the strategy" (seed: u64) {
-    clok.testing.assert_holds("misses optima", seed, 300, misses_optima)
+    clingore.testing.assert_holds("misses optima", seed, 300, misses_optima)
 }
 
 /// The rivals find different optima, but the one that is printed has to be one.
@@ -338,22 +338,22 @@ priv fn misses_optimum_in_race(mut t: std.Tape) -> str {
 }
 
 test "a race ends with a stable model of the lowest cost" (seed: u64) {
-    clok.testing.assert_holds("misses the optimum", seed, 300, misses_optimum_in_race)
+    clingore.testing.assert_holds("misses the optimum", seed, 300, misses_optimum_in_race)
 }
 
 priv fn misses_consequences(mut t: std.Tape) -> str {
     let program = random_program(mut t)
     let models = program.stable_models()
     if models.is_empty() { return "" }
-    let mode = clok.testing.one_of(mut t, ["brave", "cautious", "query"])
+    let mode = clingore.testing.one_of(mut t, ["brave", "cautious", "query"])
     let is_brave = mode == "brave"
     let consequences = models[0]
     for model in models { consequences = if is_brave { consequences | model } else { consequences & model } }
-    let race = clok.testing.one_of(mut t, ["", " --race-after=0 --parallel-mode=8"])
+    let race = clingore.testing.one_of(mut t, ["", " --race-after=0 --parallel-mode=8"])
     let options = program.safe_options("0 --enum-mode=$mode --quiet=1$race")
     difference(program.text(), options, names_of(consequences), answers(program.text(), options))
 }
 
 test "brave consequences hold in some stable model, cautious ones in all" (seed: u64) {
-    clok.testing.assert_holds("misses consequences", seed, 300, misses_consequences)
+    clingore.testing.assert_holds("misses consequences", seed, 300, misses_consequences)
 }

@@ -1,5 +1,5 @@
 /// The statements of a file so far, to find those that are there twice.
-namespace clok.lint
+namespace clingore.lint
 
 pub struct History {
     /// Where each different statement starts, in the order they come up.
@@ -18,7 +18,7 @@ pub fn History.clear(mut h: History) {
 }
 
 /// The line of the first statement with the same tokens. `None` when there is none yet, and this one is.
-pub fn History.line_of_earlier(mut h: History, source: [u8], tree: clok.syntax.Tree, statement: TokenRange) -> Option<u64> {
+pub fn History.line_of_earlier(mut h: History, source: [u8], tree: clingore.syntax.Tree, statement: TokenRange) -> Option<u64> {
     let starts = h.starts.view_of()
     let hash = hash_of_tokens(source, tree, statement.start, statement.end)
     let id = h.table.id_of(hash, { known => is_repeated(source, tree, statement, starts[known.to_u64()].to_u64()) }).to_u64()
@@ -30,12 +30,12 @@ pub fn History.line_of_earlier(mut h: History, source: [u8], tree: clok.syntax.T
 }
 
 /// The tokens of the earlier statement are long forgotten, so this reads the source.
-priv fn is_repeated(source: [u8], tree: clok.syntax.Tree, statement: TokenRange, earlier: u64) -> bool {
-    let comments: Vec<clok.syntax.Comment> = []
+priv fn is_repeated(source: [u8], tree: clingore.syntax.Tree, statement: TokenRange, earlier: u64) -> bool {
+    let comments: Vec<clingore.syntax.Comment> = []
     let at = earlier
     for index in statement.start..statement.end {
-        at = clok.syntax.scan_trivia(source, at, mut comments).end
-        let text = clok.syntax.text_of(source, tree.token(index).span)
+        at = clingore.syntax.scan_trivia(source, at, mut comments).end
+        let text = clingore.syntax.text_of(source, tree.token(index).span)
         if source.len() - at < text.len() || !std.bytes.eq(source[at..at + text.len()], text) { return false }
         at += text.len()
     }

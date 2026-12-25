@@ -3,7 +3,7 @@
 ///
 /// Every assumption has an entry with a weight. A set of assumptions that can not hold together is a core: the least of
 /// its weights is part of the costs for sure. New literals then count how much more of the core has to give way.
-namespace clok.solve
+namespace clingore.solve
 
 const REFERENCE_CORES: Reference = Reference { code: KIND_CORES }
 

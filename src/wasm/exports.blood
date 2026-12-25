@@ -1,9 +1,9 @@
 /// What JavaScript calls. It owns all memory that is passed, so nothing here has to be released.
-namespace clok.wasm
+namespace clingore.wasm
 
 /// Both write as much of the answer as `out` has room for, and return how long all of it is. The same
 /// question gets the same answer, so when `out` was too small, ask again with one that is not.
-@export("clok_format")
+@export("clingore_format")
 pub fn format_into(
     source: [u8], path: [u8], line_width: u32, indent_width: u32, indent_style: [u8], mut out: [u8],
 ) -> u32 {
@@ -11,7 +11,7 @@ pub fn format_into(
     write_answer(answer, mut out)
 }
 
-@export("clok_lint")
+@export("clingore_lint")
 pub fn lint_into(source: [u8], path: [u8], levels: [u8], is_whole_program: u32, mut out: [u8]) -> u32 {
     let answer = answer_lint(source, std.text.from_utf8_lossy(path), std.text.from_utf8_lossy(levels), is_whole_program != 0)
     write_answer(answer, mut out)

@@ -1,5 +1,5 @@
 /// One function per statement form, dispatched on the first token.
-namespace clok.syntax
+namespace clingore.syntax
 
 pub fn parse_statement(mut p: Parser, source: [u8]) fails { SyntaxError } {
     match p.kind {

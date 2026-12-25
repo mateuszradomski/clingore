@@ -1,5 +1,5 @@
 export interface SolveOptions {
-  /** Of `clok run`, which are those of clingo: `['0', '-c', 'n=3', '--time-limit=10']`. Default: none. */
+  /** Of `clingore run`, which are those of clingo: `['0', '-c', 'n=3', '--time-limit=10']`. Default: none. */
   arguments?: string[]
   /** What `#include` finds, by path. Nothing is read from the disk. */
   files?: Record<string, string | Uint8Array>
@@ -27,7 +27,7 @@ export interface SolveResult {
 
 /**
  * Looks for answer sets, for one unless `arguments` has another number (`'0'`: all). Blocks until it is done, so give
- * a `--time-limit`, or call it in a worker, when a program may take long. Throws a `ClokError` with the messages of
+ * a `--time-limit`, or call it in a worker, when a program may take long. Throws a `ClingoreError` with the messages of
  * clingo when the program or the arguments are wrong.
  */
 export function solve(source: string, options?: SolveOptions): SolveResult
@@ -47,5 +47,5 @@ export interface RunResult {
   messages: string
 }
 
-/** The command `clok run` with these arguments. Wrong arguments only show in the result. */
+/** The command `clingore run` with these arguments. Wrong arguments only show in the result. */
 export function run(args: string[], options?: RunOptions): RunResult

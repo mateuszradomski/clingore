@@ -1,5 +1,5 @@
 /// Averages of the last samples, for restarts that depend on how the search goes.
-namespace clok.solve
+namespace clingore.solve
 
 /// The mean of the window, or of all samples if that is 0.
 pub const AVERAGE_SIMPLE: u32 = 0

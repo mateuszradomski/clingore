@@ -1,5 +1,5 @@
 /// Numbers as `printf` writes them. Small, because the library's own formatting of floating-point numbers is not.
-namespace clok.run
+namespace clingore.run
 
 /// Pads what `out` has from `start` on with spaces before it.
 pub fn pad_left(mut out: std.bytes.Bytes, start: u64, width: u64) {

@@ -1,6 +1,6 @@
 /// Tests of the rules about how a statement is built. What they say about clingo was compared with clingo
 /// 5.8.3, on these examples and on random programs.
-namespace clok.lint
+namespace clingore.lint
 
 /// What only this rule finds, as `line:text`.
 priv fn found_by(rule: str, source: str) -> str {
@@ -8,8 +8,8 @@ priv fn found_by(rule: str, source: str) -> str {
     for diagnostic in lint(source, only([(rule.clone(), .Warn)]), [], []) {
         assert diagnostic.category == "lint/$rule"
         if output.len() > 0 { output.push(", ") }
-        let line = clok.syntax.line_number_of(source, diagnostic.span.start)
-        output.push("$line:${std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span))}")
+        let line = clingore.syntax.line_number_of(source, diagnostic.span.start)
+        output.push("$line:${std.text.from_utf8_lossy(clingore.syntax.text_of(source, diagnostic.span))}")
     }
     output
 }
@@ -176,8 +176,8 @@ test "a declaration that nothing needs" {
 }
 
 test "suppressions work for rules about statements" {
-    assert_found("circularRule", "", ["% clok-ignore lint/circularRule: why\np :- p."])
-    let unneeded = lint("% clok-ignore lint/circularRule: why\np :- q.", only([("circularRule", .Warn)]), [], [])
+    assert_found("circularRule", "", ["% clingore-ignore lint/circularRule: why\np :- p."])
+    let unneeded = lint("% clingore-ignore lint/circularRule: why\np :- q.", only([("circularRule", .Warn)]), [], [])
     assert unneeded.len() == 1
     assert unneeded[0].category == "suppression"
 }

@@ -1,5 +1,5 @@
 /// Brings simplified statements into the form that is grounded.
-namespace clok.ground
+namespace clingore.ground
 
 priv fn Terms.level_zero(mut terms: Terms, term: TermId) -> TermId {
     let rebuild = Rebuild.from_term(term)

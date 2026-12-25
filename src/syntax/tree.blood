@@ -1,7 +1,7 @@
 /// A lossless syntax tree. Tokens, comments and nodes live in three flat arrays, so walking,
 /// linting and formatting are loops over indices. Whitespace is never stored: it is what lies
 /// between two spans.
-namespace clok.syntax
+namespace clingore.syntax
 
 /// "No node": a parent of the root, or the end of a child list.
 pub const NONE: u32 = 0xFFFF_FFFF

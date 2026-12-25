@@ -1,8 +1,8 @@
 /// Terms that clingo cannot calculate, and intervals with nothing in them.
-namespace clok.lint
+namespace clingore.lint
 
 /// Whether the statement in the tree calculates anything. The nodes need no links for this.
-pub fn has_calculation(tree: clok.syntax.Tree) -> bool {
+pub fn has_calculation(tree: clingore.syntax.Tree) -> bool {
     for extent in tree.extents {
         if extent.kind is .BinaryTerm | .UnaryTerm | .IntervalTerm | .AbsoluteTerm { return true }
     }
@@ -10,7 +10,7 @@ pub fn has_calculation(tree: clok.syntax.Tree) -> bool {
 }
 
 /// Whether this is what makes a calculation impossible: the `"a"` in `"a" + 1`, or the 0 in `X / 0`.
-pub fn is_impossible_operand(source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+pub fn is_impossible_operand(source: [u8], tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> bool {
     if is_never_number(tree, node) { return is_calculated_with(tree, node) }
     if !(node.kind is .ConstantTerm) || !is_zero(source, tree, node) { return false }
     let operation = tree.node(node.parent)
@@ -21,7 +21,7 @@ pub fn is_impossible_operand(source: [u8], tree: clok.syntax.Tree, node: clok.sy
 }
 
 /// Looks through brackets, because `("a") + 1` is the same as `"a" + 1`.
-pub fn is_calculated_with(tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+pub fn is_calculated_with(tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> bool {
     let inner = node
     while true {
         let outer = tree.node(inner.parent)
@@ -35,7 +35,7 @@ pub fn is_calculated_with(tree: clok.syntax.Tree, node: clok.syntax.Node) -> boo
                 let brackets = tree.node(outer.parent)
                 if !(brackets.kind is .TupleTerm | .AbsoluteTerm) { return false }
                 // With `;` there are other terms to calculate with, and with `,` it is a tuple.
-                let is_only = brackets.token_start + 1 == outer.token_start && outer.next_sibling == clok.syntax.NONE
+                let is_only = brackets.token_start + 1 == outer.token_start && outer.next_sibling == clingore.syntax.NONE
                 if !is_only || !is_single_term(tree, outer) { return false }
             }
             .TupleTerm => ()
@@ -47,7 +47,7 @@ pub fn is_calculated_with(tree: clok.syntax.Tree, node: clok.syntax.Node) -> boo
 }
 
 /// `5..1`. Only for plain numbers.
-pub fn is_backwards_interval(source: [u8], tree: clok.syntax.Tree, node: clok.syntax.Node) -> bool {
+pub fn is_backwards_interval(source: [u8], tree: clingore.syntax.Tree, node: clingore.syntax.Node) -> bool {
     if !(node.kind is .IntervalTerm) { return false }
     let low = tree.node(node.first_child)
     let .Some(first) = number_of(source, tree, low) else { return false }
@@ -56,12 +56,12 @@ pub fn is_backwards_interval(source: [u8], tree: clok.syntax.Tree, node: clok.sy
 }
 
 /// `None` for a number that is hexadecimal or too large, and for all that is not a number.
-priv fn number_of(source: [u8], tree: clok.syntax.Tree, term: clok.syntax.Node) -> Option<i64> {
+priv fn number_of(source: [u8], tree: clingore.syntax.Tree, term: clingore.syntax.Node) -> Option<i64> {
     let token = tree.token(term.token_end - 1)
     let length = term.token_end - term.token_start
     let is_negative = length == 2 && tree.token(term.token_start).kind is .Minus
     if !(token.kind is .Number) || (length != 1 && !is_negative) { return .None }
-    let value: Option<i64> = try std.num.parse_i64(std.text.from_utf8_lossy(clok.syntax.text_of(source, token.span)))
+    let value: Option<i64> = try std.num.parse_i64(std.text.from_utf8_lossy(clingore.syntax.text_of(source, token.span)))
     let .Some(number) = value else { return .None }
     .Some(if is_negative { -number } else { number })
 }

@@ -1,6 +1,6 @@
 /// Grounds a program step by step: which blocks a step has, what it knows from earlier steps, and what it says about atoms
 /// that nothing derives.
-namespace clok.ground
+namespace clingore.ground
 
 /// A block of the program with values for its parameters.
 pub struct Part {
@@ -84,14 +84,14 @@ pub fn Session.ground(mut session: Session, parts: [Part]) -> Failure {
 pub fn Session.end_step(mut session: Session) { session.grounder.output.end_step() }
 
 /// Gives an external atom a value. An atom that is not in the program does not get one.
-pub fn Session.assign_external(mut session: Session, symbol: Symbol, value: clok.program.ExternalValue) {
+pub fn Session.assign_external(mut session: Session, symbol: Symbol, value: clingore.program.ExternalValue) {
     let offset = session.grounder.domains.table.find(symbol)
     if offset == OFFSET_NONE { return }
     let signature = session.grounder.context.symbols.signature(symbol)
     let .Some(domain) = session.grounder.domains.find_predicate(signature) else { return }
     let atom = session.grounder.domains.items[domain.to_u64()].atoms[offset.to_u64()]
     if !atom.is_defined() || atom.number == 0 { return }
-    session.grounder.output.program.externals.push(clok.program.External { atom: atom.number - 1, value })
+    session.grounder.output.program.externals.push(clingore.program.External { atom: atom.number - 1, value })
     session.grounder.output.program.sequence.push(.External)
 }
 
@@ -165,7 +165,7 @@ priv fn Session.report_unknown_atoms(mut session: Session) {
         session.reported_places.push(location)
         unknown.push(term)
     }
-    clok.sort.sort_by(mut unknown, |left, right| session.grounder.context.messages.compare_locations(
+    clingore.sort.sort_by(mut unknown, |left, right| session.grounder.context.messages.compare_locations(
         session.grounder.context.terms.location(left), session.grounder.context.terms.location(right)
     ))
     for term in unknown {

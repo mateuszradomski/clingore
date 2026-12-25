@@ -1,7 +1,7 @@
 /// Writes a ground program in the old format of smodels, which has no weak constraints with priorities, no conditions of
 /// shown terms and no theories: what it can not say becomes rules, or is refused. A port of a part of libpotassco,
 /// Copyright (c) 2016-2017 Benjamin Kaufmann, MIT License.
-namespace clok.ground
+namespace clingore.ground
 
 /// The program has something that the format does not.
 pub struct UnsupportedOutput {
@@ -18,7 +18,7 @@ priv struct SmodelsAtom {
     number: i64 = 0
     is_head: bool = false
     is_shown: bool = false
-    external: clok.program.ExternalValue = .Free
+    external: clingore.program.ExternalValue = .Free
 }
 
 priv struct SmodelsName {
@@ -28,18 +28,18 @@ priv struct SmodelsName {
 
 @derive(Copy)
 priv struct SmodelsHeuristic {
-    heuristic: clok.program.Heuristic
+    heuristic: clingore.program.Heuristic
     condition: i64
 }
 
 pub struct SmodelsWriter {
     pub out: std.bytes.Bytes
-    priv cursor: clok.program.StatementCursor
+    priv cursor: clingore.program.StatementCursor
     priv is_incremental: bool
     priv atoms: Vec<SmodelsAtom>
     priv next_number: i64
     /// By priority.
-    priv minimizes: Vec<(i32, Vec<clok.program.WeightedLiteral>)>
+    priv minimizes: Vec<(i32, Vec<clingore.program.WeightedLiteral>)>
     priv externals: Vec<u32>
     priv heuristics: Vec<SmodelsHeuristic>
     priv names: Vec<SmodelsName>
@@ -51,7 +51,7 @@ pub struct SmodelsWriter {
 
 pub fn SmodelsWriter.new(is_incremental: bool) -> SmodelsWriter {
     SmodelsWriter {
-        out: std.bytes.Bytes.new(), cursor: clok.program.StatementCursor.new(), is_incremental, atoms: []
+        out: std.bytes.Bytes.new(), cursor: clingore.program.StatementCursor.new(), is_incremental, atoms: []
         next_number: 2, minimizes: [], externals: [], heuristics: [], names: [], first_names: Map.new(), first_name_texts: []
     }
 }
@@ -70,7 +70,7 @@ priv fn SmodelsWriter.place_of(mut writer: SmodelsWriter, atom: u32) -> u64 {
 }
 
 priv fn SmodelsWriter.literal_of(mut writer: SmodelsWriter, literal: i32) -> i64 {
-    let number = writer.atoms[writer.place_of(clok.program.atom_of(literal))].number
+    let number = writer.atoms[writer.place_of(clingore.program.atom_of(literal))].number
     if literal < 0 { -number } else { number }
 }
 
@@ -121,7 +121,7 @@ priv fn SmodelsWriter.weights_of(mut writer: SmodelsWriter, literals: [i64], wei
     for i in 0..literals.len() { if literals[i] >= 0 { writer.number(weights[i].to_i64()) } }
 }
 
-priv fn SmodelsWriter.rule(mut writer: SmodelsWriter, program: clok.program.Program, rule: clok.program.Rule) {
+priv fn SmodelsWriter.rule(mut writer: SmodelsWriter, program: clingore.program.Program, rule: clingore.program.Rule) {
     let is_choice = rule.head_kind is .Choice
     if is_choice && rule.head.len() == 0 { return }
     let heads: Vec<i64> = []
@@ -176,14 +176,14 @@ priv fn SmodelsWriter.add_name(mut writer: SmodelsWriter, number: i64, name: [u8
 }
 
 /// Collects them, as each priority is one statement.
-priv fn SmodelsWriter.minimize(mut writer: SmodelsWriter, program: clok.program.Program, minimize: clok.program.Minimize) {
+priv fn SmodelsWriter.minimize(mut writer: SmodelsWriter, program: clingore.program.Program, minimize: clingore.program.Minimize) {
     let position: u64 = 0
     while position < writer.minimizes.len() && writer.minimizes[position].0 != minimize.priority { position += 1 }
     if position == writer.minimizes.len() { writer.minimizes.push((minimize.priority, [])) }
     for weighted in program.weighted_of(minimize.literals) {
         let added = weighted
         if weighted.weight < 0 {
-            added = clok.program.WeightedLiteral { literal: -weighted.literal, weight: 0i32.wrapping_sub(weighted.weight) }
+            added = clingore.program.WeightedLiteral { literal: -weighted.literal, weight: 0i32.wrapping_sub(weighted.weight) }
         }
         writer.minimizes[position].1.push(added)
     }
@@ -191,8 +191,8 @@ priv fn SmodelsWriter.minimize(mut writer: SmodelsWriter, program: clok.program.
 
 priv fn SmodelsWriter.statement(
     mut writer: SmodelsWriter
-    program: clok.program.Program
-    placed: clok.program.PlacedStatement
+    program: clingore.program.Program
+    placed: clingore.program.PlacedStatement
 ) fails { UnsupportedOutput } {
     let index = placed.index
     match placed.statement {
@@ -228,7 +228,7 @@ priv fn SmodelsWriter.statement(
 /// Writes what is new since the last step.
 pub fn SmodelsWriter.write_step(
     mut writer: SmodelsWriter
-    program: clok.program.Program
+    program: clingore.program.Program
 ) fails { UnsupportedOutput } {
     if writer.is_incremental { writer.out.push_str("90 0\n") }
     while writer.cursor.next(program) is .Some(placed) { writer.statement(program, placed)? }
@@ -241,7 +241,7 @@ pub fn SmodelsWriter.write_step(
 
 priv fn SmodelsWriter.flush_minimizes(mut writer: SmodelsWriter) {
     let minimizes = std.mem.take(mut writer.minimizes)
-    clok.sort.sort_by(mut minimizes, |left, right| left.0.cmp(right.0))
+    clingore.sort.sort_by(mut minimizes, |left, right| left.0.cmp(right.0))
     for minimize in minimizes {
         let literals: Vec<i64> = []
         let weights: Vec<i32> = []
@@ -304,6 +304,6 @@ priv fn SmodelsWriter.flush_names(mut writer: SmodelsWriter) {
         writer.name_line(item.condition, text)
     }
     let names = std.mem.take(mut writer.names)
-    clok.sort.sort_by(mut names, |left, right| left.number.cmp(right.number))
+    clingore.sort.sort_by(mut names, |left, right| left.number.cmp(right.number))
     for item in names { writer.name_line(item.number, item.name) }
 }

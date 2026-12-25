@@ -1,5 +1,5 @@
 /// Literals of the ground program, and the sets of tuples and of clauses that are made of them.
-namespace clok.ground
+namespace clingore.ground
 
 /// The kind of atom that a literal is about. The order decides about the order of literals.
 pub const ATOM_BODY_AGGREGATE: u64 = 0
@@ -159,7 +159,7 @@ priv fn SizeClass.grow(mut class: SizeClass) {
 /// Sorts literals and drops those that are there twice.
 pub fn sort_literals(mut literals: Vec<u64>) {
     if literals.len() < 2 { return }
-    clok.sort.sort_numbers(mut literals)
+    clingore.sort.sort_numbers(mut literals)
     let count: u64 = 1
     for i in 1..literals.len() {
         if literals[i] == literals[count - 1] { continue }

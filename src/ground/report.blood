@@ -1,5 +1,5 @@
 /// What the statements do with each instance of their bodies.
-namespace clok.ground
+namespace clingore.ground
 
 /// A literal of an instance as it is in the output. One that is left out has no literal and holds.
 @derive(Copy)
@@ -167,7 +167,7 @@ priv fn Symbols.signature_or_none(symbols: Symbols, symbol: Symbol) -> Signature
     }
 }
 
-priv fn external_value(text: [u8]) -> Option<clok.program.ExternalValue> {
+priv fn external_value(text: [u8]) -> Option<clingore.program.ExternalValue> {
     if std.bytes.eq(text, std.bytes.of_str("false")) { return .Some(.False) }
     if std.bytes.eq(text, std.bytes.of_str("true")) { return .Some(.True) }
     if std.bytes.eq(text, std.bytes.of_str("free")) { return .Some(.Free) }
@@ -242,7 +242,7 @@ priv fn Grounder.report_projection(mut grounder: Grounder, statement: u64) {
     grounder.output.add_projection(mut grounder.domains, grounder.context.symbols, atom)
 }
 
-priv fn heuristic_modifier(text: [u8]) -> Option<clok.program.HeuristicModifier> {
+priv fn heuristic_modifier(text: [u8]) -> Option<clingore.program.HeuristicModifier> {
     if std.bytes.eq(text, std.bytes.of_str("level")) { return .Some(.Level) }
     if std.bytes.eq(text, std.bytes.of_str("sign")) { return .Some(.Sign) }
     if std.bytes.eq(text, std.bytes.of_str("factor")) { return .Some(.Factor) }
@@ -265,7 +265,7 @@ priv fn Grounder.report_heuristic(mut grounder: Grounder, statement: u64) {
         return
     }
     let kind = grounder.value(grounder.program.statements[statement].codes[3])
-    let found: Option<clok.program.HeuristicModifier> = .None
+    let found: Option<clingore.program.HeuristicModifier> = .None
     if !kind.is_undefined() { found = heuristic_modifier(grounder.context.symbols.constant_text(kind)) }
     let .Some(modifier) = found else {
         grounder.report_ignored(statement, 3, "heuristic directive ignored")

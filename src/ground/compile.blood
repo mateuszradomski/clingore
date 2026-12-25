@@ -1,5 +1,5 @@
 /// Turns terms into what `Evaluator` runs.
-namespace clok.ground
+namespace clingore.ground
 
 /// The slots of the variables of one ground statement.
 pub struct Slots {

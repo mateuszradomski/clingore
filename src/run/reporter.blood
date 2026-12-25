@@ -1,6 +1,6 @@
-/// What `clok run` prints. The format is that of clingo 5.8.0, to the byte.
+/// What `clingore run` prints. The format is that of clingo 5.8.0, to the byte.
 /// A port of the output of clasp, Copyright (c) 2009-2024 Benjamin Kaufmann, MIT License.
-namespace clok.run
+namespace clingore.run
 
 pub const FORMAT_TEXT: u32 = 0
 pub const FORMAT_COMPETITION: u32 = 1
@@ -38,7 +38,7 @@ pub struct Reporter {
     is_solving: bool = false
     json: JsonState
     /// What the names of outputs that are symbols refer to.
-    pub symbols: clok.ground.Symbols
+    pub symbols: clingore.ground.Symbols
 }
 
 /// Why the search ended early.
@@ -85,7 +85,7 @@ pub fn Reporter.new(options: ReportOptions) -> Reporter {
         kept.atom_suffix = "."
     }
     if kept.format == FORMAT_JSON { kept.verbosity = std.num.min(kept.verbosity, 1) }
-    Reporter { options: kept, out: std.bytes.Bytes.new(), json: JsonState {}, symbols: clok.ground.Symbols.new() }
+    Reporter { options: kept, out: std.bytes.Bytes.new(), json: JsonState {}, symbols: clingore.ground.Symbols.new() }
 }
 
 fn Reporter.comment(mut reporter: Reporter, verbosity: u32) -> bool {
@@ -154,7 +154,7 @@ pub fn Reporter.begin_search(mut reporter: Reporter) {
 }
 
 /// A new answer.
-pub fn Reporter.model(mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program) {
+pub fn Reporter.model(mut reporter: Reporter, solving: clingore.solve.Solving, ground: clingore.program.Program) {
     if reporter.options.format == FORMAT_NONE { return }
     let has_consequences = solving.has_consequences()
     let is_best = (solving.solver.enumeration.is_optimal && !has_consequences) || solving.solver.enumeration.is_definite
@@ -169,7 +169,7 @@ pub fn Reporter.model(mut reporter: Reporter, solving: clok.solve.Solving, groun
     reporter.is_last_pending = !is_best && waits
 }
 
-fn Reporter.push_model(mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program, level: u32) {
+fn Reporter.push_model(mut reporter: Reporter, solving: clingore.solve.Solving, ground: clingore.program.Program, level: u32) {
     let shows_atoms = reporter.options.models <= level
     let shows_costs = reporter.options.costs <= level
     if reporter.options.format == FORMAT_JSON {
@@ -187,7 +187,7 @@ fn Reporter.push_model(mut reporter: Reporter, solving: clok.solve.Solving, grou
     if shows_costs { reporter.push_quality(solving) }
 }
 
-fn Reporter.push_atoms(mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program) {
+fn Reporter.push_atoms(mut reporter: Reporter, solving: clingore.solve.Solving, ground: clingore.program.Program) {
     if reporter.options.format == FORMAT_COMPETITION { reporter.out.push_str("ANSWER\n") }
     let is_first = true
     for output in solving.problem.facts { reporter.push_atom(ground, output, mut is_first) }
@@ -207,25 +207,25 @@ fn Reporter.push_atoms(mut reporter: Reporter, solving: clok.solve.Solving, grou
     reporter.out.push_byte('\n')
 }
 
-fn clok.solve.Solving.is_split(solving: clok.solve.Solving) -> bool {
-    solving.has_consequences() && solving.solver.enumeration.options.mode != clok.solve.ENUMERATE_BRAVE
+fn clingore.solve.Solving.is_split(solving: clingore.solve.Solving) -> bool {
+    solving.has_consequences() && solving.solver.enumeration.options.mode != clingore.solve.ENUMERATE_BRAVE
         && !solving.solver.enumeration.is_definite
 }
 
 @inline
-fn Reporter.push_atom(mut reporter: Reporter, ground: clok.program.Program, output: u32, mut is_first: bool) {
+fn Reporter.push_atom(mut reporter: Reporter, ground: clingore.program.Program, output: u32, mut is_first: bool) {
     if !is_first { reporter.out.push_byte(reporter.options.separator) }
     is_first = false
     reporter.out.push_str(reporter.options.atom_prefix)
     match ground.outputs[output].name {
         .Text(range) => reporter.out.push_bytes(ground.text_of(range))
-        .Symbol { bits, .. } => reporter.symbols.push_symbol(mut reporter.out, clok.ground.Symbol { bits })
+        .Symbol { bits, .. } => reporter.symbols.push_symbol(mut reporter.out, clingore.ground.Symbol { bits })
     }
     reporter.out.push_str(reporter.options.atom_suffix)
 }
 
 /// Costs, and how many consequences there are.
-fn Reporter.push_quality(mut reporter: Reporter, solving: clok.solve.Solving) {
+fn Reporter.push_quality(mut reporter: Reporter, solving: clingore.solve.Solving) {
     if solving.has_consequences() {
         let count = count_consequences(solving)
         reporter.push_comment_prefix()
@@ -251,12 +251,12 @@ struct ConsequenceCount {
     open: u64 = 0
 }
 
-fn ConsequenceCount.count(mut count: ConsequenceCount, solving: clok.solve.Solving, literal: clok.solve.Literal) {
+fn ConsequenceCount.count(mut count: ConsequenceCount, solving: clingore.solve.Solving, literal: clingore.solve.Literal) {
     if solving.is_certain(literal) { count.certain += 1 }
     if solving.is_open(literal) && !solving.solver.enumeration.is_definite { count.open += 1 }
 }
 
-fn count_consequences(solving: clok.solve.Solving) -> ConsequenceCount {
+fn count_consequences(solving: clingore.solve.Solving) -> ConsequenceCount {
     let count = ConsequenceCount {}
     if solving.is_projection_explicit {
         for literal in solving.problem.projections { count.count(solving, literal) }
@@ -268,11 +268,11 @@ fn count_consequences(solving: clok.solve.Solving) -> ConsequenceCount {
 }
 
 /// The search went on without a model, but knows more about the optimum or the consequences.
-pub fn Reporter.progress(mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program, is_updated: bool) {
+pub fn Reporter.progress(mut reporter: Reporter, solving: clingore.solve.Solving, ground: clingore.program.Program, is_updated: bool) {
     if reporter.options.format == FORMAT_NONE { return }
     reporter.is_updated = reporter.is_updated || is_updated
     if reporter.options.costs != PRINT_ALL { return }
-    let has_bound = solving.solver.is_optimizing() && solving.solver.lower_bound != clok.solve.I64_MIN
+    let has_bound = solving.solver.is_optimizing() && solving.solver.lower_bound != clingore.solve.I64_MIN
     if reporter.options.format == FORMAT_JSON {
         if has_bound { reporter.push_json_bound(solving) }
         return
@@ -281,7 +281,7 @@ pub fn Reporter.progress(mut reporter: Reporter, solving: clok.solve.Solving, gr
     if solving.models_len > 0 && is_updated { reporter.push_quality(solving) }
 }
 
-fn Reporter.push_bound(mut reporter: Reporter, solving: clok.solve.Solving) {
+fn Reporter.push_bound(mut reporter: Reporter, solving: clingore.solve.Solving) {
     reporter.push_comment_prefix()
     reporter.out.push_str("Progression : ")
     let level = solving.solver.lower_level
@@ -322,7 +322,7 @@ fn digits_len(value: i64) -> u64 {
 }
 
 pub fn Reporter.end_call(
-    mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program, summary: CallSummary
+    mut reporter: Reporter, solving: clingore.solve.Solving, ground: clingore.program.Program, summary: CallSummary
 ) {
     if reporter.options.format == FORMAT_NONE { return }
     let is_text = reporter.options.format != FORMAT_JSON
@@ -343,7 +343,7 @@ pub fn Reporter.end_call(
 }
 
 /// After the last call. `last` is what it did, and `total` all of them.
-pub fn Reporter.end(mut reporter: Reporter, solving: clok.solve.Solving, last: CallSummary, total: CallSummary) {
+pub fn Reporter.end(mut reporter: Reporter, solving: clingore.solve.Solving, last: CallSummary, total: CallSummary) {
     if reporter.options.format == FORMAT_NONE { return }
     if reporter.options.calls == PRINT_LAST {
         reporter.push_summary(solving, last, false)
@@ -354,7 +354,7 @@ pub fn Reporter.end(mut reporter: Reporter, solving: clok.solve.Solving, last: C
     if reporter.options.format == FORMAT_JSON { reporter.end_json() }
 }
 
-fn Reporter.push_summary(mut reporter: Reporter, solving: clok.solve.Solving, summary: CallSummary, is_final: bool) {
+fn Reporter.push_summary(mut reporter: Reporter, solving: clingore.solve.Solving, summary: CallSummary, is_final: bool) {
     if reporter.options.format == FORMAT_JSON { return reporter.push_json_summary(solving, summary, is_final) }
     if is_final && reporter.options.calls != PRINT_NONE && reporter.comment(1) { reporter.out.push_str("$FINAL_ROW\n") }
     let result = result_text(reporter.options.format, solving, summary)
@@ -369,7 +369,7 @@ fn Reporter.push_summary(mut reporter: Reporter, solving: clok.solve.Solving, su
     let more = if summary.is_exhausted { "" } else { "+" }
     reporter.push_key("Models")
     reporter.out.push_str("${summary.models_len}$more\n")
-    if summary.result == clok.solve.RESULT_SATISFIABLE { reporter.push_answer_summary(solving, summary, more) }
+    if summary.result == clingore.solve.RESULT_SATISFIABLE { reporter.push_answer_summary(solving, summary, more) }
     if solving.has_lower_bound() && !solving.is_optimum() { reporter.push_bounds(solving) }
     if is_final {
         reporter.push_key("Calls")
@@ -378,12 +378,12 @@ fn Reporter.push_summary(mut reporter: Reporter, solving: clok.solve.Solving, su
     reporter.push_times(summary)
 }
 
-fn result_text(format: u32, solving: clok.solve.Solving, summary: CallSummary) -> str {
+fn result_text(format: u32, solving: clingore.solve.Solving, summary: CallSummary) -> str {
     let is_competition = format == FORMAT_COMPETITION
-    if summary.result == clok.solve.RESULT_UNSATISFIABLE {
+    if summary.result == clingore.solve.RESULT_UNSATISFIABLE {
         return if is_competition { "INCONSISTENT" } else { "UNSATISFIABLE" }
     }
-    if summary.result != clok.solve.RESULT_SATISFIABLE { return "UNKNOWN" }
+    if summary.result != clingore.solve.RESULT_SATISFIABLE { return "UNKNOWN" }
     if solving.is_optimum() { return if is_competition { "OPTIMUM" } else { "OPTIMUM FOUND" } }
     if is_competition { "" } else { "SATISFIABLE" }
 }
@@ -397,10 +397,10 @@ fn Reporter.push_key(mut reporter: Reporter, key: str) {
     reporter.out.push_str(": ")
 }
 
-fn Reporter.push_answer_summary(mut reporter: Reporter, solving: clok.solve.Solving, summary: CallSummary, more: str) {
+fn Reporter.push_answer_summary(mut reporter: Reporter, solving: clingore.solve.Solving, summary: CallSummary, more: str) {
     let has_consequences = solving.has_consequences()
     if has_consequences {
-        let is_brave = solving.solver.enumeration.options.mode == clok.solve.ENUMERATE_BRAVE
+        let is_brave = solving.solver.enumeration.options.mode == clingore.solve.ENUMERATE_BRAVE
         reporter.push_key(if is_brave { "  Brave" } else { "  Cautious" })
         reporter.out.push_str(if summary.is_exhausted { "yes\n" } else { "unknown\n" })
     }
@@ -425,7 +425,7 @@ fn Reporter.push_answer_summary(mut reporter: Reporter, solving: clok.solve.Solv
     reporter.out.push_str("${count_consequences(solving).certain}$more\n")
 }
 
-fn Reporter.push_bounds(mut reporter: Reporter, solving: clok.solve.Solving) {
+fn Reporter.push_bounds(mut reporter: Reporter, solving: clingore.solve.Solving) {
     reporter.push_key("Bounds")
     let lower = solving.lower_bounds()
     for i in 0..lower.len() {

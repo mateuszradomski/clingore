@@ -1,5 +1,5 @@
 /// Writes a program as `aspif`, in the order in which its statements were made.
-namespace clok.program
+namespace clingore.program
 
 pub struct AspifWriter {
     pub out: std.bytes.Bytes

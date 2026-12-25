@@ -1,6 +1,6 @@
 /// `--tester`: options for the solvers that test components with head cycles.
 /// A port of the option parser of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
-namespace clok.run
+namespace clingore.run
 
 fn RunOptions.parse_tester_options(mut options: RunOptions, text: str) fails { UsageError } {
     let line = CommandLine { arguments: split_words(text), given: [], is_tester: true }

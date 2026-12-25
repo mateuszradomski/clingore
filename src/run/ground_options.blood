@@ -1,5 +1,5 @@
 /// The options of gringo.
-namespace clok.run
+namespace clingore.run
 
 /// Whether the value is valid.
 fn RunOptions.apply_ground_option(mut options: RunOptions, name: str, value: str) -> bool {

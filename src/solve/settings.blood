@@ -1,5 +1,5 @@
 /// What clasp calls the configuration of a solver: strategies that cost or save time, but never change an answer.
-namespace clok.solve
+namespace clingore.solve
 
 pub const SCHEDULE_GEOMETRIC: u32 = 0
 pub const SCHEDULE_ARITHMETIC: u32 = 1

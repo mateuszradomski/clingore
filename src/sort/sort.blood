@@ -1,6 +1,6 @@
-/// Sorting for all of clok. The sort of `std` is a copy of everything for each type and comparison, 15 KB each time.
-/// Here only what moves the items is, and the rest sorts their positions.
-namespace clok.sort
+/// Sorting for all of clingore. The sort of `std` is a copy of everything for each type and comparison, 15 KB each
+/// time. Here only what moves the items is, and the rest sorts their positions.
+namespace clingore.sort
 
 /// Up to here moving the items one by one is faster, and allocates nothing.
 priv const INSERTION_LEN_MAX: u64 = 16

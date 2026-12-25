@@ -1,5 +1,5 @@
-/// What the command line of `clok run` asks for.
-namespace clok.run
+/// What the command line of `clingore run` asks for.
+namespace clingore.run
 
 pub const MODE_CLINGO: u32 = 0
 /// Reads a ground program instead of grounding one.
@@ -10,11 +10,11 @@ pub const MODE_GRINGO: u32 = 2
 pub struct RunOptions {
     pub mode: u32 = MODE_CLINGO
     pub report: ReportOptions = ReportOptions {}
-    pub ground: clok.ground.GroundOptions
+    pub ground: clingore.ground.GroundOptions
     /// `--text` or `--output` was given, which only grounds.
     is_text_given: bool = false
     is_output_given: bool = false
-    pub solve: clok.solve.Options
+    pub solve: clingore.solve.Options
     /// Files to read, `-` is the standard input, as is no file at all.
     pub inputs: Vec<str>
     /// 0 is no limit.
@@ -33,7 +33,7 @@ pub struct RunOptions {
     ignored: Vec<str>
     /// `--legacy`: every step like clasp.
     pub is_legacy: bool = false
-    /// How many searches may run at once. 0 leaves it to clok.
+    /// How many searches may run at once. 0 leaves it to clingore.
     pub threads: u32 = 0
     /// Whether other strategies may join, and the command line for them.
     can_race: bool = false
@@ -43,7 +43,7 @@ pub struct RunOptions {
 
 fn RunOptions.new() -> RunOptions {
     RunOptions {
-        ground: clok.ground.GroundOptions {}, solve: clok.solve.Options.new(), inputs: [], warnings: [], ignored: [], arguments: []
+        ground: clingore.ground.GroundOptions {}, solve: clingore.solve.Options.new(), inputs: [], warnings: [], ignored: [], arguments: []
     }
 }
 
@@ -146,7 +146,7 @@ fn RunOptions.apply_application_option(mut options: RunOptions, name: str, value
             return true
         }
         "compute" => {
-            let literal = std.num.parse_i64(value) ?? clok.solve.I64_MIN
+            let literal = std.num.parse_i64(value) ?? clingore.solve.I64_MIN
             if literal <= std.i32.MIN.to_i64() || literal > std.i32.MAX.to_i64() { return false }
             options.computed_literal = literal.to_i32()
             return true
@@ -154,7 +154,7 @@ fn RunOptions.apply_application_option(mut options: RunOptions, name: str, value
         "mode" => { options.mode = cursor.next_name("clingo,clasp,gringo") }
         "legacy" => return apply_flag(value, mut options.is_legacy)
         "race-after" => {
-            let work = std.num.parse_u64(value) ?? clok.solve.U64_MAX
+            let work = std.num.parse_u64(value) ?? clingore.solve.U64_MAX
             if work > WORK_BEFORE_RACE_MAX { return false }
             options.work_before_race = work
             return true

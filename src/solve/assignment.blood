@@ -1,5 +1,5 @@
 /// Which variables have which value, since when and why.
-namespace clok.solve
+namespace clingore.solve
 
 /// In the low four bits of `Assignment.assigned`: the value, and which literals conflict analysis has seen.
 const SEEN_BOTH: u32 = 12

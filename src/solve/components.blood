@@ -1,5 +1,5 @@
 /// Cycles of the logic program, and disjunctions: whether they can be shifted into normal rules depends on cycles.
-namespace clok.solve
+namespace clingore.solve
 
 // Pass 1: strongly connected components, after Tarjan, without recursion.
 
@@ -393,7 +393,7 @@ fn LogicProgram.add_non_hcf_component(mut program: LogicProgram, component: u32)
         if other == component { return }
     }
     program.non_hcf_components.push(component)
-    clok.sort.sort_indices(mut program.non_hcf_components)
+    clingore.sort.sort_indices(mut program.non_hcf_components)
 }
 
 /// A goal that is true if one of the bodies is: `literal` is the literal of the disjunction.

@@ -1,5 +1,5 @@
 /// A variable that nothing gives a value, which clingo refuses.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn unsafe_variable() -> Rule {
     Rule {

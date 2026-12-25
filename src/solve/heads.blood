@@ -1,5 +1,5 @@
 /// Atoms and disjunctions: what supports them, and what their value says about bodies.
-namespace clok.solve
+namespace clingore.solve
 
 fn LogicProgram.push_support(mut program: LogicProgram, head: Edge, support: Edge) {
     if head.is_atom() {
@@ -303,7 +303,7 @@ fn LogicProgram.new_disjunction(mut program: LogicProgram, atoms: Vec<u32>) -> u
     let disjunction = program.disjunctions.len().to_u32()
     assert disjunction < NODE_NONE
     let sorted = atoms.clone()
-    clok.sort.sort_indices(mut sorted)
+    clingore.sort.sort_indices(mut sorted)
     let atoms_start = program.disjunction_atoms.len().to_u32()
     for atom in sorted { program.disjunction_atoms.push(atom) }
     program.disjunctions.push(Head { node: Node { id: disjunction }, atoms_start, atoms_len: sorted.len().to_u32() })

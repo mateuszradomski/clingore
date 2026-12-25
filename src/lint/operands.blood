@@ -1,5 +1,5 @@
 /// Asks rules about variables that are used as numbers: calculated with, or found to be greater than one.
-namespace clok.lint
+namespace clingore.lint
 
 /// What it takes to judge a statement, kept for its memory.
 pub struct Operands {
@@ -22,7 +22,7 @@ priv enum Purpose { CalculatedInBody, Compared, CalculatedInHead }
 priv const COMPARISONS_MAX: u64 = 16
 
 /// The variables have to be resolved.
-pub fn Linter.judge_operands(mut l: Linter, job: Job, tree: clok.syntax.Tree) {
+pub fn Linter.judge_operands(mut l: Linter, job: Job, tree: clingore.syntax.Tree) {
     let is_asked = l.values.variables.occurrences.any { use_ => use_.wrapping.is_operand } || has_comparison(tree)
     if !is_asked { return }
     for rule in 0..job.rules.len() {
@@ -45,15 +45,15 @@ pub fn Linter.judge_operands(mut l: Linter, job: Job, tree: clok.syntax.Tree) {
     }
 }
 
-priv fn has_comparison(tree: clok.syntax.Tree) -> bool { tree.extents.any { extent => extent.kind is .ComparisonLiteral } }
+priv fn has_comparison(tree: clingore.syntax.Tree) -> bool { tree.extents.any { extent => extent.kind is .ComparisonLiteral } }
 
 priv fn Operands.problem_of(
-    mut o: Operands, job: Job, tree: clok.syntax.Tree, variables: Variables, slot: u32, when: fn(Operand) -> bool,
+    mut o: Operands, job: Job, tree: clingore.syntax.Tree, variables: Variables, slot: u32, when: fn(Operand) -> bool,
 ) -> Option<Operand> from { job } {
     for purpose in [Purpose.CalculatedInBody, Purpose.Compared, Purpose.CalculatedInHead] {
         let index = o.uses.first_of(slot)
         let left = if purpose is .Compared { COMPARISONS_MAX } else { 1 }
-        while index != clok.syntax.NONE && left > 0 {
+        while index != clingore.syntax.NONE && left > 0 {
             if o.serves(tree, variables, index, purpose) {
                 left -= 1
                 for at in 0..job.own.len() {
@@ -71,7 +71,7 @@ priv fn Operands.problem_of(
     .None
 }
 
-priv fn Operands.serves(o: Operands, tree: clok.syntax.Tree, variables: Variables, index: u32, purpose: Purpose) -> bool {
+priv fn Operands.serves(o: Operands, tree: clingore.syntax.Tree, variables: Variables, index: u32, purpose: Purpose) -> bool {
     let occurrence = variables.occurrences[index.to_u64()]
     if occurrence.scope != SCOPE_STATEMENT { return false }
     match purpose {
@@ -84,7 +84,7 @@ priv fn Operands.serves(o: Operands, tree: clok.syntax.Tree, variables: Variable
 /// A name or string that the variable can be there, and that is not meant to be: `None` for a comparison
 /// that has nothing to do with numbers.
 priv fn Operands.symbol_in(
-    mut o: Operands, source: [u8], tree: clok.syntax.Tree, variables: Variables, program: Program,
+    mut o: Operands, source: [u8], tree: clingore.syntax.Tree, variables: Variables, program: Program,
     program_at: u64, index: u32, purpose: Purpose,
 ) -> Option<SymbolUse> {
     let is_compared = purpose is .Compared
@@ -96,7 +96,7 @@ priv fn Operands.symbol_in(
         let .Some(rival) = entry else { continue }
         let is_number = match rival {
             .Number => true
-            .Symbol(span) => program.kinds.is_number_constant(program.kinds.find_symbol(clok.syntax.text_of(source, span)))
+            .Symbol(span) => program.kinds.is_number_constant(program.kinds.find_symbol(clingore.syntax.text_of(source, span)))
             .Variable(other) => {
                 o.is_number(source, tree, variables, program, program_at, variables.occurrences[other.to_u64()].slot)
             }
@@ -108,12 +108,12 @@ priv fn Operands.symbol_in(
 
 /// Whether the variable can be nothing else.
 priv fn Operands.is_number(
-    mut o: Operands, source: [u8], tree: clok.syntax.Tree, variables: Variables, program: Program, program_at: u64, slot: u32,
+    mut o: Operands, source: [u8], tree: clingore.syntax.Tree, variables: Variables, program: Program, program_at: u64, slot: u32,
 ) -> bool {
     let index = program_at * variables.slots.len() + slot.to_u64()
     for _ in o.verdicts.len()..index + 1 { o.verdicts.push(.Unasked) }
     if o.verdicts[index] is .Unasked {
-        let kinds = o.kinds_of(source, tree, variables, program, slot, clok.syntax.NONE, false)
+        let kinds = o.kinds_of(source, tree, variables, program, slot, clingore.syntax.NONE, false)
         o.verdicts[index] = if kinds.is_number() { .Number } else { .Other }
     }
     o.verdicts[index] is .Number
@@ -121,7 +121,7 @@ priv fn Operands.is_number(
 
 /// What the variable can be, as far as the occurrence `judged` is not what decides it.
 priv fn Operands.kinds_of(
-    mut o: Operands, source: [u8], tree: clok.syntax.Tree, variables: Variables, program: Program, slot: u32, judged: u32,
+    mut o: Operands, source: [u8], tree: clingore.syntax.Tree, variables: Variables, program: Program, slot: u32, judged: u32,
     is_calculated: bool,
 ) -> Kinds {
     o.found.clear()
@@ -137,22 +137,22 @@ priv fn Operands.kinds_of(
 priv fn Program.kind_limit_of(p: Program, source: [u8], limit: Limit) -> Option<KindLimit> {
     match limit {
         .Argument { atom, position } => {
-            let text = signature_text(std.text.from_utf8_lossy(clok.syntax.text_of(source, atom.name)), atom.arity, atom.is_negative)
+            let text = signature_text(std.text.from_utf8_lossy(clingore.syntax.text_of(source, atom.name)), atom.arity, atom.is_negative)
             let signature = p.index_of(text, hash_of(text))
-            .Some(if signature == clok.syntax.NONE { .Unclear } else { .Argument { signature, position } })
+            .Some(if signature == clingore.syntax.NONE { .Unclear } else { .Argument { signature, position } })
         }
         .Number => .Some(.Number)
         .NotSymbol(span) => {
-            let symbol = p.kinds.find_symbol(clok.syntax.text_of(source, span))
-            if symbol == clok.syntax.NONE { .None } else { .Some(.NotSymbol(symbol)) }
+            let symbol = p.kinds.find_symbol(clingore.syntax.text_of(source, span))
+            if symbol == clingore.syntax.NONE { .None } else { .Some(.NotSymbol(symbol)) }
         }
         .Below(span) => {
-            let symbol = p.kinds.find_symbol(clok.syntax.text_of(source, span))
-            .Some(if symbol == clok.syntax.NONE { .Unclear } else { .Below(symbol) })
+            let symbol = p.kinds.find_symbol(clingore.syntax.text_of(source, span))
+            .Some(if symbol == clingore.syntax.NONE { .Unclear } else { .Below(symbol) })
         }
         .Above(span) => {
-            let symbol = p.kinds.find_symbol(clok.syntax.text_of(source, span))
-            .Some(if symbol == clok.syntax.NONE { .Unclear } else { .Above(symbol) })
+            let symbol = p.kinds.find_symbol(clingore.syntax.text_of(source, span))
+            .Some(if symbol == clingore.syntax.NONE { .Unclear } else { .Above(symbol) })
         }
         .Symbol(_) | .Unclear => .Some(.Unclear)
     }

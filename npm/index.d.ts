@@ -14,7 +14,7 @@ export interface FormatOptions {
 export interface LintOptions {
   /** Names the source in messages. Default: `<source>`. */
   path?: string
-  /** Levels by the name of the rule, as in `clok.json`: `{ unusedVariable: 'off' }`. */
+  /** Levels by the name of the rule, as in `clingore.json`: `{ unusedVariable: 'off' }`. */
   rules?: Record<string, RuleLevel>
   /**
    * The source is everything that clingo will get, so predicates that it does not define are
@@ -34,7 +34,7 @@ export interface Diagnostic {
   line: number
   /** Counted from 1, in columns of a terminal. */
   column: number
-  /** All of the above with the lines around it, the way `clok lint` prints it. */
+  /** All of the above with the lines around it, the way `clingore lint` prints it. */
   text: string
 }
 
@@ -49,12 +49,12 @@ export interface LintResult {
 }
 
 /** Wrong options, or for `format` a source that does not parse. */
-export class ClokError extends Error {
+export class ClingoreError extends Error {
   /** The syntax errors. Empty when the options are wrong. */
   diagnostics: Diagnostic[]
 }
 
-/** The formatted source. Throws a `ClokError` when it does not parse. */
+/** The formatted source. Throws a `ClingoreError` when it does not parse. */
 export function format(source: string, options?: FormatOptions): string
 
 /** What is wrong with the source. Only throws for wrong options. */

@@ -1,5 +1,5 @@
 /// What search and analysis ask a clause, and how clauses shrink.
-namespace clok.solve
+namespace clingore.solve
 
 /// A range of words in the arena.
 @derive(Copy)

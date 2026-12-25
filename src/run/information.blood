@@ -1,5 +1,5 @@
 /// `--help`, `--version` and `--print-portfolio`.
-namespace clok.run
+namespace clingore.run
 
 fn information(options: RunOptions) -> str {
     if options.help_level > 0 { return help(options.help_level) }
@@ -10,7 +10,7 @@ fn information(options: RunOptions) -> str {
 }
 
 fn version() -> str {
-    "$SOLVER_NAME version $VERSION\nAddress model: 64-bit\n\nlibclingo version $VERSION\nConfiguration: without Python, without Lua\n\nThis is clok, a rewrite of $SOLVER_NAME, gringo and clasp.\nLicense: The MIT License <https://opensource.org/licenses/MIT>\n"
+    "$SOLVER_NAME version $VERSION\nAddress model: 64-bit\n\nlibclingo version $VERSION\nConfiguration: without Python, without Lua\n\nThis is clingore, a rewrite of $SOLVER_NAME, gringo and clasp.\nLicense: The MIT License <https://opensource.org/licenses/MIT>\n"
 }
 
 const HELP_TITLES: [str; 12] = [
@@ -27,14 +27,14 @@ const HELP_GROUPS: [u32; 12] = [
 ]
 
 fn help(level: u32) -> str {
-    let text = "$SOLVER_NAME version $VERSION\nusage: clok run [number] [options] [files]\n"
+    let text = "$SOLVER_NAME version $VERSION\nusage: clingore run [number] [options] [files]\n"
     let groups_len: u64 = if level == 1 { 4 } else if level == 2 { 7 } else { HELP_GROUPS.len() }
     for i in 0..groups_len {
         let group = HELP_GROUPS[i]
         text.push("\n${HELP_TITLES[group.to_u64()]}:\n\n")
         for option in 0..OPTIONS.len() { if OPTIONS[option].group == group { push_option_help(option, mut text) } }
     }
-    text.push("\nusage: clok run [number] [options] [files]\n")
+    text.push("\nusage: clingore run [number] [options] [files]\n")
     text
 }
 

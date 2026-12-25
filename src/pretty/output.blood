@@ -1,6 +1,6 @@
 /// The text printed so far. There is always initialized room behind it, so short pieces can be
 /// copied as one whole vector whatever their length: the surplus is overwritten by what follows.
-namespace clok.pretty
+namespace clingore.pretty
 
 pub const VECTOR_BYTES: u64 = 16
 /// How much room is initialized at a time: little enough to still be in the cache when used.

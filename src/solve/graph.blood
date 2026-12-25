@@ -1,6 +1,6 @@
 /// The positive dependency graph of the atoms that are in cycles, and of the bodies next to them. Everything else can
 /// not be unfounded once unit propagation is done.
-namespace clok.solve
+namespace clingore.solve
 
 const GRAPH_END: u32 = U32_MAX
 

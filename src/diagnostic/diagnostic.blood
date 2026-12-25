@@ -1,5 +1,5 @@
 /// What any stage (parser today, lint rules later) reports about a source file.
-namespace clok.diagnostic
+namespace clingore.diagnostic
 
 @derive(Copy, Eq)
 pub enum Severity { Error, Warning }
@@ -9,7 +9,7 @@ pub struct Diagnostic {
     /// Stable identifier such as `parse` or, later, `lint/unusedVariable`.
     pub category: str
     pub message: str
-    pub span: clok.syntax.Span
+    pub span: clingore.syntax.Span
     /// An extra sentence that says how to fix the problem.
     pub hint: Option<str> = .None
 }

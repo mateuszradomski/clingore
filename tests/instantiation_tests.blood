@@ -1,7 +1,7 @@
 /// A program with variables means the same as all its instances, so the answers to it have to be the same as when
 /// every variable is replaced with every value it could have. The instances need no grounder worth the name, and
 /// `stable_model_tests.blood` checks what the solver makes of them.
-namespace clok.run
+namespace clingore.run
 
 /// All that the rules below can calculate with each other's results.
 priv const VALUES: [str; 4] = ["0", "1", "2", "3"]
@@ -51,17 +51,17 @@ priv fn binder(mut t: std.Tape, variable: str) -> str {
 }
 
 priv fn comparison_with(mut t: std.Tape) -> str {
-    clok.testing.one_of(mut t, ["X < Y", "X != Y", "X = Y", "0 < X <= Y", "X + Y = 3", "not X < Y", "X*Y > 1", "(X,1) < (Y,Y)"])
+    clingore.testing.one_of(mut t, ["X < Y", "X != Y", "X = Y", "0 < X <= Y", "X + Y = 3", "not X < Y", "X*Y > 1", "(X,1) < (Y,Y)"])
 }
 
 priv fn random_list(mut t: std.Tape) -> (str, str, str) {
-    let condition = "${binder(mut t, "Z")}, ${clok.testing.one_of(mut t, ["", "not "])}${atom_with(mut t, "X", "Z")}"
-    let relation = clok.testing.one_of(mut t, [">= 1", "< Y", "= X", "!= 2"])
+    let condition = "${binder(mut t, "Z")}, ${clingore.testing.one_of(mut t, ["", "not "])}${atom_with(mut t, "X", "Z")}"
+    let relation = clingore.testing.one_of(mut t, [">= 1", "< Y", "= X", "!= 2"])
     match t.pick(5) {
         0 => ("", "${atom_with(mut t, "Z", "Y")} : $condition", "")
         1 => ("#count { ", "Z,X : $condition", " } $relation")
         2 => ("#sum { ", "Z-Y,Z : $condition", " } $relation")
-        // Not negated: clingo can lose a negated aggregate in a recursion, and clok with it.
+        // Not negated: clingo can lose a negated aggregate in a recursion, and clingore with it.
         3 => ("#max { ", "Z : $condition", " } $relation")
         _ => ("X = #min { ", "Z : $condition; 3 :", " }")
     }
@@ -72,12 +72,12 @@ priv fn random_rule_with_variables(mut t: std.Tape) -> RuleWithVariables {
     let is_over_elements = t.pick(3) == 2
     let head_condition = if is_over_elements { binder(mut t, "Z") } else { "" }
     let head = atom_with(mut t, "X", if is_over_elements { "Z" } else { "Y" })
-    // In a recursion, clingo gets disjunctions over elements wrong, and so does clok: see "bugs of clingo" in
+    // In a recursion, clingo gets disjunctions over elements wrong, and so does clingore: see "bugs of clingo" in
     // `clingo_tests.blood`. So these have a predicate that no body uses.
     if is_over_elements && !is_choice { head = "e(${term(mut t, "X")},Z)" }
     let body: Vec<str> = [binder(mut t, "X"), binder(mut t, "Y")]
     for _ in 0..t.pick(3) {
-        let sign = clok.testing.one_of(mut t, ["", "not ", "not not "])
+        let sign = clingore.testing.one_of(mut t, ["", "not ", "not not "])
         body.push("$sign${atom_with(mut t, "X", "Y")}")
     }
     if t.pick(2) == 1 { body.push(comparison_with(mut t)) }
@@ -110,7 +110,7 @@ priv fn instances(rule: str) -> str {
 }
 
 priv fn differs_from_instances(mut t: std.Tape) -> str {
-    let facts = clok.testing.one_of(mut t, ["d(1..2). { p(1;2) }.\n", "{ d(1..2); q(0..1) }.\n", "d(0;3). { r(1,1..3) }.\n"])
+    let facts = clingore.testing.one_of(mut t, ["d(1..2). { p(1;2) }.\n", "{ d(1..2); q(0..1) }.\n", "d(0;3). { r(1,1..3) }.\n"])
     let source = facts.clone()
     let instantiated = facts.clone()
     for _ in 0..=t.pick(4) {
@@ -125,5 +125,5 @@ priv fn differs_from_instances(mut t: std.Tape) -> str {
 }
 
 test "a program with variables has the answers of all its instances" (seed: u64) {
-    clok.testing.assert_holds("differs from its instances", seed, 150, differs_from_instances)
+    clingore.testing.assert_holds("differs from its instances", seed, 150, differs_from_instances)
 }

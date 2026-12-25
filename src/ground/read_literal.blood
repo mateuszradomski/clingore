@@ -1,5 +1,5 @@
 /// Makes literals, aggregates, bodies and heads from the syntax tree. The terms have to be read before.
-namespace clok.ground
+namespace clingore.ground
 
 priv fn negation_of(count: u32) -> Negation {
     match count {
@@ -9,14 +9,14 @@ priv fn negation_of(count: u32) -> Negation {
     }
 }
 
-priv fn count_not(tree: clok.syntax.Tree, index: u32) -> u32 {
+priv fn count_not(tree: clingore.syntax.Tree, index: u32) -> u32 {
     let start = tree.node(index).token_start
     let count: u32 = 0
     while count < 2 && tree.token(start + count).kind is .Not { count += 1 }
     count
 }
 
-pub fn relation_of(kind: clok.syntax.TokenKind) -> Relation {
+pub fn relation_of(kind: clingore.syntax.TokenKind) -> Relation {
     match kind {
         .Less => .Less
         .LessEqual => .LessEqual
@@ -30,7 +30,7 @@ pub fn relation_of(kind: clok.syntax.TokenKind) -> Relation {
     }
 }
 
-priv fn Reader.read_literal(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Literal {
+priv fn Reader.read_literal(reader: Reader, mut context: Context, tree: clingore.syntax.Tree, index: u32) -> Literal {
     let node = tree.node(index)
     let location = reader.location(tree, index)
     let not_count = count_not(tree, index)
@@ -44,7 +44,7 @@ priv fn Reader.read_literal(reader: Reader, mut context: Context, tree: clok.syn
             assert node.kind is .ComparisonLiteral
             let right: Vec<Guard> = []
             let child = tree.node(node.first_child).next_sibling
-            while child != clok.syntax.NONE {
+            while child != clingore.syntax.NONE {
                 let relation = relation_of(tree.token(tree.node(child).token_start - 1).kind)
                 right.push(Guard { relation, term: reader.term(child) })
                 child = tree.node(child).next_sibling
@@ -55,12 +55,12 @@ priv fn Reader.read_literal(reader: Reader, mut context: Context, tree: clok.syn
 }
 
 /// The literals below a `Condition` node, which may be missing.
-priv fn Reader.read_condition(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Vec<Literal> {
+priv fn Reader.read_condition(reader: Reader, mut context: Context, tree: clingore.syntax.Tree, index: u32) -> Vec<Literal> {
     let condition: Vec<Literal> = []
-    if index == clok.syntax.NONE { return condition }
+    if index == clingore.syntax.NONE { return condition }
     assert tree.node(index).kind is .Condition
     let child = tree.node(index).first_child
-    while child != clok.syntax.NONE {
+    while child != clingore.syntax.NONE {
         condition.push(reader.read_literal(mut context, tree, child))
         child = tree.node(child).next_sibling
     }
@@ -68,7 +68,7 @@ priv fn Reader.read_condition(reader: Reader, mut context: Context, tree: clok.s
 }
 
 /// `literal` or `literal: condition`
-priv fn Reader.read_alternative(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Alternative {
+priv fn Reader.read_alternative(reader: Reader, mut context: Context, tree: clingore.syntax.Tree, index: u32) -> Alternative {
     let node = tree.node(index)
     if !(node.kind is .ConditionalLiteral) {
         return Alternative { literal: reader.read_literal(mut context, tree, index), condition: [] }
@@ -79,7 +79,7 @@ priv fn Reader.read_alternative(reader: Reader, mut context: Context, tree: clok
 }
 
 /// The element that has the literal as its only alternative.
-priv fn Reader.read_single_element(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> Element {
+priv fn Reader.read_single_element(reader: Reader, mut context: Context, tree: clingore.syntax.Tree, index: u32) -> Element {
     let read = reader.read_alternative(mut context, tree, index)
     let alternatives: Vec<Alternative> = [Alternative { literal: read.literal.clone(), condition: [] }]
     Element { tuple: [], alternatives, condition: read.condition.clone() }
@@ -89,14 +89,14 @@ priv fn Reader.read_single_element(reader: Reader, mut context: Context, tree: c
 priv fn Reader.read_tuple_element(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     index: u32
     is_head: bool
 ) -> Element {
     assert tree.node(index).kind is .AggregateElement
     let child = tree.node(index).first_child
     let tuple: Vec<TermId> = []
-    if child != clok.syntax.NONE && tree.node(child).kind is .TermList {
+    if child != clingore.syntax.NONE && tree.node(child).kind is .TermList {
         tuple = reader.terms_in(tree, child)
         child = tree.node(child).next_sibling
     }
@@ -108,7 +108,7 @@ priv fn Reader.read_tuple_element(
     element
 }
 
-priv fn function_of(kind: clok.syntax.TokenKind) -> Option<AggregateFunction> {
+priv fn function_of(kind: clingore.syntax.TokenKind) -> Option<AggregateFunction> {
     match kind {
         .KeywordCount => .Some(.Count)
         .KeywordSum => .Some(.Sum)
@@ -120,7 +120,7 @@ priv fn function_of(kind: clok.syntax.TokenKind) -> Option<AggregateFunction> {
 }
 
 /// The location that gringo gives to an aggregate with `not`: it ends where the `not` ends.
-priv fn Reader.negated_location(reader: Reader, tree: clok.syntax.Tree, index: u32, not_count: u32) -> Location {
+priv fn Reader.negated_location(reader: Reader, tree: clingore.syntax.Tree, index: u32, not_count: u32) -> Location {
     let node = tree.node(index)
     let location = reader.location_of(tree, node.token_start + not_count, node.token_end)
     if not_count == 0 { return location }
@@ -130,7 +130,7 @@ priv fn Reader.negated_location(reader: Reader, tree: clok.syntax.Tree, index: u
 priv fn Reader.read_aggregate(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     index: u32
     is_head: bool
 ) -> Group {
@@ -146,7 +146,7 @@ priv fn Reader.read_aggregate(
     }
     let set = child
     assert tree.node(set).kind is .BracedSet
-    if tree.node(set).next_sibling != clok.syntax.NONE {
+    if tree.node(set).next_sibling != clingore.syntax.NONE {
         let next = tree.token(tree.node(set).token_end).kind
         let relation: Relation = if next.is_comparison() { relation_of(next) } else { .LessEqual }
         guards.push(Guard { relation, term: reader.term(tree.node(set).next_sibling) })
@@ -156,7 +156,7 @@ priv fn Reader.read_aggregate(
     if set_start > node.token_start { function = function_of(tree.token(set_start - 1).kind) }
     let elements: Vec<Element> = []
     let element = tree.node(set).first_child
-    while element != clok.syntax.NONE {
+    while element != clingore.syntax.NONE {
         elements.push(if function.is_some() { reader.read_tuple_element(mut context, tree, element, is_head) } else {
             reader.read_single_element(mut context, tree, element)
         })
@@ -175,7 +175,7 @@ priv fn Reader.read_aggregate(
 priv fn Reader.read_theory_atom(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     index: u32
 ) -> Group {
@@ -185,12 +185,12 @@ priv fn Reader.read_theory_atom(
     let guard: Option<TermId> = .None
     let operator = STRING_EMPTY
     let set = tree.node(name).next_sibling
-    if set != clok.syntax.NONE {
+    if set != clingore.syntax.NONE {
         let element = tree.node(set).first_child
-        while element != clok.syntax.NONE {
+        while element != clingore.syntax.NONE {
             let child = tree.node(element).first_child
             let tuple: Vec<TermId> = []
-            if child != clok.syntax.NONE && tree.node(child).kind is .TermList {
+            if child != clingore.syntax.NONE && tree.node(child).kind is .TermList {
                 tuple = reader.theory_terms_in(mut context, tree, child)
                 child = tree.node(child).next_sibling
             }
@@ -199,10 +199,10 @@ priv fn Reader.read_theory_atom(
             element = tree.node(element).next_sibling
         }
         let term = tree.node(set).next_sibling
-        if term != clok.syntax.NONE {
+        if term != clingore.syntax.NONE {
             guard = .Some(reader.theory_term(mut context, tree, term))
             let token = tree.token(tree.node(set).token_end)
-            operator = context.symbols.intern(clok.syntax.text_of(source, token.span))
+            operator = context.symbols.intern(clingore.syntax.text_of(source, token.span))
         }
     }
     let kind: GroupKind = .Theory { name: reader.term(name), operator, guard, place: .Any, is_rewritten: false }
@@ -219,7 +219,7 @@ priv fn conditional_group(location: Location, elements: [Element]) -> Group {
 priv fn Reader.read_body_item(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     index: u32
 ) -> BodyItem {
@@ -240,14 +240,14 @@ priv fn Reader.read_body_item(
 pub fn Reader.read_body(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     index: u32
 ) -> Vec<BodyItem> {
     let body: Vec<BodyItem> = []
-    if index == clok.syntax.NONE { return body }
+    if index == clingore.syntax.NONE { return body }
     let child = tree.node(index).first_child
-    while child != clok.syntax.NONE {
+    while child != clingore.syntax.NONE {
         body.push(reader.read_body_item(mut context, tree, source, child))
         child = tree.node(child).next_sibling
     }
@@ -257,7 +257,7 @@ pub fn Reader.read_body(
 pub fn Reader.read_head(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     index: u32
 ) -> Head {
@@ -271,7 +271,7 @@ pub fn Reader.read_head(
         .Disjunction => {
             let elements: Vec<Element> = []
             let child = tree.node(index).first_child
-            while child != clok.syntax.NONE {
+            while child != clingore.syntax.NONE {
                 elements.push(reader.read_single_element(mut context, tree, child))
                 child = tree.node(child).next_sibling
             }

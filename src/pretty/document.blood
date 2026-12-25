@@ -12,7 +12,7 @@
 /// `Hard` lines and `BreakParent` can never be flat, so they break every group around them.
 /// Filling (as many items per line as fit) needs no primitive of its own: it is `group line`
 /// between the items.
-namespace clok.pretty
+namespace clingore.pretty
 
 @derive(Copy, Eq)
 pub enum LineKind {

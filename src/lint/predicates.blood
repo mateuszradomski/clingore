@@ -1,5 +1,5 @@
 /// Asks rules about the predicates of a file: once for each, however often they come up.
-namespace clok.lint
+namespace clingore.lint
 
 @derive(Copy, Eq)
 priv enum Progress {
@@ -20,7 +20,7 @@ pub fn Predicates.new() -> Predicates {
     Predicates { mentions: Mentions { atoms: [] }, signatures: Signatures.new(), progress: [] }
 }
 
-pub fn Linter.judge_predicates(mut l: Linter, job: Job, mut tree: clok.syntax.Tree) {
+pub fn Linter.judge_predicates(mut l: Linter, job: Job, mut tree: clingore.syntax.Tree) {
     let rule_count = job.rules.len()
     l.predicates.mentions.read(job.source, mut tree)
     for index in 0..l.predicates.mentions.atoms.len() {

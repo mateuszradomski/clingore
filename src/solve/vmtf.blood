@@ -1,6 +1,6 @@
 /// The VMTF heuristic: a list of variables, where those of new constraints move to the front.
 /// A port of `ClaspVmtf` of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
-namespace clok.solve
+namespace clingore.solve
 
 /// A variable in the list. The one with number 0 is before the first and after the last.
 @derive(Copy)
@@ -103,7 +103,7 @@ fn Solver.finish_vmtf(mut solver: Solver) {
         let score = if solver.settings.uses_moms { solver.moms_score(variable) } else { 0 }
         keys.push((U32_MAX - score).to_u64() << 32 | variable.to_u64())
     }
-    clok.sort.sort_numbers(mut keys)
+    clingore.sort.sort_numbers(mut keys)
     for key in keys {
         let variable = (key & 0xFFFF_FFFF).to_u32()
         solver.order.vmtf.append(variable)

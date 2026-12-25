@@ -1,6 +1,6 @@
 /// The tuples that clingo adds up the weights of: `W, T` in `#sum { W, T : cost(T, W) }`, in
 /// `#minimize { .. }`, and in `:~ cost(T, W). [W, T]`. Equal tuples count once.
-namespace clok.lint
+namespace clingore.lint
 
 @derive(Copy)
 pub struct WeightedTuple {
@@ -14,7 +14,7 @@ pub struct WeightedTuple {
 }
 
 /// `None` when the node does not add up weights.
-pub fn weighted_tuple_at(tree: clok.syntax.Tree, index: u32) -> Option<WeightedTuple> {
+pub fn weighted_tuple_at(tree: clingore.syntax.Tree, index: u32) -> Option<WeightedTuple> {
     let node = tree.node(index)
     if node.kind is .WeakConstraint {
         let body = tree.node(node.first_child)
@@ -22,32 +22,32 @@ pub fn weighted_tuple_at(tree: clok.syntax.Tree, index: u32) -> Option<WeightedT
         let list = tree.node(tree.node(body.next_sibling).first_child)
         return .Some(tuple_of(tree, list, range_of(body), SCOPE_STATEMENT))
     }
-    if !(node.kind is .AggregateElement) || node.first_child == clok.syntax.NONE { return .None }
+    if !(node.kind is .AggregateElement) || node.first_child == clingore.syntax.NONE { return .None }
     let list = tree.node(node.first_child)
     if !(list.kind is .TermList) || !adds_weights(tree, tree.node(node.parent)) { return .None }
     .Some(tuple_of(tree, list, TokenRange { start: list.token_end, end: node.token_end }, index))
 }
 
-priv fn adds_weights(tree: clok.syntax.Tree, set: clok.syntax.Node) -> bool {
+priv fn adds_weights(tree: clingore.syntax.Tree, set: clingore.syntax.Node) -> bool {
     assert set.kind is .BracedSet
     if tree.node(set.parent).kind is .OptimizeStatement { return true }
     tree.token(set.token_start - 1).kind is .KeywordSum | .KeywordSumPlus
 }
 
 priv fn tuple_of(
-    tree: clok.syntax.Tree, list: clok.syntax.Node, condition: TokenRange, scope: u32,
+    tree: clingore.syntax.Tree, list: clingore.syntax.Node, condition: TokenRange, scope: u32,
 ) -> WeightedTuple {
     assert list.kind is .TermList
-    let has_only_weight = tree.node(list.first_child).next_sibling == clok.syntax.NONE
+    let has_only_weight = tree.node(list.first_child).next_sibling == clingore.syntax.NONE
     WeightedTuple { terms: range_of(list), condition, scope, has_only_weight }
 }
 
 /// The first variable of the condition that the tuple does not have, as a token.
-pub fn left_out_variable(tree: clok.syntax.Tree, variables: Variables, tuple: WeightedTuple) -> Option<u32> {
+pub fn left_out_variable(tree: clingore.syntax.Tree, variables: Variables, tuple: WeightedTuple) -> Option<u32> {
     if !tuple.has_only_weight || !has_own_variable(variables, tuple) { return .None }
     for index in variables.first_at(tuple.condition.start)..variables.first_at(tuple.condition.end) {
         let occurrence = variables.occurrences[index]
-        if occurrence.slot == clok.syntax.NONE { continue }
+        if occurrence.slot == clingore.syntax.NONE { continue }
         let slot = variables.slots[occurrence.slot.to_u64()]
         if slot.scope != tuple.scope { continue }
         // The tuple comes first in its element, and last in a weak constraint.
@@ -62,7 +62,7 @@ pub fn left_out_variable(tree: clok.syntax.Tree, variables: Variables, tuple: We
 priv fn has_own_variable(variables: Variables, tuple: WeightedTuple) -> bool {
     for index in variables.first_at(tuple.terms.start)..variables.first_at(tuple.terms.end) {
         let slot = variables.occurrences[index].slot
-        if slot != clok.syntax.NONE && variables.slots[slot.to_u64()].scope == tuple.scope { return true }
+        if slot != clingore.syntax.NONE && variables.slots[slot.to_u64()].scope == tuple.scope { return true }
     }
     false
 }

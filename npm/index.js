@@ -17,8 +17,8 @@ let wasmModule
 /** Made when it is needed, and again after a crash, because that leaves its memory in any state. */
 let exports
 
-export class ClokError extends Error {
-  name = 'ClokError'
+export class ClingoreError extends Error {
+  name = 'ClingoreError'
 
   constructor(message, diagnostics) {
     super([message, ...diagnostics.map((diagnostic) => diagnostic.text)].join('\n\n'))
@@ -30,7 +30,7 @@ export function format(source, options = {}) {
   const { path, lineWidth, indentWidth, indentStyle, ...unknown } = options
   refuseOptions(unknown)
   const widths = [numberOf('lineWidth', lineWidth), numberOf('indentWidth', indentWidth)]
-  return ask('clok_format', source, `${path ?? PATH_DEFAULT}`, ...widths, `${indentStyle ?? ''}`).result
+  return ask('clingore_format', source, `${path ?? PATH_DEFAULT}`, ...widths, `${indentStyle ?? ''}`).result
 }
 
 export function lint(source, options = {}) {
@@ -39,12 +39,12 @@ export function lint(source, options = {}) {
   if (typeof isWholeProgram !== 'boolean') refuse('`isWholeProgram` must be true or false.')
   const levels = Object.entries(rules ?? {}).filter(([, level]) => level !== undefined && level !== null)
   const lines = levels.map(([name, level]) => `${name}=${level}\n`).join('')
-  const answer = ask('clok_lint', source, `${path ?? PATH_DEFAULT}`, lines, Number(isWholeProgram))
+  const answer = ask('clingore_lint', source, `${path ?? PATH_DEFAULT}`, lines, Number(isWholeProgram))
   return { diagnostics: answer.diagnostics, programObstacle: answer.result || null }
 }
 
 function refuse(text) {
-  throw new ClokError(`clok: ${text}`, [])
+  throw new ClingoreError(`clingore: ${text}`, [])
 }
 
 function refuseOptions(unknown) {
@@ -60,9 +60,9 @@ function numberOf(name, value) {
 
 /** Texts and numbers go to the function as they are listed. */
 function ask(name, source, ...settings) {
-  if (typeof source !== 'string') throw new TypeError('clok: the source has to be a string.')
+  if (typeof source !== 'string') throw new TypeError('clingore: the source has to be a string.')
   // Encoding would replace half a surrogate pair, and so change the program.
-  if (!source.isWellFormed()) throw new TypeError('clok: the source is not well-formed Unicode.')
+  if (!source.isWellFormed()) throw new TypeError('clingore: the source is not well-formed Unicode.')
   wasmModule ??= compile(wasmBrotliBase64)
   exports ??= new WebAssembly.Instance(wasmModule, {}).exports
   let texts
@@ -74,7 +74,7 @@ function ask(name, source, ...settings) {
   }
   const [error, result, ...rest] = texts
   const diagnostics = diagnosticsOf(rest)
-  if (error !== '') throw new ClokError(error, diagnostics)
+  if (error !== '') throw new ClingoreError(error, diagnostics)
   return { result, diagnostics }
 }
 
@@ -106,7 +106,7 @@ function callWith(call, values) {
 function allocate(length) {
   if (length === 0) return 0
   const at = exports.blood_alloc(length, ALIGNMENT) >>> 0
-  if (at === 0) throw new RangeError(`clok: no memory for ${length} bytes.`)
+  if (at === 0) throw new RangeError(`clingore: no memory for ${length} bytes.`)
   return at
 }
 

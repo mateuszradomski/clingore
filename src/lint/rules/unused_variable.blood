@@ -1,6 +1,6 @@
 /// A variable that occurs once in its statement connects nothing. It is either misspelled or could
 /// be `_`.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn unused_variable() -> Rule {
     Rule {

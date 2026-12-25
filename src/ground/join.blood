@@ -4,7 +4,7 @@
 /// literals, and that order decides the order of the output. So the order stays, but the atoms are grouped once by the
 /// value that the equality looks at, `A + B`, and a scan goes only through the group for `X`. The steps after the scan are
 /// still taken, so a group may have too many atoms, but never too few.
-namespace clok.ground
+namespace clingore.ground
 
 pub const JOIN_NONE: u32 = 0xFFFF_FFFF
 

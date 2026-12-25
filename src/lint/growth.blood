@@ -1,9 +1,9 @@
 /// Rules such as `p(X + 1) :- p(X).`, which clingo applies to their own results without end.
-namespace clok.lint
+namespace clingore.lint
 
 /// Whether `literal` is what the rule derives, but for a variable that the head makes larger and that
 /// nothing else in the rule has a say in.
-pub fn feeds_a_larger_head(source: [u8], tree: clok.syntax.Tree, variables: Variables, literal: clok.syntax.Node) -> bool {
+pub fn feeds_a_larger_head(source: [u8], tree: clingore.syntax.Tree, variables: Variables, literal: clingore.syntax.Node) -> bool {
     let body = tree.node(literal.parent)
     if !(literal.kind is .PredicateLiteral) || !(body.kind is .Body) { return false }
     let rule = tree.node(body.parent)
@@ -20,7 +20,7 @@ pub fn feeds_a_larger_head(source: [u8], tree: clok.syntax.Tree, variables: Vari
 }
 
 /// `None` when there is none, or a choice of them as in `p(1;2)`.
-priv fn first_argument_of(tree: clok.syntax.Tree, literal: clok.syntax.Node) -> Option<clok.syntax.Node> {
+priv fn first_argument_of(tree: clingore.syntax.Tree, literal: clingore.syntax.Node) -> Option<clingore.syntax.Node> {
     let term = tree.node(literal.first_child)
     if term.kind is .UnaryTerm { term = tree.node(term.first_child) }
     if !(term.kind is .FunctionTerm) { return .None }
@@ -28,17 +28,17 @@ priv fn first_argument_of(tree: clok.syntax.Tree, literal: clok.syntax.Node) -> 
 }
 
 /// The first of the terms between brackets.
-priv fn only_list_of(tree: clok.syntax.Tree, brackets: clok.syntax.Node) -> Option<clok.syntax.Node> {
-    if brackets.first_child == clok.syntax.NONE { return .None }
+priv fn only_list_of(tree: clingore.syntax.Tree, brackets: clingore.syntax.Node) -> Option<clingore.syntax.Node> {
+    if brackets.first_child == clingore.syntax.NONE { return .None }
     let list = tree.node(brackets.first_child)
     if list.token_end - list.token_start != brackets.token_end - brackets.token_start - 2 { return .None }
-    if list.first_child == clok.syntax.NONE { return .None }
+    if list.first_child == clingore.syntax.NONE { return .None }
     .Some(tree.node(list.first_child))
 }
 
 /// Compares the arguments one by one. All others have to stay the same.
 priv fn has_growing_argument(
-    source: [u8], tree: clok.syntax.Tree, variables: Variables, first_from: clok.syntax.Node, first_to: clok.syntax.Node,
+    source: [u8], tree: clingore.syntax.Tree, variables: Variables, first_from: clingore.syntax.Node, first_to: clingore.syntax.Node,
 ) -> bool {
     let from = first_from
     let to = first_to
@@ -49,7 +49,7 @@ priv fn has_growing_argument(
             if !is_larger(source, tree, to, from) { return false }
             is_growing = true
         }
-        if from.next_sibling == clok.syntax.NONE || to.next_sibling == clok.syntax.NONE { break }
+        if from.next_sibling == clingore.syntax.NONE || to.next_sibling == clingore.syntax.NONE { break }
         from = tree.node(from.next_sibling)
         to = tree.node(to.next_sibling)
     }
@@ -64,7 +64,7 @@ priv fn is_only_in_both(variables: Variables, token: u32) -> bool {
 }
 
 /// `X + 1`, `1 + X`, `X - 1`, `f(.., X, ..)` and `(X, ..)`: never the same twice.
-priv fn is_larger(source: [u8], tree: clok.syntax.Tree, term: clok.syntax.Node, variable: clok.syntax.Node) -> bool {
+priv fn is_larger(source: [u8], tree: clingore.syntax.Tree, term: clingore.syntax.Node, variable: clingore.syntax.Node) -> bool {
     match term.kind {
         .BinaryTerm => {
             let left = tree.node(term.first_child)
@@ -88,7 +88,7 @@ priv fn is_larger(source: [u8], tree: clok.syntax.Tree, term: clok.syntax.Node, 
     }
 }
 
-priv fn is_step(source: [u8], tree: clok.syntax.Tree, term: clok.syntax.Node) -> bool {
+priv fn is_step(source: [u8], tree: clingore.syntax.Tree, term: clingore.syntax.Node) -> bool {
     let is_leaf = term.token_end - term.token_start == 1
     is_leaf && tree.token(term.token_start).kind is .Number && !is_zero(source, tree, term)
 }
@@ -96,11 +96,11 @@ priv fn is_step(source: [u8], tree: clok.syntax.Tree, term: clok.syntax.Node) ->
 /// Every literal of the body may search the same long list in the head.
 priv const ARGUMENTS_MAX: u64 = 64
 
-priv fn has_argument(source: [u8], tree: clok.syntax.Tree, brackets: clok.syntax.Node, variable: clok.syntax.Node) -> bool {
+priv fn has_argument(source: [u8], tree: clingore.syntax.Tree, brackets: clingore.syntax.Node, variable: clingore.syntax.Node) -> bool {
     let .Some(argument) = only_list_of(tree, brackets) else { return false }
     for _ in 0..ARGUMENTS_MAX {
         if are_same_tokens(source, tree, range_of(argument), range_of(variable)) { return true }
-        if argument.next_sibling == clok.syntax.NONE { return false }
+        if argument.next_sibling == clingore.syntax.NONE { return false }
         argument = tree.node(argument.next_sibling)
     }
     false

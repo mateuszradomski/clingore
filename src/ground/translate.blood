@@ -2,7 +2,7 @@
 ///
 /// There are three levels, each of which only uses the ones before: `write_rule` writes a rule with plain literals,
 /// `add_rule` also takes `not not a` and negated heads, and `translate_literal` makes rules for compound atoms.
-namespace clok.ground
+namespace clingore.ground
 
 /// Writes a rule whose heads are atoms and whose body has no `not not`.
 priv fn Output.write_rule(mut output: Output, mut domains: Domains, is_choice: bool, heads: [LiteralId], body: [LiteralId]) {
@@ -12,10 +12,10 @@ priv fn Output.write_rule(mut output: Output, mut domains: Domains, is_choice: b
         let atom = output.number_of(mut domains, head)
         output.program.atoms.push(atom.to_u32())
     }
-    let head = clok.program.Range { start: head_start, end: output.program.atoms.len().to_u32() }
+    let head = clingore.program.Range { start: head_start, end: output.program.atoms.len().to_u32() }
     let range = output.write_condition(mut domains, body)
-    let head_kind: clok.program.HeadKind = if is_choice { .Choice } else { .Disjunction }
-    output.program.rules.push(clok.program.Rule { head_kind, body_kind: .Normal, head, body: range })
+    let head_kind: clingore.program.HeadKind = if is_choice { .Choice } else { .Disjunction }
+    output.program.rules.push(clingore.program.Rule { head_kind, body_kind: .Normal, head, body: range })
     output.program.sequence.push(.Rule)
 }
 
@@ -376,7 +376,7 @@ priv fn Output.sorted_heads(output: Output, index: u64) -> Vec<ConditionedHead> 
     for element in output.compounds.items[index].aggregate_elements {
         heads.push(ConditionedHead { condition: element.condition, tuple: element.tuple, head: element.head })
     }
-    clok.sort.sort_by(mut heads, |left, right| compare_conditioned(left, right))
+    clingore.sort.sort_by(mut heads, |left, right| compare_conditioned(left, right))
     let distinct: Vec<ConditionedHead> = []
     for head in heads {
         if distinct.len() > 0 && compare_conditioned(distinct[distinct.len() - 1], head) is .Equal { continue }

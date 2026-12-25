@@ -2,7 +2,7 @@
 ///
 /// Grounding and preprocessing jump through hundreds of megabytes, so that most of their time goes into finding pages.
 /// Linux gives pages of 2 MB, but only to those who ask, and the C library does not.
-namespace clok.run
+namespace clingore.run
 
 pub extern service SystemMemory {
     fn set_option(option: i32, value: i32) -> i32 = "mallopt"

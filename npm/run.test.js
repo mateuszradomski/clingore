@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ClokError } from './index.js'
+import { ClingoreError } from './index.js'
 import { run, solve } from './run.js'
 
 /** More pigeons than holes, which takes this solver far longer than any test. */
@@ -38,7 +38,7 @@ test('solves step by step', () => {
 })
 
 test('says what is wrong', () => {
-  const refused = (text) => (error) => error instanceof ClokError && error.message.includes(text)
+  const refused = (text) => (error) => error instanceof ClingoreError && error.message.includes(text)
   assert.throws(() => solve('a :- '), refused('-:1:6: error: syntax error'))
   assert.throws(() => solve('#include "x.lp".'), refused('file could not be opened'))
   assert.throws(() => solve('a.', { arguments: ['--no-such-option'] }), refused('no-such-option'))

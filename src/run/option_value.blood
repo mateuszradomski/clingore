@@ -1,6 +1,6 @@
 /// Reads the values of options like `L,60` or `opt,3,1`: items separated by commas.
 /// After the first error, `is_valid` is false and every further read returns 0.
-namespace clok.run
+namespace clingore.run
 
 pub struct ValueCursor {
     text: str
@@ -17,7 +17,7 @@ fn ValueCursor.has_more(cursor: ValueCursor) -> bool { cursor.is_valid && cursor
 fn ValueCursor.is_done(cursor: ValueCursor) -> bool { cursor.is_valid && cursor.at == cursor.text.len() }
 
 /// Whether the whole value turns the option off.
-fn ValueCursor.is_off(cursor: ValueCursor) -> bool { clok.run.is_off(cursor.text) }
+fn ValueCursor.is_off(cursor: ValueCursor) -> bool { clingore.run.is_off(cursor.text) }
 
 fn is_off(value: str) -> bool { value == "0" || value == "no" || value == "off" || value == "false" }
 
@@ -48,8 +48,8 @@ fn ValueCursor.next_text(mut cursor: ValueCursor) -> str {
 /// Numbers may be hexadecimal, and `-1` is the largest one.
 fn ValueCursor.next_u32(mut cursor: ValueCursor) -> u32 {
     let text = cursor.next_text()
-    if text == "-1" || text == "umax" { return clok.solve.U32_MAX }
-    if text == "imax" { return clok.solve.U32_MAX >> 1 }
+    if text == "-1" || text == "umax" { return clingore.solve.U32_MAX }
+    if text == "imax" { return clingore.solve.U32_MAX >> 1 }
     let is_hexadecimal = text.starts_with("0x") || text.starts_with("0X")
     let start: u64 = if is_hexadecimal { 2 } else { 0 }
     if start == text.len() { cursor.refuse() }
@@ -57,13 +57,13 @@ fn ValueCursor.next_u32(mut cursor: ValueCursor) -> u32 {
     for i in start..text.len() {
         let digit = digit_of(text.byte(i))
         let base: u64 = if is_hexadecimal { 16 } else { 10 }
-        if digit >= base || number > clok.solve.U32_MAX.to_u64() {
+        if digit >= base || number > clingore.solve.U32_MAX.to_u64() {
             cursor.refuse()
             return 0
         }
         number = number * base + digit
     }
-    if number > clok.solve.U32_MAX.to_u64() {
+    if number > clingore.solve.U32_MAX.to_u64() {
         cursor.refuse()
         return 0
     }
@@ -74,7 +74,7 @@ fn digit_of(byte: u8) -> u64 {
     if byte >= '0' && byte <= '9' { return (byte - '0').to_u64() }
     if byte >= 'a' && byte <= 'f' { return (byte - 'a').to_u64() + 10 }
     if byte >= 'A' && byte <= 'F' { return (byte - 'A').to_u64() + 10 }
-    clok.solve.U64_MAX
+    clingore.solve.U64_MAX
 }
 
 fn ValueCursor.next_u32_or(mut cursor: ValueCursor, fallback: u32) -> u32 {
@@ -185,18 +185,18 @@ fn is_same_name(left: str, right: str) -> bool {
 fn lowered(byte: u8) -> u8 { if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte } }
 
 /// Schedules like `L,60`, `x,100,1.5,20`, `+,2000,100` or `F,500`.
-fn ValueCursor.next_schedule(mut cursor: ValueCursor) -> clok.solve.Schedule {
+fn ValueCursor.next_schedule(mut cursor: ValueCursor) -> clingore.solve.Schedule {
     let kind = cursor.next_name("f,fixed,l,luby,x,*,+,add")
     let base = cursor.next_u32()
     if base == 0 { cursor.refuse() }
-    if !cursor.is_valid { return clok.solve.SCHEDULE_NONE }
-    if kind < 2 { return clok.solve.arithmetic(base, 0.0, 0) }
-    if kind < 4 { return clok.solve.luby(base, cursor.next_u32_or(0)) }
+    if !cursor.is_valid { return clingore.solve.SCHEDULE_NONE }
+    if kind < 2 { return clingore.solve.arithmetic(base, 0.0, 0) }
+    if kind < 4 { return clingore.solve.luby(base, cursor.next_u32_or(0)) }
     if kind < 6 {
         let factor = cursor.next_f64()
         if factor < 1.0 { cursor.refuse() }
-        return clok.solve.geometric(base, factor, cursor.next_u32_or(0))
+        return clingore.solve.geometric(base, factor, cursor.next_u32_or(0))
     }
     let step = cursor.next_u32()
-    clok.solve.arithmetic(base, step.to_f64(), cursor.next_u32_or(0))
+    clingore.solve.arithmetic(base, step.to_f64(), cursor.next_u32_or(0))
 }

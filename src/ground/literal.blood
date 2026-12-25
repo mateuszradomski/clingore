@@ -1,5 +1,5 @@
 /// Literals with variables, before they are grounded.
-namespace clok.ground
+namespace clingore.ground
 
 /// `a`, `not a` and `not not a`
 @derive(Copy, Eq)

@@ -2,7 +2,7 @@
 ///
 /// Only the elements of compound atoms have literals in them, and those are never compound. So there are two levels: a
 /// literal, and the plain literals in its elements.
-namespace clok.ground
+namespace clingore.ground
 
 priv fn push_sign(mut out: std.bytes.Bytes, literal: LiteralId) {
     if literal.sign() == 1 { out.push_str("not ") }
@@ -267,7 +267,7 @@ fn Output.print_external(
     domains: Domains
     symbols: Symbols
     atom: LiteralId
-    value: clok.program.ExternalValue
+    value: clingore.program.ExternalValue
 ) {
     output.text.push_str("#external ")
     output.push_plain_literal(domains, symbols, atom)

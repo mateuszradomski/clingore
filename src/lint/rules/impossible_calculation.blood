@@ -1,5 +1,5 @@
 /// `"a" + 1` and `X / 0` have no value. clingo drops what they are part of, and only says so in a note.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn impossible_calculation() -> Rule {
     Rule {

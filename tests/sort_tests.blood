@@ -1,6 +1,6 @@
 /// The shared sorts have to do what those of `std` do, also for equal items. Few different keys make many of them, and
 /// the lengths go past where the ways to sort change.
-namespace clok.sort
+namespace clingore.sort
 
 @derive(Copy, Eq)
 priv struct Item {
@@ -42,11 +42,11 @@ priv fn moves_equal_items(mut t: std.Tape) -> str {
 }
 
 test "numbers and texts are sorted like std does" (seed: u64) {
-    clok.testing.assert_holds("sorts otherwise", seed, 1_000, sorts_otherwise)
+    clingore.testing.assert_holds("sorts otherwise", seed, 1_000, sorts_otherwise)
 }
 
 test "equal items keep their order" (seed: u64) {
-    clok.testing.assert_holds("moves equal items", seed, 1_000, moves_equal_items)
+    clingore.testing.assert_holds("moves equal items", seed, 1_000, moves_equal_items)
 }
 
 test "indices are sorted" {

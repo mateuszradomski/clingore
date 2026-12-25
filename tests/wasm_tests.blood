@@ -1,5 +1,5 @@
 /// What the WebAssembly build answers, without WebAssembly. `npm/index.test.js` tries the rest.
-namespace clok.wasm
+namespace clingore.wasm
 
 /// Of an answer, as it is described in `api.blood`.
 priv fn texts_of(answer: std.bytes.Bytes) -> Vec<str> {
@@ -25,14 +25,14 @@ priv fn linted(source: str, levels: str, is_whole_program: bool) -> Vec<str> {
     texts_of(answer_lint(source, "x.lp", levels, is_whole_program))
 }
 
-const NONE: u32 = clok.syntax.NONE
+const NONE: u32 = clingore.syntax.NONE
 
 test "formatting answers with the text, or with what is wrong" {
     assert formatted("\u{FEFF}a:-b.\r\n", NONE, NONE, "") == ["", "a :- b.\n"]
     assert formatted("head:-body,more.", 10, 4, "space") == ["", "head :-\n    body,\n    more.\n"]
     let refused = formatted("a :- X.", NONE, NONE, "")
     assert refused.len() == 9
-    assert refused[0] == "clok: x.lp does not parse."
+    assert refused[0] == "clingore: x.lp does not parse."
     assert refused[1] == ""
     assert refused[2] == "error"
     assert refused[3] == "parse"
@@ -44,12 +44,12 @@ test "formatting answers with the text, or with what is wrong" {
 test "wrong options are refused, not left out" {
     for answer in [formatted("a.", 0, NONE, ""), formatted("a.", NONE, 17, ""), formatted("a.", NONE, NONE, "both")] {
         assert answer.len() == 2
-        assert answer[0].starts_with("clok: the ")
+        assert answer[0].starts_with("clingore: the ")
     }
     for levels in ["unusedVarible=off", "unusedVariable=loud", "unusedVariable", "=", "\n"] {
         let answer = linted("a.", levels, false)
         assert answer.len() == 2
-        assert answer[0].starts_with("clok: ")
+        assert answer[0].starts_with("clingore: ")
     }
 }
 

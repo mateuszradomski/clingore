@@ -1,7 +1,7 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" width="240" height="64" alt="clok">
+    <img src="assets/logo-light.svg" width="378" height="84" alt="clingore">
   </picture>
 </h1>
 
@@ -9,9 +9,9 @@ Runs, lints and formats [clingo](https://potassco.org/clingo/) programs (`.lp`).
 [Blood](https://blood-lang.org/) from the grounder up, with no third-party dependencies.
 
 ```sh
-clok run queens.lp -c n=8 0     # as clingo would: same options, same output
-clok lint                       # look for mistakes
-clok format --write             # one layout for all files
+clingore run queens.lp -c n=8 0     # as clingo would: same options, same output
+clingore lint                       # look for mistakes
+clingore format --write             # one layout for all files
 ```
 
 ```prolog
@@ -38,26 +38,26 @@ reachable(X, Y) :-
 ## Run
 
 ```sh
-clok run a.lp b.lp              # ground and solve; `-` or no file reads stdin
-clok run --mode=gringo a.lp     # only ground, to aspif; `--text` for people
-clok run --mode=clasp a.aspif   # only solve
-clok run --help
+clingore run a.lp b.lp              # ground and solve; `-` or no file reads stdin
+clingore run --mode=gringo a.lp     # only ground, to aspif; `--text` for people
+clingore run --mode=clasp a.aspif   # only solve
+clingore run --help
 ```
 
-`clok run` is a port of clingo 5.8.0, that is of gringo and clasp, not a wrapper around them. It takes clingo's options,
-prints what clingo prints, and ends with its exit codes: 10 with an answer, 20 without one, 30 when all were found, 65
-for an error. It keeps clingo's bugs as well, so that a program does not change its meaning with the tool. See
+`clingore run` is a port of clingo 5.8.0, that is of gringo and clasp, not a wrapper around them. It takes clingo's
+options, prints what clingo prints, and ends with its exit codes: 10 with an answer, 20 without one, 30 when all were
+found, 65 for an error. It keeps clingo's bugs as well, so that a program does not change its meaning with the tool. See
 [Compared to clingo](#compared-to-clingo) for what differs.
 
 ## Lint and format
 
 ```sh
-clok format                     # check every .lp file below here, show a diff
-clok format --write src a.lp    # format in place
-clok format - < a.lp            # stdin to stdout
-clok format --stdin-file-path src/a.lp < src/a.lp    # for editors
-clok lint                       # look for mistakes in every .lp file below here
-clok lint --stdin-file-path src/a.lp < src/a.lp      # for editors
+clingore format                     # check every .lp file below here, show a diff
+clingore format --write src a.lp    # format in place
+clingore format - < a.lp            # stdin to stdout
+clingore format --stdin-file-path src/a.lp < src/a.lp    # for editors
+clingore lint                       # look for mistakes in every .lp file below here
+clingore lint --stdin-file-path src/a.lp < src/a.lp      # for editors
 ```
 
 | Exit code | Meaning |
@@ -70,10 +70,10 @@ Directory searches skip hidden directories, `node_modules` and symbolic links.
 
 ### From JavaScript
 
-`npm/` is a package for Node with clok as WebAssembly, a download of 0.6 MB. It takes strings and reads no files:
+`npm/` is a package for Node with clingore as WebAssembly, a download of 0.6 MB. It takes strings and reads no files:
 
 ```js
-import { format, lint } from '@mradomski/clok'
+import { format, lint } from '@mradomski/clingore'
 
 format('a:-b,c.') // 'a :- b, c.\n'
 
@@ -84,16 +84,16 @@ lint(template).diagnostics
 lint(parts.join('\n'), { isWholeProgram: true }).diagnostics
 ```
 
-Each diagnostic has `severity`, `category`, `message`, `hint`, `line`, `column`, and `text`, which is what `clok lint`
-prints. `format` throws a `ClokError` with `diagnostics` when the source does not parse. When a whole program cannot be
-judged, `programObstacle` says why. No `clok.json` is read; the options have the same names:
+Each diagnostic has `severity`, `category`, `message`, `hint`, `line`, `column`, and `text`, which is what `clingore
+lint` prints. `format` throws a `ClingoreError` with `diagnostics` when the source does not parse. When a whole program
+cannot be judged, `programObstacle` says why. No `clingore.json` is read; the options have the same names:
 `format(source, { lineWidth: 100 })`, `lint(source, { rules: { unusedVariable: 'off' } })`. `path` names the source in
 messages. `npm/index.d.ts` has the types.
 
 The solver is a module of its own, and only those who import it load it:
 
 ```js
-import { run, solve } from '@mradomski/clok/run'
+import { run, solve } from '@mradomski/clingore/run'
 
 solve('1 { a(1..n) }. #minimize { X : a(X) }.', { arguments: ['-c', 'n=3', '--time-limit=10'] })
 // { isSatisfiable: true, isComplete: true, answers: [..., { atoms: ['a(1)'], costs: [1] }], messages: '' }
@@ -102,13 +102,14 @@ solve('1 { a(1..n) }. #minimize { X : a(X) }.', { arguments: ['-c', 'n=3', '--ti
 run(['queens.lp', '0'], { files: { 'queens.lp': source } }) // { exitStatus, output, messages }
 ```
 
-`solve` looks for one answer unless `arguments` says otherwise (`'0'`: all), and throws a `ClokError` with clingo's messages when
-the program is wrong. Both block until they are done, so give a `--time-limit` or use a worker. Each run has up to 4 GB of
-memory. It prints exactly what the binary prints, only the times are others. `npm/run.d.ts` has the types.
+`solve` looks for one answer unless `arguments` says otherwise (`'0'`: all), and throws a `ClingoreError` with clingo's
+messages when the program is wrong. Both block until they are done, so give a `--time-limit` or use a worker. Each run
+has up to 4 GB of memory. It prints exactly what the binary prints, only the times are others. `npm/run.d.ts` has the
+types.
 
 ## Configure
 
-The nearest `clok.json`, from the working directory upwards. Flags win over it. These are the defaults:
+The nearest `clingore.json`, from the working directory upwards. Flags win over it. These are the defaults:
 
 ```json
 {
@@ -148,15 +149,15 @@ A rule can be `off`, `warn` or `error`.
 
 ### Programs
 
-A predicate can be defined in another file, so clok only looks for all missing ones where it knows which files
+A predicate can be defined in another file, so clingore only looks for all missing ones where it knows which files
 clingo gets together. Each entry of `programs` lists the files of one program:
 
 ```json
 { "linter": { "programs": [["rules/main.lp", "templates/**/model.lp"], ["tools"]] } }
 ```
 
-Entries are files, directories or patterns, relative to `clok.json`: `*` stands for anything within a name, `**` for any
-number of directories. Linting one file of a program reads the others too, but reports only what you asked for.
+Entries are files, directories or patterns, relative to `clingore.json`: `*` stands for anything within a name, `**` for
+any number of directories. Linting one file of a program reads the others too, but reports only what you asked for.
 What a program gets from elsewhere, say from facts that a script generates, is declared with
 clingo's own `#defined address/3.`
 
@@ -193,14 +194,14 @@ includes a file that is not listed. The output says so.
 owner(X, Y) :- actor(X), not blocked(Y).
 ```
 
-Nothing gives `Y` a value, so clingo refuses the program. It says so for the first bad program it loads; clok points at
-each such variable in all files, without the other files or `#const`s of the program.
+Nothing gives `Y` a value, so clingo refuses the program. It says so for the first bad program it loads; clingore points
+at each such variable in all files, without the other files or `#const`s of the program.
 
 This follows clingo 5.8, down to `X = 1..N`, `N = #count { .. }` and `0 < X, X < 9`. When the answer depends on something
-clok cannot see, it stays silent: theory atoms, pools with variables (`p(X;Y)`), factors that are constants (`n*X`),
+clingore cannot see, it stays silent: theory atoms, pools with variables (`p(X;Y)`), factors that are constants (`n*X`),
 negated chains (`not 0 < X < 5`), and arithmetic next to a comparison of constants only (`n > 3`). The other way around
-there is one exception: clingo accepts anything in a rule whose numbers can never fit, such as `X > 5, X < 1`, and clok
-may still report it. A variable that is reported here is not also reported as unused.
+there is one exception: clingo accepts anything in a rule whose numbers can never fit, such as `X > 5, X < 1`, and
+clingore may still report it. A variable that is reported here is not also reported as unused.
 
 ### `lint/unusedVariable`
 
@@ -299,9 +300,9 @@ Without a bound such as `2 { .. }` this always holds, here leaving no answer set
 variable needs another name inside, or the tuple should have `X`.
 
 clingo has a note about every variable in a tuple that is also used outside, but most of those are fine: `Y, X : on(X, Y)`
-counts the same as `X : on(X, Y)`. clok reports only a tuple with nothing else in it, and only when the condition has all its
-variables, as they are, in atoms that are not negated. `#sum { W : chosen }` is W or 0 on purpose, `#count { X : p(X + 1) }`
-asks about a neighbour, and several elements may be meant as one tuple each.
+counts the same as `X : on(X, Y)`. clingore reports only a tuple with nothing else in it, and only when the condition
+has all its variables, as they are, in atoms that are not negated. `#sum { W : chosen }` is W or 0 on purpose, `#count {
+X : p(X + 1) }` asks about a neighbour, and several elements may be meant as one tuple each.
 
 ### `lint/mergedWeight`
 
@@ -343,32 +344,33 @@ clingo puts names and strings after all numbers, so `nil > 1` holds and `vault` 
 and clingo leaves the rule out with no more than a note. The rule only works for [programs](#programs), because the `nil`
 is often in another file. The hint names its place.
 
-clok follows facts through rules, and reports only a name that it has seen on its way to the variable. It says nothing when
+clingore follows facts through rules, and reports only a name that it has seen on its way to the variable. It says
+nothing when
 
 - the rule excludes it: `T != nil`, `T < 9`, or `T` is also in a predicate that has only numbers;
 - the name has a value, from `#const`, or is itself used as a number somewhere, as in `limit + 1`. A name that only `clingo -c`
   gives a value needs a `#const` with a default;
 - both sides of a comparison can be names, since that may be about their order;
-- a negated atom or something clok does not follow, such as `@f(X)`, may rule it out.
+- a negated atom or something clingore does not follow, such as `@f(X)`, may rule it out.
 
 The placeholder `&key|orNil` counts as `nil`, unless the same rule mentions it again.
 
 ## Leave code alone
 
 ```prolog
-% clok-ignore format: the columns line up
+% clingore-ignore format: the columns line up
 grid(1,1,  0;  1,2, 10).
 
-% clok-ignore-start format: a table
+% clingore-ignore-start format: a table
 cost(a,   1).
 cost(bcd, 20).
-% clok-ignore-end format
+% clingore-ignore-end format
 ```
 
-`% clok-ignore-all format: reason` skips the whole file and goes at its top. `clok-ignore` covers the
+`% clingore-ignore-all format: reason` skips the whole file and goes at its top. `clingore-ignore` covers the
 next statement.
 
-Lint rules are silenced the same way, one rule per comment: `% clok-ignore lint/unusedVariable: reason`.
+Lint rules are silenced the same way, one rule per comment: `% clingore-ignore lint/unusedVariable: reason`.
 A comment that silences nothing is reported, so none stay behind.
 
 ## What it promises
@@ -403,13 +405,13 @@ What a valid program means is the same. This is different:
 - **Refused options:** `--lemma-in`, `--lemma-out`, `--pre` and `--output-debug`.
 - **Two bugs of clasp are left out**, where it runs past its own assertion and prints a wrong answer: `--backprop`, also in the
   configurations `handy` and `crafty`, can lose an atom, and `--enum-mode=query` a consequence.
-- **Syntax errors** are found in the same places but described in clok's words.
+- **Syntax errors** are found in the same places but described in clingore's words.
 - `#shows/3.`, which clingo reads as `#show s/3.`, is an error.
 
 Size and speed, against a release build of clingo 5.8.0 without scripts, on a Ryzen 5 5600H with 6 cores. Times are by the
 clock:
 
-| | clingo | clok | `clok run --legacy` |
+| | clingo | clingore | `clingore run --legacy` |
 | --- | --- | --- | --- |
 | Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.26 MB, linter and formatter included | |
 | Compressed with gzip | 1.83 MB; 2.23 MB | 1.16 MB | |
@@ -438,9 +440,9 @@ the source included:
 | The same, already formatted | 116 MB/s |
 | Only rule-heavy encodings | 65 MB/s |
 
-`clok lint` does 69 MB/s on the first input and 18 MB/s on the last with all rules on, except those that need `programs`.
-With only `unsafeVariable` and `unusedVariable` it is 135 and 44 MB/s: what no rule asks for is not worked out.
-A directory of 713 programs, 5.4 MB, takes 26 ms on all 12 threads.
+`clingore lint` does 69 MB/s on the first input and 18 MB/s on the last with all rules on, except those that need
+`programs`. With only `unsafeVariable` and `unusedVariable` it is 135 and 44 MB/s: what no rule asks for is not worked
+out. A directory of 713 programs, 5.4 MB, takes 26 ms on all 12 threads.
 
 Directories are searched and files formatted in parallel, one thread per hardware thread; `BLOOD_THREADS=1` turns that
 off. Reports still come in the order of the paths. `--write` replaces each file as a whole, so it is
@@ -461,12 +463,12 @@ What makes the difference:
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh    # Blood 0.0.19
 blood pkg fetch                                      # Blood's `verify`, only for the tests
-blood build --opt 2 --strip-blame                    # writes ./clok
+blood build --opt 2 --strip-blame                    # writes ./clingore
 blood test --release
 blood check
 blood lint src tests npm/runner/src
-blood lint --dead --entry clok.main --entry clok.wasm.format_into --entry clok.wasm.lint_into \
-  --entry clok_runner.run_arguments src npm/runner/src    # what nothing uses
+blood lint --dead --entry clingore.main --entry clingore.wasm.format_into --entry clingore.wasm.lint_into \
+  --entry clingore_runner.run_arguments src npm/runner/src    # what nothing uses
 ```
 
 `--strip-blame` makes the binary 0.64 MB smaller, but then a crash does not name the function and line. Build without it to
@@ -489,8 +491,9 @@ settings from JSON took 17 KB of 125.
 Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test build.
 
 `tests/stable_model_tests.blood` looks for the answer sets of random programs by brute force, straight from the
-definition of a stable model, and `clok run` has to find the same with any of its options. `tests/instantiation_tests.blood`
-does the same for variables. `tests/clingo_tests.blood` has outputs of clingo 5.8.0, to the byte.
+definition of a stable model, and `clingore run` has to find the same with any of its options.
+`tests/instantiation_tests.blood` does the same for variables. `tests/clingo_tests.blood` has outputs of clingo 5.8.0,
+to the byte.
 
 Some tests make up programs from the grammar (`tests/generator_tests.blood`) and check what has to hold for any of them.
 They run 8 seeds; after a change to what they test, try more. A failure shows the smallest program found:
@@ -499,7 +502,7 @@ They run 8 seeds; after a change to what they test, try more. A failure shows th
 blood test --release tests/property_tests.blood tests/lint_property_tests.blood --seeds 1000:200
 ```
 
-`tests/suppression_model_tests.blood` has `verify` try every sequence of up to 6 `clok-ignore`
+`tests/suppression_model_tests.blood` has `verify` try every sequence of up to 6 `clingore-ignore`
 comments and statements instead.
 
 GitHub runs all of this for every push to main. Once a week, or when started by hand, `deep-test.yml` looks for data
@@ -509,22 +512,22 @@ races, memory errors and leaks, and tries more random programs.
 | --- | --- |
 | `src/syntax` | Tokenizer, parser and the syntax tree. Knows nothing about formatting |
 | `src/diagnostic` | Diagnostics with severity, category, hint and code frame |
-| `src/directive` | Reads `% clok-ignore` comments |
+| `src/directive` | Reads `% clingore-ignore` comments |
 | `src/ground` | The grounder, after gringo: rewrites rules, orders them by dependency, instantiates them |
 | `src/program` | Ground programs, and the `aspif` format they are read from and written to |
 | `src/solve` | The solver, after clasp: preprocessing, conflict-driven search, unfounded sets, optimization, enumeration |
-| `src/run` | `clok run`: clingo's options and what it prints |
+| `src/run` | `clingore run`: clingo's options and what it prints |
 | `src/pretty` | Wadler-style documents and the printer. Knows nothing about clingo |
 | `src/format` | Lays statements out in lines or as a document, places comments, checks the result |
 | `src/lint` | The rules, their suppressions, and the loop that runs them over a file |
-| `src/config` | The settings that `clok.json` and the WebAssembly build have in common |
+| `src/config` | The settings that `clingore.json` and the WebAssembly build have in common |
 | `src/cli` | Options, configuration, files, diffs |
 | `src/wasm` | What the WebAssembly build exports; answers in JSON |
 | `npm` | The JavaScript around it, with its types and tests |
-| `npm/runner` | `clok run` for WebAssembly, with files, output and clock from JavaScript. A package of its own, because only it may have undefined symbols |
+| `npm/runner` | `clingore run` for WebAssembly, with files, output and clock from JavaScript. A package of its own, because only it may have undefined symbols |
 
 `Parser.next_statement` adds one statement to the tree, which keeps every token and comment with its
-position; `clok.syntax.parse` reads a whole program. Formatter and linter take one statement at a time
+position; `clingore.syntax.parse` reads a whole program. Formatter and linter take one statement at a time
 and forget it before the next.
 
 ### Add a lint rule
@@ -550,5 +553,6 @@ pub fn unused_predicate() -> Rule {
 ```
 
 1. Write the file. `src/lint/rule.blood` says what a rule can be about, `src/lint/subjects.blood` what it can ask.
-2. Add it to the list in `src/lint/rules.blood`. Its level in `clok.json`, `% clok-ignore` and the output follow from that.
+2. Add it to the list in `src/lint/rules.blood`. Its level in `clingore.json`, `% clingore-ignore` and the output follow
+   from that.
 3. Add a test, and a section under [Lint rules](#lint-rules).

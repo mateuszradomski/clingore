@@ -1,5 +1,5 @@
 /// Makes terms from the syntax tree.
-namespace clok.ground
+namespace clingore.ground
 
 const NO_TERM: TermId = TermId { index: 0xFFFF_FFFF }
 
@@ -21,13 +21,13 @@ pub fn Reader.of_file(file: u32) -> Reader {
     Reader { file, terms: [], is_theory: [], is_constant: false, symbols: [] }
 }
 
-pub fn Reader.location(reader: Reader, tree: clok.syntax.Tree, index: u32) -> Location {
+pub fn Reader.location(reader: Reader, tree: clingore.syntax.Tree, index: u32) -> Location {
     let node = tree.node(index)
     reader.location_of(tree, node.token_start, node.token_end)
 }
 
 /// Of the tokens `start..end`, which may be none.
-fn Reader.location_of(reader: Reader, tree: clok.syntax.Tree, start: u32, end: u32) -> Location {
+fn Reader.location_of(reader: Reader, tree: clingore.syntax.Tree, start: u32, end: u32) -> Location {
     let first = tree.token(start).span.start
     if start == end { return Location { file: reader.file, start: first, end: first } }
     Location { file: reader.file, start: first, end: tree.token(end - 1).span.end }
@@ -70,8 +70,8 @@ pub fn Symbols.intern_quoted(mut symbols: Symbols, quoted: [u8]) -> StringId {
 }
 
 /// The symbol of a token that stands for one on its own.
-priv fn Symbols.symbol_of_token(mut symbols: Symbols, token: clok.syntax.Token, source: [u8]) -> Symbol {
-    let text = clok.syntax.text_of(source, token.span)
+priv fn Symbols.symbol_of_token(mut symbols: Symbols, token: clingore.syntax.Token, source: [u8]) -> Symbol {
+    let text = clingore.syntax.text_of(source, token.span)
     match token.kind {
         .Identifier => constant_symbol(symbols.intern(text))
         .Number => number_symbol(parse_number(text))
@@ -85,7 +85,7 @@ priv fn Symbols.symbol_of_token(mut symbols: Symbols, token: clok.syntax.Token, 
     }
 }
 
-priv fn operator_of(kind: clok.syntax.TokenKind) -> BinaryOperator {
+priv fn operator_of(kind: clingore.syntax.TokenKind) -> BinaryOperator {
     match kind {
         .Caret => .ExclusiveOr
         .Question => .Or
@@ -103,30 +103,30 @@ priv fn operator_of(kind: clok.syntax.TokenKind) -> BinaryOperator {
 }
 
 /// The alternatives between the brackets of a node: each a list of terms, or `NONE` for one without anything.
-priv fn alternatives_of(tree: clok.syntax.Tree, index: u32, open: u32) -> Vec<u32> {
+priv fn alternatives_of(tree: clingore.syntax.Tree, index: u32, open: u32) -> Vec<u32> {
     let alternatives: Vec<u32> = []
     let position = open + 1
     let child = tree.node(index).first_child
     let end = tree.node(index).token_end
     loop {
-        if child != clok.syntax.NONE && tree.node(child).token_start == position {
+        if child != clingore.syntax.NONE && tree.node(child).token_start == position {
             alternatives.push(child)
             position = tree.node(child).token_end
             child = tree.node(child).next_sibling
-        } else { alternatives.push(clok.syntax.NONE) }
+        } else { alternatives.push(clingore.syntax.NONE) }
         position += 1
         if position >= end { break }
     }
-    assert child == clok.syntax.NONE
+    assert child == clingore.syntax.NONE
     alternatives
 }
 
 /// The terms of the children of a node.
-pub fn Reader.terms_in(reader: Reader, tree: clok.syntax.Tree, list: u32) -> Vec<TermId> {
+pub fn Reader.terms_in(reader: Reader, tree: clingore.syntax.Tree, list: u32) -> Vec<TermId> {
     let terms: Vec<TermId> = []
-    if list == clok.syntax.NONE { return terms }
+    if list == clingore.syntax.NONE { return terms }
     let child = tree.node(list).first_child
-    while child != clok.syntax.NONE {
+    while child != clingore.syntax.NONE {
         terms.push(reader.term(child))
         child = tree.node(child).next_sibling
     }
@@ -139,15 +139,15 @@ pub fn Reader.term(reader: Reader, node: u32) -> TermId {
     term
 }
 
-priv fn ends_in_comma(tree: clok.syntax.Tree, list: u32) -> bool {
+priv fn ends_in_comma(tree: clingore.syntax.Tree, list: u32) -> bool {
     tree.token(tree.node(list).token_end - 1).kind is .Comma
 }
 
-priv fn Reader.read_tuple(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> TermId {
+priv fn Reader.read_tuple(reader: Reader, mut context: Context, tree: clingore.syntax.Tree, index: u32) -> TermId {
     let pool: Vec<TermId> = []
     let position = tree.node(index).token_start + 1
     for list in alternatives_of(tree, index, tree.node(index).token_start) {
-        if list == clok.syntax.NONE {
+        if list == clingore.syntax.NONE {
             pool.push(context.terms.function(STRING_EMPTY, [], reader.location_of(tree, position, position)))
             position += 1
             continue
@@ -162,7 +162,7 @@ priv fn Reader.read_tuple(reader: Reader, mut context: Context, tree: clok.synta
     context.terms.add(.Pool, reader.location(tree, index), pool)
 }
 
-priv fn Reader.read_absolute(reader: Reader, mut context: Context, tree: clok.syntax.Tree, index: u32) -> TermId {
+priv fn Reader.read_absolute(reader: Reader, mut context: Context, tree: clingore.syntax.Tree, index: u32) -> TermId {
     let location = reader.location(tree, index)
     let pool: Vec<TermId> = []
     for list in alternatives_of(tree, index, tree.node(index).token_start) {
@@ -175,14 +175,14 @@ priv fn Reader.read_absolute(reader: Reader, mut context: Context, tree: clok.sy
 priv fn Reader.read_call(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     index: u32
 ) -> TermId {
     let node = tree.node(index)
     let is_script = tree.token(node.token_start).kind is .At
     let name_token = node.token_start + if is_script { 1 } else { 0 }
-    let name = context.symbols.intern(clok.syntax.text_of(source, tree.token(name_token).span))
+    let name = context.symbols.intern(clingore.syntax.text_of(source, tree.token(name_token).span))
     let location = reader.location(tree, index)
     if node.kind is .NameTerm {
         if is_script { return context.terms.add(.Script(name), location, []) }
@@ -202,7 +202,7 @@ priv fn Reader.read_call(
 
 /// Theory terms are not evaluated, and brackets in them mean something else.
 /// Every operand of a theory term is a sequence, also when it has no operators.
-pub fn Reader.theory_term(reader: Reader, mut context: Context, tree: clok.syntax.Tree, node: u32) -> TermId {
+pub fn Reader.theory_term(reader: Reader, mut context: Context, tree: clingore.syntax.Tree, node: u32) -> TermId {
     let term = reader.term(node)
     if tree.node(node).kind is .TheoryOperation { return term }
     context.terms.add(.TheorySequence, reader.location(tree, node), [term])
@@ -211,13 +211,13 @@ pub fn Reader.theory_term(reader: Reader, mut context: Context, tree: clok.synta
 pub fn Reader.theory_terms_in(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     list: u32
 ) -> Vec<TermId> {
     let terms: Vec<TermId> = []
-    if list == clok.syntax.NONE { return terms }
+    if list == clingore.syntax.NONE { return terms }
     let child = tree.node(list).first_child
-    while child != clok.syntax.NONE {
+    while child != clingore.syntax.NONE {
         terms.push(reader.theory_term(mut context, tree, child))
         child = tree.node(child).next_sibling
     }
@@ -227,7 +227,7 @@ pub fn Reader.theory_terms_in(
 priv fn Reader.read_theory_node(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     index: u32
 ) -> TermId {
@@ -239,13 +239,13 @@ priv fn Reader.read_theory_node(
             let child = node.first_child
             let position = node.token_start
             while position < node.token_end {
-                if child != clok.syntax.NONE && tree.node(child).token_start == position {
+                if child != clingore.syntax.NONE && tree.node(child).token_start == position {
                     parts.push(reader.term(child))
                     position = tree.node(child).token_end
                     child = tree.node(child).next_sibling
                     continue
                 }
-                let operator = context.symbols.intern(clok.syntax.text_of(source, tree.token(position).span))
+                let operator = context.symbols.intern(clingore.syntax.text_of(source, tree.token(position).span))
                 parts.push(context.terms.add(.TheoryOperator(operator), location, []))
                 position += 1
             }
@@ -260,7 +260,7 @@ priv fn Reader.read_theory_node(
         }
         _ => {
             assert node.kind is .FunctionTerm
-            let name = context.symbols.intern(clok.syntax.text_of(source, tree.token(node.token_start).span))
+            let name = context.symbols.intern(clingore.syntax.text_of(source, tree.token(node.token_start).span))
             let list = tree.node(node.first_child).first_child
             context.terms.add(.TheoryFunction(name), location, reader.theory_terms_in(mut context, tree, list))
         }
@@ -270,7 +270,7 @@ priv fn Reader.read_theory_node(
 priv fn Reader.read_node(
     reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     index: u32
 ) -> TermId {
@@ -284,7 +284,7 @@ priv fn Reader.read_node(
             context.terms.value(symbol, reader.location(tree, index))
         }
         .VariableTerm => {
-            let name = context.symbols.intern(clok.syntax.text_of(source, first.span))
+            let name = context.symbols.intern(clingore.syntax.text_of(source, first.span))
             context.terms.variable(name, 0, reader.location(tree, index))
         }
         .AnonymousTerm => context.terms.variable(STRING_ANONYMOUS, 0, reader.location(tree, index))
@@ -311,7 +311,7 @@ priv fn Reader.read_node(
     }
 }
 
-priv fn Reader.mark_theory(mut reader: Reader, tree: clok.syntax.Tree) {
+priv fn Reader.mark_theory(mut reader: Reader, tree: clingore.syntax.Tree) {
     reader.is_theory.clear()
     if !tree.has_context { return }
     let has_theory = false
@@ -322,7 +322,7 @@ priv fn Reader.mark_theory(mut reader: Reader, tree: clok.syntax.Tree) {
     while index > 0 {
         index -= 1
         let node = tree.nodes[index]
-        if node.parent == clok.syntax.NONE { continue }
+        if node.parent == clingore.syntax.NONE { continue }
         let parent = tree.node(node.parent)
         let starts_theory = match parent.kind {
             .TheoryElement => node.kind is .TermList
@@ -338,7 +338,7 @@ priv fn Reader.mark_theory(mut reader: Reader, tree: clok.syntax.Tree) {
 pub fn Reader.read_terms(
     mut reader: Reader
     mut context: Context
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
     is_constant: bool
 ) {
@@ -356,7 +356,7 @@ pub fn Reader.read_terms(
 pub fn Reader.read_fact(
     mut reader: Reader
     mut symbols: Symbols
-    tree: clok.syntax.Tree
+    tree: clingore.syntax.Tree
     source: [u8]
 ) -> Option<Symbol> {
     let extents = tree.extents.view_of()
@@ -404,7 +404,7 @@ pub fn Reader.read_fact(
                 if name.kind is .At { return .None }
                 let start = reader.symbols.len() - argument_count
                 let function = symbols.function(
-                    symbols.intern(clok.syntax.text_of(source, name.span)), reader.symbols.view_of()[start..]
+                    symbols.intern(clingore.syntax.text_of(source, name.span)), reader.symbols.view_of()[start..]
                 )
                 reader.symbols.truncate(start)
                 nodes.truncate(start)

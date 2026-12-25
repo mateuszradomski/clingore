@@ -1,5 +1,5 @@
 /// Statements without pools, and without chains of comparisons.
-namespace clok.ground
+namespace clingore.ground
 
 /// Every way to choose one item of each list. The choice of the last list changes fastest.
 priv fn nested_product(lists: [Vec<TermId>]) -> Vec<Vec<TermId>> {

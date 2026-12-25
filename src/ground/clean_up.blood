@@ -1,7 +1,7 @@
 /// Between two steps of an incremental program, clingo forgets the atoms that can never hold and turns those that
 /// always hold into facts. This keeps the next steps small, and it makes room for atoms that a rule only looked for in
 /// this step: when they are derived later, they are new and get shown.
-namespace clok.ground
+namespace clingore.ground
 
 /// What is known about an atom of the ground program for all steps to come.
 @derive(Copy, Eq)

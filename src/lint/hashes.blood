@@ -1,6 +1,6 @@
 /// Gives equal things equal numbers, counted from 0. Knows only their hashes; whoever uses it keeps the
 /// things themselves and says whether two are really equal.
-namespace clok.lint
+namespace clingore.lint
 
 pub struct HashTable {
     priv hashes: Vec<u32>
@@ -15,7 +15,7 @@ pub fn HashTable.new() -> HashTable { HashTable { hashes: [], slots: empty_slots
 priv fn empty_slots(count: u64) -> Vec<u32> {
     assert count & (count - 1) == 0
     let slots: Vec<u32> = Vec.with_capacity(count)
-    for _ in 0..count { slots.push(clok.syntax.NONE) }
+    for _ in 0..count { slots.push(clingore.syntax.NONE) }
     slots
 }
 
@@ -27,7 +27,7 @@ pub fn HashTable.clear(mut t: HashTable) {
         index -= 1
         let slot = t.hashes[index].to_u64() & (t.slots.len() - 1)
         while t.slots[slot] != index.to_u32() { slot = (slot + 1) & (t.slots.len() - 1) }
-        t.slots[slot] = clok.syntax.NONE
+        t.slots[slot] = clingore.syntax.NONE
     }
     t.hashes.clear()
 }
@@ -38,7 +38,7 @@ pub fn HashTable.clear(mut t: HashTable) {
 pub fn HashTable.id_of(mut t: HashTable, hash: u32, is_same: u32 -> bool) -> u32 {
     let mask = t.slots.len() - 1
     let slot = hash.to_u64() & mask
-    while t.slots[slot] != clok.syntax.NONE {
+    while t.slots[slot] != clingore.syntax.NONE {
         let id = t.slots[slot]
         if t.hashes[id.to_u64()] == hash && is_same(id) { return id }
         slot = (slot + 1) & mask
@@ -55,12 +55,12 @@ pub fn HashTable.id_of(mut t: HashTable, hash: u32, is_same: u32 -> bool) -> u32
 pub fn HashTable.find(t: HashTable, hash: u32, is_same: u32 -> bool) -> u32 {
     let mask = t.slots.len() - 1
     let slot = hash.to_u64() & mask
-    while t.slots[slot] != clok.syntax.NONE {
+    while t.slots[slot] != clingore.syntax.NONE {
         let id = t.slots[slot]
         if t.hashes[id.to_u64()] == hash && is_same(id) { return id }
         slot = (slot + 1) & mask
     }
-    clok.syntax.NONE
+    clingore.syntax.NONE
 }
 
 priv fn HashTable.grow(mut t: HashTable) {
@@ -68,7 +68,7 @@ priv fn HashTable.grow(mut t: HashTable) {
     let mask = t.slots.len() - 1
     for index in 0..t.hashes.len() {
         let slot = t.hashes[index].to_u64() & mask
-        while t.slots[slot] != clok.syntax.NONE { slot = (slot + 1) & mask }
+        while t.slots[slot] != clingore.syntax.NONE { slot = (slot + 1) & mask }
         t.slots[slot] = index.to_u32()
     }
 }
@@ -86,10 +86,10 @@ pub fn hash_of(text: [u8]) -> u32 {
 
 /// Of the tokens from `start` to `end`, whatever is between them.
 @overflow(wrap)
-pub fn hash_of_tokens(source: [u8], tree: clok.syntax.Tree, start: u32, end: u32) -> u32 {
+pub fn hash_of_tokens(source: [u8], tree: clingore.syntax.Tree, start: u32, end: u32) -> u32 {
     let hash = HASH_START
     for index in start..end {
-        for byte in clok.syntax.text_of(source, tree.token(index).span) { hash = (hash ^ byte.to_u32()) * HASH_FACTOR }
+        for byte in clingore.syntax.text_of(source, tree.token(index).span) { hash = (hash ^ byte.to_u32()) * HASH_FACTOR }
         // `a b` is not `ab`. No token has a NUL.
         hash = hash * HASH_FACTOR
     }
@@ -97,11 +97,11 @@ pub fn hash_of_tokens(source: [u8], tree: clok.syntax.Tree, start: u32, end: u32
 }
 
 /// Whether two ranges of tokens are the same, whatever is between them.
-pub fn are_same_tokens(source: [u8], tree: clok.syntax.Tree, first: TokenRange, second: TokenRange) -> bool {
+pub fn are_same_tokens(source: [u8], tree: clingore.syntax.Tree, first: TokenRange, second: TokenRange) -> bool {
     if first.end - first.start != second.end - second.start { return false }
     for index in 0..first.end - first.start {
-        let left = clok.syntax.text_of(source, tree.token(first.start + index).span)
-        let right = clok.syntax.text_of(source, tree.token(second.start + index).span)
+        let left = clingore.syntax.text_of(source, tree.token(first.start + index).span)
+        let right = clingore.syntax.text_of(source, tree.token(second.start + index).span)
         if !std.bytes.eq(left, right) { return false }
     }
     true
@@ -113,9 +113,9 @@ pub struct TokenRange {
     pub end: u32
 }
 
-pub fn range_of(node: clok.syntax.Node) -> TokenRange { TokenRange { start: node.token_start, end: node.token_end } }
+pub fn range_of(node: clingore.syntax.Node) -> TokenRange { TokenRange { start: node.token_start, end: node.token_end } }
 
-pub fn TokenRange.span(range: TokenRange, tree: clok.syntax.Tree) -> clok.syntax.Span {
+pub fn TokenRange.span(range: TokenRange, tree: clingore.syntax.Tree) -> clingore.syntax.Span {
     assert range.start < range.end
-    clok.syntax.Span { start: tree.token(range.start).span.start, end: tree.token(range.end - 1).span.end }
+    clingore.syntax.Span { start: tree.token(range.start).span.start, end: tree.token(range.end - 1).span.end }
 }

@@ -1,5 +1,5 @@
 /// A line diff (Myers' greedy algorithm) printed as a unified patch.
-namespace clok.cli
+namespace clingore.cli
 
 @derive(Copy, Eq)
 priv enum EditKind { Keep, Remove, Insert }
@@ -15,7 +15,7 @@ priv struct Edit {
 priv const CONTEXT_LINES: u64 = 3
 
 pub fn push_diff(
-    mut out: std.bytes.Bytes, palette: clok.diagnostic.Palette, path: str, before: [u8], after: [u8],
+    mut out: std.bytes.Bytes, palette: clingore.diagnostic.Palette, path: str, before: [u8], after: [u8],
 ) {
     let old = split_lines(before)
     let new = split_lines(after)
@@ -33,9 +33,9 @@ pub fn push_diff(
         for position in start..end {
             let edit = edits[position]
             match edit.kind {
-                .Keep => push_diff_line(mut out, palette, .Dim, " ", clok.syntax.text_of(before, old[edit.before]))
-                .Remove => push_diff_line(mut out, palette, .Red, "-", clok.syntax.text_of(before, old[edit.before]))
-                .Insert => push_diff_line(mut out, palette, .Green, "+", clok.syntax.text_of(after, new[edit.after]))
+                .Keep => push_diff_line(mut out, palette, .Dim, " ", clingore.syntax.text_of(before, old[edit.before]))
+                .Remove => push_diff_line(mut out, palette, .Red, "-", clingore.syntax.text_of(before, old[edit.before]))
+                .Insert => push_diff_line(mut out, palette, .Green, "+", clingore.syntax.text_of(after, new[edit.after]))
             }
         }
         index = end
@@ -47,7 +47,7 @@ pub fn push_diff(
 }
 
 priv fn push_diff_line(
-    mut out: std.bytes.Bytes, palette: clok.diagnostic.Palette, colour: clok.diagnostic.Colour, sign: str, line: [u8],
+    mut out: std.bytes.Bytes, palette: clingore.diagnostic.Palette, colour: clingore.diagnostic.Colour, sign: str, line: [u8],
 ) {
     let text = std.bytes.Bytes.with_capacity(line.len() + 1)
     text.push_str(sign)
@@ -68,7 +68,7 @@ priv fn hunk_end(edits: Vec<Edit>, first: u64) -> u64 {
 }
 
 priv fn push_hunk_header(
-    mut out: std.bytes.Bytes, palette: clok.diagnostic.Palette, edits: Vec<Edit>, start: u64, end: u64,
+    mut out: std.bytes.Bytes, palette: clingore.diagnostic.Palette, edits: Vec<Edit>, start: u64, end: u64,
 ) {
     let removed: u64 = 0
     let inserted: u64 = 0
@@ -82,19 +82,19 @@ priv fn push_hunk_header(
     out.push_byte('\n')
 }
 
-priv fn split_lines(text: [u8]) -> Vec<clok.syntax.Span> {
-    let lines: Vec<clok.syntax.Span> = []
+priv fn split_lines(text: [u8]) -> Vec<clingore.syntax.Span> {
+    let lines: Vec<clingore.syntax.Span> = []
     let start: u64 = 0
     while start < text.len() {
         let end = std.bytes.find_byte(text, start, text.len(), '\n')
-        lines.push(clok.syntax.span_of(start, end))
+        lines.push(clingore.syntax.span_of(start, end))
         start = end + 1
     }
     lines
 }
 
 priv fn diff_lines(
-    before: [u8], old: Vec<clok.syntax.Span>, after: [u8], new: Vec<clok.syntax.Span>,
+    before: [u8], old: Vec<clingore.syntax.Span>, after: [u8], new: Vec<clingore.syntax.Span>,
 ) -> Vec<Edit> {
     let shorter = std.num.min(old.len(), new.len())
     let prefix: u64 = 0
@@ -116,8 +116,8 @@ priv fn diff_lines(
     edits
 }
 
-priv fn same_line(before: [u8], old: clok.syntax.Span, after: [u8], new: clok.syntax.Span) -> bool {
-    std.bytes.eq(clok.syntax.text_of(before, old), clok.syntax.text_of(after, new))
+priv fn same_line(before: [u8], old: clingore.syntax.Span, after: [u8], new: clingore.syntax.Span) -> bool {
+    std.bytes.eq(clingore.syntax.text_of(before, old), clingore.syntax.text_of(after, new))
 }
 
 @derive(Copy)
@@ -132,7 +132,7 @@ priv struct Area {
 /// came before them on both sides. That needs one pass and no search. For any other two texts the
 /// edits are still right, but there may be more of them than necessary.
 priv fn push_middle(
-    mut edits: Vec<Edit>, before: [u8], old: Vec<clok.syntax.Span>, after: [u8], new: Vec<clok.syntax.Span>,
+    mut edits: Vec<Edit>, before: [u8], old: Vec<clingore.syntax.Span>, after: [u8], new: Vec<clingore.syntax.Span>,
     area: Area,
 ) {
     let x: u64 = 0
@@ -142,7 +142,7 @@ priv fn push_middle(
     let changed_y: u64 = 0
     let old_bytes: u64 = 0
     // As if the byte order mark, which formatting removes, were on both sides.
-    let new_bytes = if area.old_start == 0 { clok.format.mark_length(before) } else { 0 }
+    let new_bytes = if area.old_start == 0 { clingore.format.mark_length(before) } else { 0 }
     while x < area.old_count || y < area.new_count {
         let has_both = x < area.old_count && y < area.new_count
         if has_both && old_bytes == new_bytes
@@ -154,10 +154,10 @@ priv fn push_middle(
             changed_x = x
             changed_y = y
         } else if x < area.old_count && (y == area.new_count || old_bytes <= new_bytes) {
-            old_bytes += filled_bytes(clok.syntax.text_of(before, old[area.old_start + x]))
+            old_bytes += filled_bytes(clingore.syntax.text_of(before, old[area.old_start + x]))
             x += 1
         } else {
-            new_bytes += filled_bytes(clok.syntax.text_of(after, new[area.new_start + y]))
+            new_bytes += filled_bytes(clingore.syntax.text_of(after, new[area.new_start + y]))
             y += 1
         }
     }

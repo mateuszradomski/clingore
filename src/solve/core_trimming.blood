@@ -1,6 +1,6 @@
 /// Cores that are not relaxed yet, and attempts to find smaller ones in them.
 /// A port of `UncoreMinimize::Todo` of clasp, Copyright (c) 2010-2024 Benjamin Kaufmann, MIT License.
-namespace clok.solve
+namespace clingore.solve
 
 struct PendingCores {
     /// Each core ends with `NO_CORE_LITERAL` while cores are only collected.

@@ -1,5 +1,5 @@
 /// Path patterns: `*` stands for anything within a name, `**` for any number of directories.
-namespace clok.cli
+namespace clingore.cli
 
 pub fn is_pattern(path: str) -> bool { path.contains("*") }
 

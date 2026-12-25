@@ -1,5 +1,5 @@
 /// How many terminal columns text takes.
-namespace clok.pretty
+namespace clingore.pretty
 
 @derive(Copy)
 pub struct Measured {

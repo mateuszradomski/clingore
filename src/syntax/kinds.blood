@@ -1,6 +1,6 @@
 /// The vocabulary of the clingo language: every token and node the syntax tree can hold.
 /// Mirrors the grammar of clingo 5.8 (`libgringo/src/input/nongroundgrammar.yy`).
-namespace clok.syntax
+namespace clingore.syntax
 
 @derive(Copy, Eq)
 pub enum TokenKind {

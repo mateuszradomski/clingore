@@ -1,5 +1,5 @@
 /// Unit propagation: implications, then clauses, then everything else, for each literal of the trail in turn.
-namespace clok.solve
+namespace clingore.solve
 
 /// What propagation of one literal through its clauses found. `failed` is the literal that cannot become true.
 @derive(Copy)

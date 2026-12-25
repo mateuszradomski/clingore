@@ -1,8 +1,8 @@
 /// Layout tests. Each case gives a program and exactly how it should look; `check_format` also
 /// formats the result again, so every case doubles as an idempotence test.
-namespace clok.format
+namespace clingore.format
 
-priv fn formatted(source: str, style: clok.pretty.Style) -> str {
+priv fn formatted(source: str, style: clingore.pretty.Style) -> str {
     let output = try { format(source, style)? } catch {
         FormatError.Syntax(diagnostics) => {
             return "syntax error: ${diagnostics[0].message}"
@@ -13,7 +13,7 @@ priv fn formatted(source: str, style: clok.pretty.Style) -> str {
 }
 
 priv fn check_format(source: str, expected: str) {
-    let style = clok.pretty.Style {}
+    let style = clingore.pretty.Style {}
     let once = formatted(source, style)
     assert once == expected
     assert formatted(once, style) == once
@@ -231,18 +231,18 @@ test "an empty line inside a broken body survives" {
 }
 
 test "ignored code is left alone" {
-    check_format("% clok-ignore format: table\nm(1,  0).\nn(1,  0).", "% clok-ignore format: table\nm(1,  0).\nn(1, 0).\n")
+    check_format("% clingore-ignore format: table\nm(1,  0).\nn(1,  0).", "% clingore-ignore format: table\nm(1,  0).\nn(1, 0).\n")
     check_format(
-        "% clok-ignore-start format\na( 1 ).   b( 2 ).\n\n\nc( 3 ).\n% clok-ignore-end format\nd( 4 ).",
-        "% clok-ignore-start format\na( 1 ).   b( 2 ).\n\n\nc( 3 ).\n% clok-ignore-end format\nd(4).\n",
+        "% clingore-ignore-start format\na( 1 ).   b( 2 ).\n\n\nc( 3 ).\n% clingore-ignore-end format\nd( 4 ).",
+        "% clingore-ignore-start format\na( 1 ).   b( 2 ).\n\n\nc( 3 ).\n% clingore-ignore-end format\nd(4).\n",
     )
-    check_format("% clok-ignore-all format\na( 1 ).", "% clok-ignore-all format\na( 1 ).")
+    check_format("% clingore-ignore-all format\na( 1 ).", "% clingore-ignore-all format\na( 1 ).")
     // Each of several comments counts, not just the last one.
     check_format(
-        "% clok-ignore-start format\na( 1 ).\n% clok-ignore-end format\n% clok-ignore format: one\nb( 2 ).\nc( 3 ).",
-        "% clok-ignore-start format\na( 1 ).\n% clok-ignore-end format\n% clok-ignore format: one\nb( 2 ).\nc(3).\n",
+        "% clingore-ignore-start format\na( 1 ).\n% clingore-ignore-end format\n% clingore-ignore format: one\nb( 2 ).\nc( 3 ).",
+        "% clingore-ignore-start format\na( 1 ).\n% clingore-ignore-end format\n% clingore-ignore format: one\nb( 2 ).\nc(3).\n",
     )
-    check_format("% clok-ignore lint: not ours\na( 1 ).", "% clok-ignore lint: not ours\na(1).\n")
+    check_format("% clingore-ignore lint: not ours\na( 1 ).", "% clingore-ignore lint: not ours\na(1).\n")
 }
 
 test "L2BEAT placeholders" {
@@ -255,15 +255,15 @@ test "L2BEAT placeholders" {
 
 test "the first statement is measured from the start of the line" {
     // The head and the first literal fit, but the second literal does not and needs a document.
-    let narrow = clok.pretty.Style { line_width: 12 }
+    let narrow = clingore.pretty.Style { line_width: 12 }
     let expected = "q(X, Y) :-\n  p(X),\n  r(\n    Y, Long\n  ).\n"
     assert formatted("q(X,Y):-p(X),r(Y,Long).", narrow) == expected
 }
 
 test "style options" {
-    let narrow = clok.pretty.Style { line_width: 12, indent_width: 4, indent_style: .Space }
+    let narrow = clingore.pretty.Style { line_width: 12, indent_width: 4, indent_style: .Space }
     assert formatted("head:-body,more.", narrow) == "head :-\n    body,\n    more.\n"
-    let tabs = clok.pretty.Style { line_width: 12, indent_width: 4, indent_style: .Tab }
+    let tabs = clingore.pretty.Style { line_width: 12, indent_width: 4, indent_style: .Tab }
     assert formatted("head:-body,more.", tabs) == "head :-\n\tbody,\n\tmore.\n"
 }
 
@@ -305,7 +305,7 @@ test "comments anywhere never change the program or its second formatting" (seed
                 source.push(token)
                 source.push(if random.below(4) == 0 { GAPS[random.below(GAPS.len())] } else { " " })
             }
-            let style = clok.pretty.Style { line_width: 20 + random.below(80).to_u32() }
+            let style = clingore.pretty.Style { line_width: 20 + random.below(80).to_u32() }
             let once = formatted(source, style)
             assert !once.starts_with("syntax error") && !once.starts_with("unfaithful")
             assert formatted(once, style) == once
@@ -314,8 +314,8 @@ test "comments anywhere never change the program or its second formatting" (seed
 }
 
 /// One statement, always by way of a document.
-priv fn formatted_as_document(source: str, style: clok.pretty.Style) -> str {
-    let parser = clok.syntax.Parser.open(source)
+priv fn formatted_as_document(source: str, style: clingore.pretty.Style) -> str {
+    let parser = clingore.syntax.Parser.open(source)
     let f = Formatter.new(source, style)
     assert parser.next_statement(source)
     f.spacing.read(source, mut parser.tree, 0)
@@ -331,7 +331,7 @@ test "statements written line by line look as their documents do" (seed: u64) {
     let random = std.rand.seeded(seed)
     for _ in 0..200 {
         for program in PROGRAMS {
-            let style = clok.pretty.Style {
+            let style = clingore.pretty.Style {
                 line_width: 1 + random.below(80).to_u32(),
                 indent_width: 1 + random.below(8).to_u32(),
                 indent_style: if random.below(2) == 0 { .Space } else { .Tab },
@@ -353,7 +353,7 @@ priv const STATEMENTS: [str; 10] = [
 test "a statement looks the same alone and deep inside a long file" (seed: u64) {
     // Long enough for tokens to be released many times, at different places for each seed.
     let random = std.rand.seeded(seed)
-    let style = clok.pretty.Style {}
+    let style = clingore.pretty.Style {}
     let source: str = ""
     let expected: str = ""
     for _ in 0..2_000 {
@@ -370,9 +370,9 @@ priv enum Verdict { Faithful, Doubtful, Unfaithful }
 
 /// Compares `output` with `source` as if everything up to token `start` were plain statements.
 priv fn compared(source: str, output: str, start: u32) -> Verdict {
-    let tree = clok.syntax.parse(source).tree
+    let tree = clingore.syntax.parse(source).tree
     let end = (tree.tokens.len() - 1).to_u32()
-    let text = clok.pretty.Output.with_capacity(output.len())
+    let text = clingore.pretty.Output.with_capacity(output.len())
     text.push_bytes(output)
     let comparison = Comparison {}
     try {
@@ -395,19 +395,19 @@ priv fn is_really_faithful(source: str, output: str) -> bool {
 
 /// The same by looking at both as a whole, which is slow and obviously right.
 priv fn has_same_tokens(source: str, output: str) -> bool {
-    let before = clok.syntax.parse(source).tree
-    let after = clok.syntax.parse(output).tree
+    let before = clingore.syntax.parse(source).tree
+    let after = clingore.syntax.parse(output).tree
     if before.tokens.len() != after.tokens.len() || before.comments.len() != after.comments.len() { return false }
     for index in 0..before.tokens.len() {
         if before.tokens[index].kind != after.tokens[index].kind { return false }
         let is_same = std.bytes.eq(
-            clok.syntax.text_of(source, before.tokens[index].span), clok.syntax.text_of(output, after.tokens[index].span),
+            clingore.syntax.text_of(source, before.tokens[index].span), clingore.syntax.text_of(output, after.tokens[index].span),
         )
         if !is_same { return false }
     }
     for index in 0..before.comments.len() {
         let is_same = std.bytes.eq(
-            clok.syntax.text_of(source, before.comments[index].span), clok.syntax.text_of(output, after.comments[index].span),
+            clingore.syntax.text_of(source, before.comments[index].span), clingore.syntax.text_of(output, after.comments[index].span),
         )
         if !is_same { return false }
     }
@@ -421,16 +421,16 @@ test "damage to the output never passes for faithful" (seed: u64) {
     // Parsing the damaged output for real tells what the verdict on it may be.
     let random = std.rand.seeded(seed)
     for program in PROGRAMS {
-        let output = formatted(program, clok.pretty.Style { line_width: 30 })
+        let output = formatted(program, clingore.pretty.Style { line_width: 30 })
         assert !(compared(program, output, 0) is .Unfaithful)
-        assert !(compared(program, output, clok.syntax.NONE) is .Unfaithful)
+        assert !(compared(program, output, clingore.syntax.NONE) is .Unfaithful)
         for _ in 0..300 {
             let at = random.below(output.len())
             let resumed = at + random.below(2)
             let damaged = "${output[..at]}${DAMAGE[random.below(DAMAGE.len())]}${output[resumed..]}"
             if is_really_faithful(program, damaged) { continue }
             assert !(compared(program, damaged, 0) is .Faithful)
-            assert !(compared(program, damaged, clok.syntax.NONE) is .Faithful)
+            assert !(compared(program, damaged, clingore.syntax.NONE) is .Faithful)
         }
     }
 }
@@ -444,7 +444,7 @@ test "parsing one statement at a time finds what parsing everything at once does
             source.push(GAPS[random.below(GAPS.len())])
             source.push("\n")
         }
-        let output = formatted(source, clok.pretty.Style { line_width: 10 + random.below(70).to_u32() })
+        let output = formatted(source, clingore.pretty.Style { line_width: 10 + random.below(70).to_u32() })
         assert is_really_faithful(source, output)
         assert has_same_tokens(source, output)
         for _ in 0..10 {
@@ -462,26 +462,26 @@ test "a placeholder is no reason to parse everything again" {
     for (source, output) in [
         ("p(&a\n).", "p(&a).\n"), ("p(&a.b|orNil ,X).", "p(&a.b|orNil, X).\n"), ("p(&$$a:raw|quote ;1).", "p(&$$a:raw|quote; 1).\n"),
     ] {
-        assert formatted(source, clok.pretty.Style {}) == output
+        assert formatted(source, clingore.pretty.Style {}) == output
         assert compared(source, output, 0) is .Faithful
-        assert compared(source, output, clok.syntax.NONE) is .Faithful
+        assert compared(source, output, clingore.syntax.NONE) is .Faithful
     }
     // Without the blank the key would go on, or take in what follows it.
     for (source, output) in [
         ("p(X) :- X = &a .", "p(X) :- X = &a.\nb.\n"), ("p(&a |orNil|).", "p(&a|orNil|).\n"), ("p(&a :raw).", "p(&a:raw).\n"),
     ] {
         assert !(compared(source, output, 0) is .Faithful)
-        assert !(compared(source, output, clok.syntax.NONE) is .Faithful)
+        assert !(compared(source, output, clingore.syntax.NONE) is .Faithful)
     }
 }
 
 test "what is behind the output does not count as output" {
     let source = "abc(1). abc(2)."
-    let tree = clok.syntax.parse(source).tree
-    let text = clok.pretty.Output.with_capacity(64)
+    let tree = clingore.syntax.parse(source).tree
+    let text = clingore.pretty.Output.with_capacity(64)
     text.push_bytes("abc(1). ")
     let room = text.room(24)
-    clok.pretty.copy_bytes(mut room, 0, "abc(2).", 0, 7)
+    clingore.pretty.copy_bytes(mut room, 0, "abc(2).", 0, 7)
     let comparison = Comparison {}
     let end = (tree.tokens.len() - 1).to_u32()
     let is_accepted = try {

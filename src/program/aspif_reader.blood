@@ -1,6 +1,6 @@
 /// Reads a ground program in the format `aspif`, version 1.0.0, as `gringo` writes it.
 /// A port of the reader in clasp (Copyright (c) 2016-2024 Benjamin Kaufmann, MIT License), with the same messages.
-namespace clok.program
+namespace clingore.program
 
 pub struct AspifError {
     pub line: u32

@@ -1,5 +1,5 @@
 /// `:- p(X), #count { X : p(X) } > 1.`: the X inside is the one outside, so there is only one to count.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn global_tuple() -> Rule {
     Rule {

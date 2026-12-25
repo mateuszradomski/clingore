@@ -1,7 +1,7 @@
 /// The Berkmin heuristic: decides a variable of the last learned constraint that is not satisfied yet, and if there is
 /// none, the most active variable.
 /// A port of `ClaspBerkmin` of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
-namespace clok.solve
+namespace clingore.solve
 
 @derive(Copy)
 struct BerkminScore {
@@ -168,7 +168,7 @@ fn Solver.finish_berkmin(mut solver: Solver) {
 }
 
 fn Berkmin.fill_cache(mut berkmin: Berkmin, mut keys: Vec<u64>) {
-    clok.sort.sort_numbers(mut keys)
+    clingore.sort.sort_numbers(mut keys)
     berkmin.cache.clear()
     berkmin.cache_front = 0
     for key in keys { berkmin.cache.push((key & 0xFFFF_FFFF).to_u32()) }

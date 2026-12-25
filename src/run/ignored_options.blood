@@ -1,6 +1,6 @@
 /// Options that have no effect here. They do not change which answers are right, but nobody should wonder about them.
 /// A port of the options of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
-namespace clok.run
+namespace clingore.run
 
 const THREADS_MAX: u32 = 64
 const DISTRIBUTED_LBD_MAX: u32 = 127
@@ -61,11 +61,11 @@ fn RunOptions.warn_of_ignored(mut options: RunOptions, given: Vec<GivenOption>) 
         let limit = item.value.find(",") ?? item.value.len()
         if OPTIONS[item.option].name != "del-max" || limit == item.value.len() { continue }
         if !is_off(item.value[limit + 1..item.value.len()].clone()) {
-            options.warnings.push("the memory limit of option 'del-max' has no effect in clok")
+            options.warnings.push("the memory limit of option 'del-max' has no effect in clingore")
         }
     }
     for name in options.ignored.clone() {
-        let warning = "option '$name' has no effect in clok"
+        let warning = "option '$name' has no effect in clingore"
         if !options.warnings.contains(warning) { options.warnings.push(warning) }
     }
 }

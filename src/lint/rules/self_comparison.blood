@@ -1,5 +1,5 @@
 /// `X < X`: the answer does not depend on X.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn self_comparison() -> Rule {
     Rule {

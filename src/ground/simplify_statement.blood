@@ -1,6 +1,6 @@
 /// Simplifies the terms of statements. What can never hold goes away, and what the terms contain besides terms becomes
 /// literals.
-namespace clok.ground
+namespace clingore.ground
 
 /// What the literals of one place share while they are simplified.
 @derive(Copy)

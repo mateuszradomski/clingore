@@ -1,6 +1,6 @@
 /// The options of clasp that configure how to solve. Each function returns whether the value is valid.
 /// A port of the options of clasp, Copyright (c) 2006-2024 Benjamin Kaufmann, MIT License.
-namespace clok.run
+namespace clingore.run
 
 fn RunOptions.apply(mut options: RunOptions, option: u64, value: str) -> bool {
     let group = OPTIONS[option].group
@@ -25,7 +25,7 @@ fn apply_flag(value: str, mut flag: bool) -> bool {
     flag || is_off(value)
 }
 
-fn apply_context_option(name: str, value: str, mut settings: clok.solve.Settings) -> bool {
+fn apply_context_option(name: str, value: str, mut settings: clingore.solve.Settings) -> bool {
     if name == "learn-explicit" { return apply_flag(value, mut settings.learns_explicitly) }
     assert name == "sat-prepro"
     apply_prepare_option(value, mut settings.prepare)
@@ -35,11 +35,11 @@ fn apply_context_option(name: str, value: str, mut settings: clok.solve.Settings
 const PREPARE_LIMITS_MAX: [u32; 5] = [(1 << 11) - 1, (1 << 16) - 1, (1 << 12) - 1, (1 << 7) - 1, (1 << 16) - 1]
 
 /// `2,iter=20,occ=25,time=240`. A limit without a name is the one after the last.
-fn apply_prepare_option(value: str, mut prepare: clok.solve.PrepareSettings) -> bool {
+fn apply_prepare_option(value: str, mut prepare: clingore.solve.PrepareSettings) -> bool {
     let cursor = cursor_of(value)
-    prepare = clok.solve.PrepareSettings {}
+    prepare = clingore.solve.PrepareSettings {}
     if cursor.is_off() { return true }
-    prepare.kind = cursor.next_u32_up_to(clok.solve.PREPARE_ALL_BLOCKED)
+    prepare.kind = cursor.next_u32_up_to(clingore.solve.PREPARE_ALL_BLOCKED)
     let limits: [u32; 5] = [0, 0, 0, 0, 4000]
     let index: u32 = 0
     while cursor.has_more() {
@@ -57,7 +57,7 @@ fn apply_prepare_option(value: str, mut prepare: clok.solve.PrepareSettings) -> 
     cursor.is_done()
 }
 
-fn apply_program_option(name: str, value: str, mut program: clok.solve.ProgramOptions) -> bool {
+fn apply_program_option(name: str, value: str, mut program: clingore.solve.ProgramOptions) -> bool {
     let cursor = cursor_of(value)
     match name {
         "trans-ext" => {
@@ -65,7 +65,7 @@ fn apply_program_option(name: str, value: str, mut program: clok.solve.ProgramOp
             cursor.is_done()
         }
         "eq" => {
-            program.equivalence_passes = std.num.min(cursor.next_u32(), clok.solve.EQUIVALENCE_PASSES_MAX)
+            program.equivalence_passes = std.num.min(cursor.next_u32(), clingore.solve.EQUIVALENCE_PASSES_MAX)
             cursor.is_done()
         }
         "backprop" => apply_flag(value, mut program.propagates_back)
@@ -85,13 +85,13 @@ fn apply_program_option(name: str, value: str, mut program: clok.solve.ProgramOp
     }
 }
 
-fn apply_solving_option(name: str, value: str, mut solve: clok.solve.Options) -> bool {
+fn apply_solving_option(name: str, value: str, mut solve: clingore.solve.Options) -> bool {
     let cursor = cursor_of(value)
     match name {
         "solve-limit" => {
             if value == "no" || value == "off" || value == "false" { return true }
             solve.limits.conflicts = limit_of(cursor.next_u32())
-            solve.limits.restarts = limit_of(cursor.next_u32_or(clok.solve.U32_MAX))
+            solve.limits.restarts = limit_of(cursor.next_u32_or(clingore.solve.U32_MAX))
             cursor.is_done()
         }
         "enum-mode" => {
@@ -100,7 +100,7 @@ fn apply_solving_option(name: str, value: str, mut solve: clok.solve.Options) ->
         }
         "project" => apply_projection(value, mut solve.enumeration)
         "models" => {
-            let number = std.num.parse_i64(value) ?? clok.solve.I64_MIN
+            let number = std.num.parse_i64(value) ?? clingore.solve.I64_MIN
             solve.enumeration.models_max = std.num.max(number, -1)
             number >= std.i32.MIN.to_i64() && number <= std.i32.MAX.to_i64()
         }
@@ -120,23 +120,23 @@ fn apply_solving_option(name: str, value: str, mut solve: clok.solve.Options) ->
     }
 }
 
-fn limit_of(number: u32) -> u64 { if number == clok.solve.U32_MAX { clok.solve.U64_MAX } else { number.to_u64() } }
+fn limit_of(number: u32) -> u64 { if number == clingore.solve.U32_MAX { clingore.solve.U64_MAX } else { number.to_u64() } }
 
-fn apply_projection(value: str, mut enumeration: clok.solve.EnumerationOptions) -> bool {
+fn apply_projection(value: str, mut enumeration: clingore.solve.EnumerationOptions) -> bool {
     let cursor = cursor_of(value)
-    enumeration.projected_atoms = clok.solve.PROJECT_AUTO
+    enumeration.projected_atoms = clingore.solve.PROJECT_AUTO
     enumeration.projection = 0
     if cursor.is_off() { return true }
     if cursor.peek() < '9' {
         enumeration.projection = cursor.next_u32_up_to(7)
     } else {
         enumeration.projected_atoms = cursor.next_name("auto,show,project")
-        enumeration.projection = (std.num.min(cursor.next_u32_or(0), 4) << 1) | clok.solve.PROJECT_SIMPLE
+        enumeration.projection = (std.num.min(cursor.next_u32_or(0), 4) << 1) | clingore.solve.PROJECT_SIMPLE
     }
     cursor.is_done() && enumeration.projection <= 7
 }
 
-fn apply_heuristic_option(name: str, value: str, mut settings: clok.solve.Settings) -> bool {
+fn apply_heuristic_option(name: str, value: str, mut settings: clingore.solve.Settings) -> bool {
     let cursor = cursor_of(value)
     match name {
         "opt-strategy" => return apply_strategy(value, mut settings)
@@ -200,7 +200,7 @@ fn apply_heuristic_option(name: str, value: str, mut settings: clok.solve.Settin
 }
 
 /// Core-guided optimization is not implemented: it finds the same optimum in another way.
-fn apply_strategy(value: str, mut settings: clok.solve.Settings) -> bool {
+fn apply_strategy(value: str, mut settings: clingore.solve.Settings) -> bool {
     let cursor = cursor_of(value)
     if cursor.peek() < 'A' { return settings.set_numbered_strategy(cursor.next_u32()) && cursor.is_done() }
     let kind = cursor.next_name("bb,usc")
@@ -216,7 +216,7 @@ fn apply_strategy(value: str, mut settings: clok.solve.Settings) -> bool {
     let algorithms = "oll,one,k,pmres"
     if cursor.is_next_one_of(algorithms) {
         settings.cores.relaxation = cursor.next_name(algorithms)
-        let is_chunked = settings.cores.relaxation == clok.solve.RELAX_IN_CHUNKS
+        let is_chunked = settings.cores.relaxation == clingore.solve.RELAX_IN_CHUNKS
         if is_chunked && cursor.has_more() && cursor.peek() < 'A' {
             settings.cores.chunk_size = std.num.min(cursor.next_u32(), CHUNK_SIZE_MAX)
         }
@@ -234,29 +234,29 @@ const CORE_STRATEGIES_START: u32 = 4
 const CORE_STRATEGIES_END: u32 = 20
 
 /// The numbers of older versions of clasp.
-fn clok.solve.Settings.set_numbered_strategy(mut settings: clok.solve.Settings, number: u32) -> bool {
+fn clingore.solve.Settings.set_numbered_strategy(mut settings: clingore.solve.Settings, number: u32) -> bool {
     if number >= CORE_STRATEGIES_END { return false }
     let trim = settings.cores.trim
     let trim_limit = settings.cores.trim_limit
-    settings.cores = clok.solve.CoreSettings { trim, trim_limit }
+    settings.cores = clingore.solve.CoreSettings { trim, trim_limit }
     settings.optimizes_by_cores = number >= CORE_STRATEGIES_START
-    settings.optimize = if settings.optimizes_by_cores { clok.solve.OPTIMIZE_LINEAR } else { number }
+    settings.optimize = if settings.optimizes_by_cores { clingore.solve.OPTIMIZE_LINEAR } else { number }
     if !settings.optimizes_by_cores { return true }
     let set = number - CORE_STRATEGIES_START
-    if set & 4 != 0 { settings.cores.relaxation = clok.solve.RELAX_BY_RESOLUTION }
+    if set & 4 != 0 { settings.cores.relaxation = clingore.solve.RELAX_BY_RESOLUTION }
     settings.cores.set_tactics(set & 3 | set >> 1 & 4)
     true
 }
 
-fn clok.solve.CoreSettings.set_tactics(mut cores: clok.solve.CoreSettings, set: u32) {
+fn clingore.solve.CoreSettings.set_tactics(mut cores: clingore.solve.CoreSettings, set: u32) {
     cores.is_disjoint = set & 1 != 0
     cores.is_succinct = set & 2 != 0
     cores.is_stratified = set & 4 != 0
 }
 
-fn apply_core_trimming(value: str, mut cores: clok.solve.CoreSettings) -> bool {
+fn apply_core_trimming(value: str, mut cores: clingore.solve.CoreSettings) -> bool {
     let cursor = cursor_of(value)
-    cores.trim = clok.solve.TRIM_NOTHING
+    cores.trim = clingore.solve.TRIM_NOTHING
     cores.trim_limit = 0
     if cursor.is_off() { return true }
     cores.trim = cursor.next_name("lin,inv,bin,rgs,exp,min") + 1
@@ -264,25 +264,25 @@ fn apply_core_trimming(value: str, mut cores: clok.solve.CoreSettings) -> bool {
     cursor.is_done()
 }
 
-fn apply_order(value: str, mut settings: clok.solve.Settings) -> bool {
+fn apply_order(value: str, mut settings: clingore.solve.Settings) -> bool {
     let cursor = cursor_of(value)
     let kind = cursor.next_name("berkmin,vmtf,vsids,domain,none,unit,auto")
     settings.order_parameter = std.num.min(cursor.next_u32_or(0), 0xFFFF)
     settings.lookahead.is_heuristic = kind == 5
     settings.order = match kind {
-        1 => clok.solve.ORDER_VMTF
-        2 => clok.solve.ORDER_VSIDS
-        3 => clok.solve.ORDER_DOMAIN
-        4 => clok.solve.ORDER_NONE
-        5 => clok.solve.ORDER_NONE
-        6 => clok.solve.ORDER_AUTO
-        _ => clok.solve.ORDER_BERKMIN
+        1 => clingore.solve.ORDER_VMTF
+        2 => clingore.solve.ORDER_VSIDS
+        3 => clingore.solve.ORDER_DOMAIN
+        4 => clingore.solve.ORDER_NONE
+        5 => clingore.solve.ORDER_NONE
+        6 => clingore.solve.ORDER_AUTO
+        _ => clingore.solve.ORDER_BERKMIN
     }
     cursor.is_done() && (kind < 4 || settings.order_parameter == 0)
 }
 
 /// `80,1,5000`
-fn apply_decay_progress(value: str, mut progress: clok.solve.DecayProgressSettings) -> bool {
+fn apply_decay_progress(value: str, mut progress: clingore.solve.DecayProgressSettings) -> bool {
     let cursor = cursor_of(value)
     progress.first = 0
     if cursor.is_off() { return true }
@@ -292,9 +292,9 @@ fn apply_decay_progress(value: str, mut progress: clok.solve.DecayProgressSettin
     cursor.is_done()
 }
 
-fn apply_lookahead(value: str, mut lookahead: clok.solve.LookaheadSettings) -> bool {
+fn apply_lookahead(value: str, mut lookahead: clingore.solve.LookaheadSettings) -> bool {
     let cursor = cursor_of(value)
-    lookahead.types = clok.solve.LOOKAHEAD_NONE
+    lookahead.types = clingore.solve.LOOKAHEAD_NONE
     lookahead.rounds_max = 0
     if cursor.is_off() { return true }
     lookahead.types = cursor.next_name("atom,body,hybrid") + 1
@@ -305,8 +305,8 @@ fn apply_lookahead(value: str, mut lookahead: clok.solve.LookaheadSettings) -> b
 
 const DOMAIN_PREFERENCE_MAX: u32 = 31
 
-fn apply_domain_defaults(value: str, mut domain: clok.solve.DomainDefaults) -> bool {
-    domain = clok.solve.DomainDefaults {}
+fn apply_domain_defaults(value: str, mut domain: clingore.solve.DomainDefaults) -> bool {
+    domain = clingore.solve.DomainDefaults {}
     let cursor = cursor_of(value)
     if cursor.is_off() { return true }
     if cursor.peek() >= 'A' {

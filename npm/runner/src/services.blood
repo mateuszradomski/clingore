@@ -1,19 +1,19 @@
 /// The services of a run, made of a few functions of JavaScript.
-namespace clok_runner
+namespace clingore_runner
 
 priv const NS_PER_MS: f64 = 1_000_000.0
 
 shareable extern service JavaScript {
     /// Milliseconds.
-    fn now() -> f64 = "clok_now"
+    fn now() -> f64 = "clingore_now"
     /// Negative if there is no such file.
-    fn file_size(path: [u8]) -> i32 = "clok_file_size"
+    fn file_size(path: [u8]) -> i32 = "clingore_file_size"
     /// Fills `out`, which has the size of the file.
-    fn read_file(path: [u8], mut out: [u8]) = "clok_read_file"
+    fn read_file(path: [u8], mut out: [u8]) = "clingore_read_file"
     /// How many bytes it wrote. None if there is no more input.
-    fn read_input(mut out: [u8]) -> u32 = "clok_read_input"
-    fn write_output(bytes: [u8]) = "clok_write_output"
-    fn write_messages(bytes: [u8]) = "clok_write_messages"
+    fn read_input(mut out: [u8]) -> u32 = "clingore_read_input"
+    fn write_output(bytes: [u8]) = "clingore_write_output"
+    fn write_messages(bytes: [u8]) = "clingore_write_messages"
 }
 
 /// Nothing in a run asks for the time of day.
@@ -25,11 +25,11 @@ layer JavaScriptClock: std.sys.Clock needs { JavaScript } {
 }
 
 /// One thread that never waits is as busy as time goes by.
-layer WallProcessClock: clok.run.ProcessClock needs { std.sys.Clock } {
+layer WallProcessClock: clingore.run.ProcessClock needs { std.sys.Clock } {
     fn used_ns() -> u64 { std.sys.Clock.now() }
 }
 
-layer JavaScriptFiles: clok.ground.ProgramFiles needs { JavaScript } {
+layer JavaScriptFiles: clingore.ground.ProgramFiles needs { JavaScript } {
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
         let name = std.bytes.of_str(path)
         let size = JavaScript.file_size(name)

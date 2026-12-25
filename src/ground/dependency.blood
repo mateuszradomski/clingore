@@ -1,5 +1,5 @@
 /// Which statements derive the atoms that others ask for, and the order of grounding that follows from it.
-namespace clok.ground
+namespace clingore.ground
 
 /// Statements that depend on each other.
 pub struct Component {

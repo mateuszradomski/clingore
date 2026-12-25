@@ -1,7 +1,7 @@
 /// Theory atoms and theory definitions. Inside an atom's braces operators are opaque: their
 /// precedence lives in a `#theory` block that may be in another file, so a run of operators and
 /// operands stays one flat `TheoryOperation`.
-namespace clok.syntax
+namespace clingore.syntax
 
 /// `&name(args) { terms : condition; .. } op term`
 pub fn parse_theory_atom(mut p: Parser, source: [u8], start: Mark) fails { SyntaxError } {

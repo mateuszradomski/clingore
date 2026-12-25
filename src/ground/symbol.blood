@@ -2,7 +2,7 @@
 ///
 /// This directory is a port of the grounder of clingo 5.8 (libgringo, Copyright Roland Kaminski, MIT license). It
 /// keeps the algorithms and the order in which that one does things, because the order shows in the output.
-namespace clok.ground
+namespace clingore.ground
 
 /// An interned string. Equal strings have equal ids; the order of the ids means nothing.
 @derive(Copy, Eq, Hash)

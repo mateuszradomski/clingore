@@ -1,5 +1,5 @@
 /// The logic program as preprocessing sees it: atoms, bodies and disjunctions, and the edges between them.
-namespace clok.solve
+namespace clingore.solve
 
 /// A constant truth value of a node: `VALUE_FREE`, `VALUE_TRUE`, `VALUE_FALSE` or this, which means true but not
 /// necessarily founded.

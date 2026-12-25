@@ -1,5 +1,5 @@
 /// Builds a changed copy of a term.
-namespace clok.ground
+namespace clingore.ground
 
 @derive(Copy)
 priv struct RebuildFrame {

@@ -1,5 +1,5 @@
 /// `p, not p`: the two never hold together, so neither does what they are part of.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn contradictory_literal() -> Rule {
     Rule {

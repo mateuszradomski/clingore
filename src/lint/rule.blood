@@ -1,6 +1,6 @@
 /// What a rule is made of: for each of something, when it is a problem, and what to say then. Levels,
-/// suppressions, programs and what clok cannot tell are up to the linter.
-namespace clok.lint
+/// suppressions, programs and what clingore cannot tell are up to the linter.
+namespace clingore.lint
 
 pub struct Rule {
     /// Ends up in people's sources and configuration, so it is not to change.
@@ -23,7 +23,7 @@ pub enum Subject {
     /// The name of a variable in a statement, whatever elements it occurs in.
     VariableName { when: fn(VariableName) -> bool, say: fn(VariableName) -> Problem }
     /// A variable the way clingo counts them: elements of an aggregate have their own, and every `_` is
-    /// another one. Left out when clok does not understand the statement.
+    /// another one. Left out when clingore does not understand the statement.
     Variable { when: fn(Variable) -> bool, say: fn(Variable) -> Problem }
     /// A predicate in a body, a condition or `#show`.
     UsedPredicate { when: ProgramCondition, say: fn(Predicate) -> Problem }

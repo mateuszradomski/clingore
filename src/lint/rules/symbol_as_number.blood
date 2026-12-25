@@ -1,5 +1,5 @@
 /// `T > 1` holds when T is `nil`, because clingo puts names after all numbers, and `T + 1` has no value then.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn symbol_as_number() -> Rule {
     Rule {

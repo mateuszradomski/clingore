@@ -1,5 +1,5 @@
 /// `--outf=2`.
-namespace clok.run
+namespace clingore.run
 
 struct JsonState {
     /// What has to come before the next value.
@@ -125,7 +125,7 @@ fn Reporter.open_witness(mut reporter: Reporter, time_ns: u64) {
 }
 
 fn Reporter.push_json_model(
-    mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program, shows_atoms: bool
+    mut reporter: Reporter, solving: clingore.solve.Solving, ground: clingore.program.Program, shows_atoms: bool
     shows_costs: bool
 ) {
     let has_consequences = solving.has_consequences()
@@ -138,7 +138,7 @@ fn Reporter.push_json_model(
     reporter.close_json()
 }
 
-fn Reporter.push_json_atoms(mut reporter: Reporter, solving: clok.solve.Solving, ground: clok.program.Program) {
+fn Reporter.push_json_atoms(mut reporter: Reporter, solving: clingore.solve.Solving, ground: clingore.program.Program) {
     reporter.open_json("Value", '[', true)
     let is_first = true
     for output in solving.problem.facts { reporter.push_json_atom(ground, output, mut is_first) }
@@ -154,20 +154,20 @@ fn Reporter.push_json_atoms(mut reporter: Reporter, solving: clok.solve.Solving,
     reporter.close_json()
 }
 
-fn Reporter.push_json_atom(mut reporter: Reporter, ground: clok.program.Program, output: u32, mut is_first: bool) {
+fn Reporter.push_json_atom(mut reporter: Reporter, ground: clingore.program.Program, output: u32, mut is_first: bool) {
     if !is_first { reporter.out.push_str(", ") }
     is_first = false
     match ground.outputs[output].name {
         .Text(range) => reporter.push_json_text(ground.text_of(range))
         .Symbol { bits, .. } => {
             let name = std.bytes.Bytes.new()
-            reporter.symbols.push_symbol(mut name, clok.ground.Symbol { bits })
+            reporter.symbols.push_symbol(mut name, clingore.ground.Symbol { bits })
             reporter.push_json_text(name.view_of())
         }
     }
 }
 
-fn Reporter.json_consequences(mut reporter: Reporter, solving: clok.solve.Solving) {
+fn Reporter.json_consequences(mut reporter: Reporter, solving: clingore.solve.Solving) {
     let count = count_consequences(solving)
     reporter.open_json("Consequences", '{', false)
     reporter.json_count("True", count.certain)
@@ -184,7 +184,7 @@ fn Reporter.json_sums(mut reporter: Reporter, key: str, sums: Vec<i64>) {
     reporter.close_json()
 }
 
-fn Reporter.push_json_bound(mut reporter: Reporter, solving: clok.solve.Solving) {
+fn Reporter.push_json_bound(mut reporter: Reporter, solving: clingore.solve.Solving) {
     reporter.open_witness(reporter.now_ns)
     let sums: Vec<i64> = []
     if solving.models_len > 0 {
@@ -196,7 +196,7 @@ fn Reporter.push_json_bound(mut reporter: Reporter, solving: clok.solve.Solving)
 }
 
 fn Reporter.push_json_summary(
-    mut reporter: Reporter, solving: clok.solve.Solving, summary: CallSummary, is_final: bool
+    mut reporter: Reporter, solving: clingore.solve.Solving, summary: CallSummary, is_final: bool
 ) {
     // After an error, nothing else ends the call.
     if is_final && reporter.json.is_in_call { reporter.end_json_call() }
@@ -209,7 +209,7 @@ fn Reporter.push_json_summary(
     reporter.open_json("Models", '{', false)
     reporter.json_count("Number", summary.models_len)
     reporter.json_text("More", if summary.is_exhausted { "no" } else { "yes" })
-    if summary.result == clok.solve.RESULT_SATISFIABLE { reporter.push_json_answer_summary(solving, summary) }
+    if summary.result == clingore.solve.RESULT_SATISFIABLE { reporter.push_json_answer_summary(solving, summary) }
     reporter.close_json()
     if solving.has_lower_bound() && !solving.is_optimum() {
         reporter.open_json("Bounds", '{', false)
@@ -227,9 +227,9 @@ fn Reporter.push_json_summary(
     reporter.close_json()
 }
 
-fn Reporter.push_json_answer_summary(mut reporter: Reporter, solving: clok.solve.Solving, summary: CallSummary) {
+fn Reporter.push_json_answer_summary(mut reporter: Reporter, solving: clingore.solve.Solving, summary: CallSummary) {
     if solving.has_consequences() {
-        let is_brave = solving.solver.enumeration.options.mode == clok.solve.ENUMERATE_BRAVE
+        let is_brave = solving.solver.enumeration.options.mode == clingore.solve.ENUMERATE_BRAVE
         let key = if is_brave { "Brave" } else { "Cautious" }
         reporter.json_text(key, if summary.is_exhausted { "yes" } else { "unknown" })
         reporter.json_consequences(solving)

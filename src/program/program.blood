@@ -1,6 +1,6 @@
 /// A ground program as `aspif` has it: what the grounder writes and the solver reads. Neither knows about the other.
 /// Lists of all statements lie behind each other in a few pools, so there is no allocation per rule.
-namespace clok.program
+namespace clingore.program
 
 /// A range of one of the pools of `Program`.
 @derive(Copy, Eq)

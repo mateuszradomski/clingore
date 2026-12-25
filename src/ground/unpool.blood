@@ -1,5 +1,5 @@
 /// Takes pools apart: `p(1;2)` stands for `p(1)` and `p(2)`.
-namespace clok.ground
+namespace clingore.ground
 
 /// Every way to choose one item of each list. The choice of the first list changes fastest.
 pub fn cross_product<T: std.Clone>(lists: [Vec<T>]) -> Vec<Vec<T>> {

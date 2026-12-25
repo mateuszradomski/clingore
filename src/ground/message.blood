@@ -1,5 +1,5 @@
 /// What the grounder tells the user, as gringo words it.
-namespace clok.ground
+namespace clingore.ground
 
 /// Bytes `start..end` of a source file.
 @derive(Copy, Eq)

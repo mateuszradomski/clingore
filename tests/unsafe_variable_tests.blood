@@ -1,6 +1,6 @@
 /// The expected names are what clingo 5.8.3 calls unsafe when it is given the statement alone, with
-/// constants defined. Where clok stays silent instead, the test says so.
-namespace clok.lint
+/// constants defined. Where clingore stays silent instead, the test says so.
+namespace clingore.lint
 
 /// The unsafe variables in the order they occur, or the first other problem.
 priv fn unsafe_in(source: str) -> str {
@@ -8,7 +8,7 @@ priv fn unsafe_in(source: str) -> str {
     for diagnostic in lint(source, only([("unsafeVariable", .Error)]), [], []) {
         if diagnostic.category != "lint/unsafeVariable" { return "$source: ${diagnostic.category}" }
         if names.len() > 0 { names.push(" ") }
-        names.push(std.text.from_utf8_lossy(clok.syntax.text_of(source, diagnostic.span)))
+        names.push(std.text.from_utf8_lossy(clingore.syntax.text_of(source, diagnostic.span)))
     }
     names
 }
@@ -79,17 +79,17 @@ test "nothing is said when it depends on what is not known, and suppressions are
     let silent = ["p(X) :- q(X; 1).", "p(X) :- q(n * X), 0 < n * X.", "p(X) :- &t { X : c }, X = X.", "0 < X < 5 :- q.", "p(Z) :- q(f(1) + 1)."]
     for statement in silent {
         assert unsafe_in(statement) == ""
-        assert unsafe_in("% clok-ignore lint/unsafeVariable: why\n$statement") == ""
+        assert unsafe_in("% clingore-ignore lint/unsafeVariable: why\n$statement") == ""
     }
     // Only what is calculated with is given up on.
     assert unsafe_in("p(X, Y) :- n > 3, X < 5.") == "Y"
-    assert findings_of("% clok-ignore lint/unsafeVariable: why\np(X) :- q(X).") == "1:1 suppression"
+    assert findings_of("% clingore-ignore lint/unsafeVariable: why\np(X) :- q(X).") == "1:1 suppression"
 }
 
 test "an unsafe variable is not also reported as unused" {
     assert findings_of("p(X) :- q.") == "1:3 lint/unsafeVariable X"
-    assert findings_of("% clok-ignore lint/unusedVariable: why\np(X) :- q.") == "2:3 lint/unsafeVariable X"
-    assert findings_of("% clok-ignore lint/unsafeVariable: why\np(X) :- q.") == ""
+    assert findings_of("% clingore-ignore lint/unusedVariable: why\np(X) :- q.") == "2:3 lint/unsafeVariable X"
+    assert findings_of("% clingore-ignore lint/unsafeVariable: why\np(X) :- q.") == ""
     assert findings_at("p(X) :- q.", only([("unusedVariable", .Warn)])) == "1:3 lint/unusedVariable X"
 }
 

@@ -1,5 +1,5 @@
 /// What compiled terms say about the two sides of a join: the slots of the scan are inner, all others are outer.
-namespace clok.ground
+namespace clingore.ground
 
 fn Evaluator.collect_bound(evaluator: Evaluator, pattern: CodeRange, mut slots: Set<u32>) {
     for i in pattern.start..pattern.end {

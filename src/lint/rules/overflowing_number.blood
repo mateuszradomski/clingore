@@ -1,5 +1,5 @@
 /// clingo keeps the last 32 bits of a number, so `4294967296` is 0. It does not mention that.
-namespace clok.lint
+namespace clingore.lint
 
 pub fn overflowing_number() -> Rule {
     Rule {

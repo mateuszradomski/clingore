@@ -1,5 +1,5 @@
 /// Numbers the way clingo reads them: in 32 bits, and without a word about what does not fit.
-namespace clok.lint
+namespace clingore.lint
 
 @derive(Copy)
 pub struct NumberValue {
@@ -39,8 +39,8 @@ pub fn value_of(text: [u8]) -> NumberValue {
 }
 
 /// Whether clingo makes another number of this one.
-pub fn is_overflowing(source: [u8], tree: clok.syntax.Tree, token: u32) -> bool {
-    let value = value_of(clok.syntax.text_of(source, tree.token(token).span))
+pub fn is_overflowing(source: [u8], tree: clingore.syntax.Tree, token: u32) -> bool {
+    let value = value_of(clingore.syntax.text_of(source, tree.token(token).span))
     if value.has_more_bits { return true }
     if value.low <= NUMBER_MAX { return false }
     // The smallest number has no positive counterpart, and `-2147483648` still comes out right.
@@ -55,7 +55,7 @@ pub fn number_as_read(text: [u8]) -> i64 {
 }
 
 /// Only long numbers: a program may have millions of short ones, and asking takes time.
-pub fn Linter.judge_numbers(mut l: Linter, job: Job, tree: clok.syntax.Tree, statement: TokenRange) {
+pub fn Linter.judge_numbers(mut l: Linter, job: Job, tree: clingore.syntax.Tree, statement: TokenRange) {
     let token = statement.start
     for known in tree.tokens.view_of()[statement.start.to_u64()..statement.end.to_u64()] {
         token += 1

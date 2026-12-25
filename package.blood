@@ -1,12 +1,12 @@
-/// `clok`: runs, lints and formats clingo answer set programs.
+/// `clingore`: runs, lints and formats clingo answer set programs.
 Package {
-    name: "clok"
+    name: "clingore"
     version: "0.1.0"
     src: "."
-    entry: "clok.main"
+    entry: "clingore.main"
     // What `src/wasm/exports.blood` exports, and the processor time from the C library.
     ffi: Ffi {
-        symbols: ["clok_format", "clok_lint", "clock", "mallopt", "malloc", "free", "sbrk", "madvise"]
+        symbols: ["clingore_format", "clingore_lint", "clock", "mallopt", "malloc", "free", "sbrk", "madvise"]
         macos: Link { c_sources: ["src/run/macos/mallopt.c"] }
     }
     test_deps: [Dep { name: "verify", source: .Blood }]

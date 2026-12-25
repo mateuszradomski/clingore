@@ -1,6 +1,6 @@
 /// What all learned constraints have in one word: the activity in the low 20 bits, then 7 bits for the LBD (the number
 /// of levels when it was learned), whether the LBD improved, the type, and two flags.
-namespace clok.solve
+namespace clingore.solve
 
 pub const TYPE_STATIC: u32 = 0
 pub const TYPE_CONFLICT: u32 = 1

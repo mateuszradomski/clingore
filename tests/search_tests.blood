@@ -1,7 +1,7 @@
 /// The search itself, not only its answers: how many choices, conflicts and restarts clingo 5.8.0 needs for a program.
 /// The numbers are from the original. They change with nearly any change to the order of variables, constraints,
 /// decisions or lemmas, so this finds what a comparison of answers does not.
-namespace clok.run
+namespace clingore.run
 
 /// A tour of nine nodes at the lowest cost: loops, choices and optimization.
 priv const TOUR: str = """
@@ -185,11 +185,11 @@ test "modern search and 4-thread cooperative race agree with legacy and repeat i
 }
 
 test "options without effect say so once, but not those of a preset" {
-    let warning = "*** Warn : (clingo): option 'parallel-mode' has no effect in clok"
+    let warning = "*** Warn : (clingo): option 'parallel-mode' has no effect in clingore"
     assert first_line("--parallel-mode=4") == ""
     assert first_line("--parallel-mode=4 --legacy") == warning
     assert first_line("--parallel-mode=4 --heuristic=Vmtf") == warning
-    assert first_line("--share=all") == "*** Warn : (clingo): option 'share' has no effect in clok"
+    assert first_line("--share=all") == "*** Warn : (clingo): option 'share' has no effect in clingore"
     assert first_line("--configuration=handy") == ""
 }
 

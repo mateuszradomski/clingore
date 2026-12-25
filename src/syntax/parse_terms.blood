@@ -1,6 +1,6 @@
 /// Terms: operator precedence parsing over an explicit stack. Brackets and operators share the
 /// stack, so arbitrarily deep nesting costs heap, never call stack.
-namespace clok.syntax
+namespace clingore.syntax
 
 @derive(Copy, Eq)
 pub enum FrameKind { Unary, Binary, Arguments, Tuple, Absolute, TheoryArguments, TheoryTuple, TheoryList, TheorySet }

@@ -1,9 +1,9 @@
 /// Puts new contents in a file that exists.
-namespace clok.cli
+namespace clingore.cli
 
 priv const PERMISSION_BITS: u16 = 0o777
 
-/// Whoever reads the file sees all of the old text or all of the new one, also after clok is killed. Does not
+/// Whoever reads the file sees all of the old text or all of the new one, also after clingore is killed. Does not
 /// wait for the disk, which would take longer than everything else: after a power failure the old text may be
 /// back, and it means the same.
 pub fn replace_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -29,5 +29,5 @@ pub fn replace_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys
     // The umask forbids new files some permission that this one has. `Fs.write` can restore it, but also
     // waits for the disk.
     std.sys.AtomicFile.abort(move staged)
-    std.sys.Fs.write(target, std.bytes.Bytes.into_vec(clok.format.copy_of(bytes)))?
+    std.sys.Fs.write(target, std.bytes.Bytes.into_vec(clingore.format.copy_of(bytes)))?
 }
