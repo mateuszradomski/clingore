@@ -31,6 +31,7 @@ pub struct Run {
     total: CallSummary = CallSummary {}
     last: CallSummary = CallSummary {}
     solving: clok.solve.Solving
+    race: Race
     /// Whether the last call began without a conflict. If not, more rules would not help.
     pub is_consistent: bool = true
     call_start_ns: u64 = 0
@@ -43,7 +44,7 @@ pub fn Run.new(move options: RunOptions) -> Run {
     let reporter = Reporter.new(options.report)
     options.solve.pause_steps = PAUSE_STEPS
     let solving = clok.solve.Solving.start(clok.program.Program.new(), clok.solve.Options.new())
-    Run { options, reporter, solving }
+    Run { options, reporter, solving, race: Race.new() }
 }
 
 fn Run.flush(mut run: Run) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -82,7 +83,7 @@ pub fn Run.deadline_ns(run: Run) -> u64 {
 /// Solves the program and reports everything about that, after `begin_call`. Whether nothing stopped it, so that there
 /// may be another call.
 pub fn Run.call(mut run: Run, ground: clok.program.Program) -> bool
-    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, ProcessClock } fails { RunError } {
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { RunError } {
     let prepare_ns = std.sys.Clock.now()
     run.reporter.phase("Reading", prepare_ns - run.call_start_ns)
     run.solving = clok.solve.Solving.start(ground, run.options.solve)
@@ -117,7 +118,7 @@ fn Run.skip_call(mut run: Run) needs { std.sys.Clock, ProcessClock } {
 
 /// Solves until the end, a signal or the time limit. Without a watcher, signals just end the process.
 fn Run.watch(mut run: Run, ground: clok.program.Program, mut summary: CallSummary) -> u32
-    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { RunError } {
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { RunError } {
     let watcher = std.sys.Signals.open([.Int, .Term, .Hup, .Quit, .Usr1, .Usr2]) catch {
         std.sys.IoError { kind, .. } => fail RunError { message: "can not watch for signals: $kind" }
     }
@@ -130,26 +131,32 @@ fn Run.watch(mut run: Run, ground: clok.program.Program, mut summary: CallSummar
 
 /// Why it stopped.
 fn Run.search(mut run: Run, ground: clok.program.Program, watcher: std.sys.SignalWatcher, mut summary: CallSummary) -> u32
-    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { RunError } {
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { RunError } {
     let start_ns = std.sys.Clock.now()
     let last_ns = start_ns
     let stopped = STOPPED_NOT
+    if run.options.work_before_race == 0 { run.start_race_if_due(ground) }
     while stopped == STOPPED_NOT {
-        let event = run.solving.next()
+        let event = if run.race.is_on() { run.race_round(ground) } else { run.solving.next() }
         let now_ns = std.sys.Clock.now()
         run.reporter.now_ns = now_ns - run.reporter.start_ns
-        if event == clok.solve.EVENT_END { break }
-        if event == clok.solve.EVENT_MODEL {
+        if event == clok.solve.EVENT_MODEL || run.race.has_news {
             last_ns = now_ns
-            if run.solving.models_len == 1 { summary.first_model_ns = now_ns - start_ns }
-            run.reporter.model(run.solving, ground)
+            if run.models_len() == 1 { summary.first_model_ns = now_ns - start_ns }
+            run.report_model(ground)
         }
+        if event == clok.solve.EVENT_END { break }
         if event == clok.solve.EVENT_PROGRESS { run.reporter.progress(run.solving, ground, run.solving.is_updated) }
+        if event == clok.solve.EVENT_PAUSE && !run.race.is_on() { run.start_race_if_due(ground) }
         run.flush_or_fail()?
         if now_ns >= run.deadline_ns() { stopped = STOPPED_BY_TIME }
         // Looking for signals is a system call, which takes longer than finding a model of an easy program.
         let is_signal_due = event != clok.solve.EVENT_MODEL || run.solving.models_len % MODELS_PER_SIGNAL_CHECK == 0
         if is_signal_due && has_signal(watcher) { stopped = STOPPED_BY_SIGNAL }
+    }
+    if run.race.is_on() {
+        assert stopped != STOPPED_NOT
+        run.end_race(run.race.best)
     }
     if stopped != STOPPED_NOT {
         print_info("INTERRUPTED by signal!")

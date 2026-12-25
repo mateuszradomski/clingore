@@ -40,11 +40,13 @@ pub fn Solver.propagate_units(mut solver: Solver) -> bool {
         let literal = solver.assignment.trail[solver.assignment.front]
         solver.assignment.front += 1
         let id = literal.id()
+        let clauses_len = solver.clause_watches.spans[id].len
+        solver.work += WORK_OF_LITERAL + clauses_len.to_u64()
         if id < implications_len {
             if solver.binary.spans[id].len > 0 && !solver.propagate_binary(literal) { return false }
             if solver.ternary.spans[id].len > 0 && !solver.propagate_ternary(literal) { return false }
         }
-        if solver.clause_watches.spans[id].len > 0 {
+        if clauses_len > 0 {
             let found = propagate_clauses(
                 mut solver.arena.words, mut solver.clause_watches, mut solver.assignment.assigned,
                 mut solver.assignment.reasons, mut solver.assignment.trail, literal, level

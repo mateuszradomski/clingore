@@ -31,11 +31,19 @@ pub struct RunOptions {
     pub warnings: Vec<str>
     /// Names of options that were given but have no effect.
     ignored: Vec<str>
+    /// `--legacy`: every step like clasp.
+    pub is_legacy: bool = false
+    /// How many searches may run at once. 0 is one for each thread of the processor.
+    pub threads: u32 = 0
+    /// Whether other strategies may join, and the command line for them.
+    can_race: bool = false
+    work_before_race: u64 = WORK_BEFORE_RACE
+    arguments: Vec<str>
 }
 
 fn RunOptions.new() -> RunOptions {
     RunOptions {
-        ground: clok.ground.GroundOptions {}, solve: clok.solve.Options.new(), inputs: [], warnings: [], ignored: []
+        ground: clok.ground.GroundOptions {}, solve: clok.solve.Options.new(), inputs: [], warnings: [], ignored: [], arguments: []
     }
 }
 
@@ -45,7 +53,10 @@ pub fn RunOptions.parse(arguments: Vec<str>) -> RunOptions fails { UsageError } 
     options.apply_given(given)?
     if options.is_informing() { return options }
     options.finish(given)?
+    options.can_race = !options.is_legacy && options.threads != 1 && leaves_strategy_open(given)
+    if options.threads > 1 && !options.can_race { options.ignored.push("parallel-mode") }
     options.warn_of_ignored(given)
+    if options.can_race { options.arguments = arguments.clone() }
     options
 }
 
@@ -141,6 +152,13 @@ fn RunOptions.apply_application_option(mut options: RunOptions, name: str, value
             return true
         }
         "mode" => { options.mode = cursor.next_name("clingo,clasp,gringo") }
+        "legacy" => return apply_flag(value, mut options.is_legacy)
+        "race-after" => {
+            let work = std.num.parse_u64(value) ?? clok.solve.U64_MAX
+            if work > WORK_BEFORE_RACE_MAX { return false }
+            options.work_before_race = work
+            return true
+        }
         "pre" => {
             options.only_simplifies = true
             let _ = cursor.next_name("aspif,smodels")

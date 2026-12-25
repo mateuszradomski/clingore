@@ -268,6 +268,20 @@ fn Solving.begin(mut solving: Solving) -> bool {
     false
 }
 
+/// Whether it looks for one answer with the lowest costs, and nothing else.
+pub fn Solving.finds_one_optimum(solving: Solving) -> bool {
+    let options = solving.solver.enumeration.options
+    if options.goal != GOAL_FIND || options.finds_consequences() || options.projection != 0 { return false }
+    solving.models_max == 0 && solving.bound_to_stop.is_empty()
+}
+
+/// For an answer that is not the first because of others that were found elsewhere.
+pub fn Solving.set_models_len(mut solving: Solving, models_len: u64) {
+    assert models_len > 0
+    solving.models_len = models_len
+    solving.solver.enumeration.models_len = models_len
+}
+
 fn Solving.take_model(mut solving: Solving) {
     solving.solver.commit_model()
     solving.is_model_pending = true

@@ -54,7 +54,7 @@ priv fn Search.steps(search: Search) -> str {
 
 priv fn assert_searches(program: str, searches: Vec<Search>) needs { std.test.Asserts } {
     for search in searches {
-        let output = output_of(program, "0 --stats ${search.options}")
+        let output = output_of(program, "0 --legacy --stats ${search.options}")
         let models = "${statistic(output, "Models")} models, ${statistic(output, "Choices")} choices"
         let steps = "$models, ${statistic(output, "Conflicts")} conflicts, ${statistic(output, "Restarts")} restarts"
         assert "${search.options}: $steps" == "${search.options}: ${search.steps()}"
@@ -151,8 +151,29 @@ test "values of options are refused like in clingo" {
     }
 }
 
+/// Long enough for several rounds.
+test "a race gives the same answer each time, and the right one" {
+    let holes = HOLES.replace("1..6", "1..8").replace("1..7", "1..9")
+    let expected = [(holes, "UNSATISFIABLE"), (TOUR, "OPTIMUM FOUND")]
+    for item in expected {
+        let options = "--stats --race-after=0 --parallel-mode=8"
+        let output = output_of(item.0, options)
+        assert output.contains(item.1)
+        assert output_of(item.0, options) == output
+        assert output_of(item.0, "--stats --legacy") != output
+    }
+    let cost = "Optimization : "
+    let raced = output_of(TOUR, "--race-after=0 --parallel-mode=8")
+    let alone = output_of(TOUR, "--legacy")
+    assert raced[raced.find(cost)?..raced.len()] == alone[alone.find(cost)?..alone.len()]
+}
+
 test "options without effect say so once, but not those of a preset" {
-    assert first_line("--parallel-mode=4") == "*** Warn : (clingo): option 'parallel-mode' has no effect in clok"
+    let warning = "*** Warn : (clingo): option 'parallel-mode' has no effect in clok"
+    assert first_line("--parallel-mode=4") == ""
+    assert first_line("--parallel-mode=4 --legacy") == warning
+    assert first_line("--parallel-mode=4 --heuristic=Vmtf") == warning
+    assert first_line("--share=all") == "*** Warn : (clingo): option 'share' has no effect in clok"
     assert first_line("--configuration=handy") == ""
 }
 

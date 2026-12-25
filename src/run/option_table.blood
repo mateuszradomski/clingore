@@ -33,9 +33,11 @@ pub struct OptionSpec {
 
 fn OptionSpec.is_flag(spec: OptionSpec) -> bool { spec.argument.is_empty() }
 
-pub const OPTIONS: [OptionSpec; 108] = [
+pub const OPTIONS: [OptionSpec; 110] = [
     OptionSpec { name: "configuration", argument: "<arg>", group: GROUP_CONFIGURATION, help: "Set default configuration {auto|frumpy|jumpy|tweety|handy|crafty|trendy|many}" },
     OptionSpec { name: "tester", argument: "<options>", group: GROUP_CONFIGURATION, help: "Pass (quoted) string of <options> to tester" },
+    OptionSpec { name: "legacy", is_negatable: true, group: GROUP_APPLICATION, help: "Search in the same steps as clingo, with one thread" },
+    OptionSpec { name: "race-after", argument: "<n>", group: GROUP_APPLICATION, help: "Let other strategies join a search after <n> steps (0: at once)" },
     OptionSpec { name: "stats", alias: 's', argument: "<n>[,<t>]", implicit: "1", group: GROUP_APPLICATION, help: "Enable {1=basic|2=full} statistics" },
     OptionSpec { name: "parse-ext", is_negatable: true, group: GROUP_IGNORED, help: "Enable extensions in non-aspif input" },
     OptionSpec { name: "parse-maxsat", is_negatable: true, group: GROUP_IGNORED, help: "Treat dimacs input as MaxSAT problem" },

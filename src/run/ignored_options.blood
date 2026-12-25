@@ -13,7 +13,8 @@ fn RunOptions.apply_ignored_option(mut options: RunOptions, name: str, value: st
         "parallel-mode" => {
             let threads = cursor.next_u32_up_to(THREADS_MAX)
             let _ = cursor.next_name_or("compete,split", 0)
-            is_wanted = threads > 1
+            is_wanted = false
+            options.threads = threads
             threads > 0 && cursor.is_done()
         }
         "share" => is_same_name(value, "no") || cursor.is_one_of("all,auto,problem,learnt")

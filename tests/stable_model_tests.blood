@@ -8,11 +8,11 @@ priv const ATOM_NAMES: [str; 5] = ["a", "b", "c", "d", "e"]
 priv const RELATIONS: [str; 6] = [">=", "<=", "=", "!=", "<", ">"]
 
 /// None of these may change which answer sets there are.
-priv const SEARCH_OPTIONS: [str; 18] = [
+priv const SEARCH_OPTIONS: [str; 20] = [
     "", "--eq=0", "--sat-prepro=2", "--config=tweety", "--config=jumpy", "--config=crafty", "--enum-mode=bt"
     "--enum-mode=record", "--heuristic=Berkmin", "--heuristic=Vmtf", "--heuristic=Unit", "--trans-ext=all"
     "--restarts=F,1 --deletion=basic,75", "--rand-freq=0.5 --seed=7", "--eq=-1", "--backprop", "--backprop --eq=-1"
-    "--config=handy"
+    "--config=handy", "--race-after=0 --parallel-mode=4", "--race-after=0 --parallel-mode=8"
 ]
 
 priv const STRATEGIES: [str; 12] = [
@@ -265,7 +265,7 @@ priv layer StoppedClock: ProcessClock {
 fn output_of(source: str, options: str) -> str {
     let arguments: Vec<str> = ["/program.lp"]
     for option in options.split(" ") { if !option.is_empty() { arguments.push(option.clone()) } }
-    provide { std.sys.Clock.Fixed, std.sys.Signals.Test, std.sys.Env.Test, StoppedClock } {
+    provide { std.sys.Clock.Fixed, std.sys.Signals.Test, std.sys.Env.Test, StoppedClock, std.tasks.Tasks.Deterministic } {
         provide { std.sys.MemFs, std.sys.Stdio.Capture } {
             let text: Option<str> = try {
                 std.sys.Fs.write("/program.lp", std.bytes.of_str(source))?
@@ -314,6 +314,29 @@ test "the optima are the stable models with the lowest cost, whatever the strate
     clok.testing.assert_holds("misses optima", seed, 300, misses_optima)
 }
 
+/// The rivals find different optima, but the one that is printed has to be one.
+priv fn misses_optimum_in_race(mut t: std.Tape) -> str {
+    let program = random_program(mut t)
+    program.minimize = elements(mut t, 4)
+    program.minimize.push(WeightedElement { weight: 1, level: 0, condition: [SignedAtom { sign: 0, atom: 0 }] })
+    let best = std.i64.MAX
+    let optima: Vec<str> = []
+    for model in program.stable_models() {
+        let cost = program.cost(model)
+        if cost < best { optima.clear() }
+        best = std.num.min(best, cost)
+        if cost == best { optima.push(names_of(model)) }
+    }
+    let options = program.safe_options("--quiet=1 --race-after=0 --parallel-mode=8")
+    let found = answers(program.text(), options)
+    if optima.contains(found) || (optima.is_empty() && found == "") { return "" }
+    difference(program.text(), options, std.text.join(optima, " or "), found)
+}
+
+test "a race ends with a stable model of the lowest cost" (seed: u64) {
+    clok.testing.assert_holds("misses the optimum", seed, 300, misses_optimum_in_race)
+}
+
 priv fn misses_consequences(mut t: std.Tape) -> str {
     let program = random_program(mut t)
     let models = program.stable_models()
@@ -322,7 +345,8 @@ priv fn misses_consequences(mut t: std.Tape) -> str {
     let is_brave = mode == "brave"
     let consequences = models[0]
     for model in models { consequences = if is_brave { consequences | model } else { consequences & model } }
-    let options = program.safe_options("0 --enum-mode=$mode --quiet=1")
+    let race = clok.testing.one_of(mut t, ["", " --race-after=0 --parallel-mode=8"])
+    let options = program.safe_options("0 --enum-mode=$mode --quiet=1$race")
     difference(program.text(), options, names_of(consequences), answers(program.text(), options))
 }
 

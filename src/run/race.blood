@@ -1,0 +1,209 @@
+/// Several ways to search the same program at once.
+///
+/// How long a search takes depends on its strategy, and no strategy is best for all programs. So after some work without an
+/// answer, others join. They run in rounds of the same amount of work, not of time, and whoever needed the least work wins,
+/// so that the same command always gives the same answer.
+namespace clok.run
+
+/// The options of each rival. The first search is the default of clasp.
+priv const RIVAL_STRATEGIES: [str; 7] = [
+    "--sign-def=pos"
+    "--config=trendy"
+    "--config=jumpy --sign-def=pos"
+    "--config=frumpy"
+    "--config=handy"
+    "--config=trendy --sign-def=pos"
+    "--heuristic=Vmtf --sign-def=rnd"
+]
+
+/// For programs with costs: a proof from below often needs less than finding better answers.
+priv const OPTIMIZING_RIVALS: [str; 7] = [
+    "--opt-strategy=usc"
+    "--config=frumpy"
+    "--config=trendy --opt-strategy=usc"
+    "--config=handy"
+    "--config=trendy"
+    "--config=jumpy --opt-strategy=usc,stratify"
+    "--sign-def=pos"
+]
+
+const RIVALS_MAX: u64 = 7
+
+/// About 5 ms.
+priv const WORK_OF_ROUND: u64 = 200_000
+
+/// Before the others join: about 25 ms, and more for each rule, because every rival reads the program again.
+const WORK_BEFORE_RACE: u64 = 1_000_000
+const WORK_BEFORE_RACE_MAX: u64 = 1_000_000_000_000_000
+priv const WORK_BEFORE_RACE_PER_RULE: u64 = 40
+
+pub struct Racer {
+    solving: clok.solve.Solving
+    options: clok.solve.Options
+    is_started: bool
+    event: u32 = clok.solve.EVENT_PAUSE
+    /// Of the last round.
+    work: u64 = 0
+    has_new_model: bool = false
+}
+
+pub struct Race {
+    /// Empty if there is no race.
+    racers: Vec<Racer>
+    is_optimizing: bool = false
+    /// Answers that were reported, the costs of the last one, and who found it.
+    reported_len: u64 = 0
+    costs: Vec<i64>
+    best: u64 = 0
+    /// The last round found a better answer.
+    has_news: bool = false
+}
+
+fn Race.new() -> Race { Race { racers: [], costs: [] } }
+
+fn Race.is_on(race: Race) -> bool { !race.racers.is_empty() }
+
+/// Whether the command line leaves the strategy open.
+fn leaves_strategy_open(given: Vec<GivenOption>) -> bool {
+    for item in given {
+        match OPTIONS[item.option].group {
+            GROUP_CONFIGURATION | GROUP_HEURISTIC | GROUP_LOOKBACK => return false
+            GROUP_RESTART | GROUP_DELETION | GROUP_CONTEXT => return false
+            _ => {}
+        }
+        if OPTIONS[item.option].name == "solve-limit" { return false }
+    }
+    true
+}
+
+/// The strategy comes first, because everything after `--` is a file.
+fn rival_options(arguments: Vec<str>, strategy: str) -> clok.solve.Options {
+    let all = strategy.split(" ")
+    for argument in arguments { all.push(argument.clone()) }
+    let options = try { RunOptions.parse(all)? } catch {
+        UsageError { .. } => {
+            assert false
+            RunOptions.new()
+        }
+    }
+    options.solve.pause_steps = PAUSE_STEPS
+    options.solve.clone()
+}
+
+fn idle_solving() -> clok.solve.Solving {
+    clok.solve.Solving.start(clok.program.Program.new(), clok.solve.Options.new())
+}
+
+/// Lets others join if the first search has worked long enough for that.
+fn Run.start_race_if_due(mut run: Run, ground: clok.program.Program) needs { std.tasks.Tasks } {
+    assert !run.race.is_on()
+    if !run.options.can_race { return }
+    let work_min = run.options.work_before_race
+    if work_min > 0 { work_min += ground.rules.len() * WORK_BEFORE_RACE_PER_RULE }
+    if run.solving.solver.work < work_min { return }
+    let is_optimizing = run.solving.solver.is_optimizing()
+    let is_open = if is_optimizing { run.solving.finds_one_optimum() } else { run.solving.models_len == 0 }
+    if !is_open { return }
+    let threads = if run.options.threads > 0 { run.options.threads.to_u64() } else { std.tasks.Tasks.width() }
+    let rivals_len = std.num.min(threads - 1, RIVALS_MAX)
+    if rivals_len == 0 { return }
+    let race = Race.new()
+    race.is_optimizing = is_optimizing
+    race.reported_len = run.solving.models_len
+    if race.reported_len > 0 { race.costs = run.solving.solver.enumeration.costs.clone() }
+    let first = std.mem.replace(mut run.solving, idle_solving())
+    race.racers.push(Racer { solving: first, options: clok.solve.Options.new(), is_started: true })
+    for index in 0..rivals_len {
+        let strategy = if is_optimizing { OPTIMIZING_RIVALS[index] } else { RIVAL_STRATEGIES[index] }
+        let options = rival_options(run.options.arguments, strategy)
+        race.racers.push(Racer { solving: idle_solving(), options, is_started: false })
+    }
+    run.race = race
+}
+
+/// Searches for as much work as a round has. An optimization goes on after a better answer.
+fn Racer.advance(mut racer: Racer, ground: clok.program.Program, is_optimizing: bool) {
+    if !racer.is_started {
+        racer.solving = clok.solve.Solving.start(ground, racer.options)
+        racer.is_started = true
+    }
+    let start = racer.solving.solver.work
+    racer.solving.solver.work_end = start + WORK_OF_ROUND
+    racer.has_new_model = false
+    racer.event = clok.solve.EVENT_PROGRESS
+    while racer.event == clok.solve.EVENT_PROGRESS || (is_optimizing && racer.event == clok.solve.EVENT_MODEL) {
+        racer.event = racer.solving.next()
+        if racer.event == clok.solve.EVENT_MODEL { racer.has_new_model = true }
+    }
+    racer.work = racer.solving.solver.work - start
+}
+
+/// Whether it can not go on, for a reason that others may not have.
+fn Racer.is_out(racer: Racer) -> bool { !racer.solving.failure.is_empty() }
+
+/// One round. Returns `EVENT_PAUSE` if nobody won. If somebody did, the race is over, and `Run.solving` is the winner.
+fn Run.race_round(mut run: Run, ground: clok.program.Program) -> u32 needs { std.tasks.Tasks } {
+    assert run.race.is_on()
+    let is_optimizing = run.race.is_optimizing
+    std.tasks.par_for_chunks_mut(mut run.race.racers, 1) { _, mut racers => racers[0].advance(ground, is_optimizing) }
+    if is_optimizing { run.race.find_news() }
+    let winner: Option<u64> = .None
+    for index in 0..run.race.racers.len() {
+        if run.race.racers[index].event == clok.solve.EVENT_PAUSE { continue }
+        // The first one is what a run without a race would be, so its failure is one of the run.
+        if index > 0 && run.race.racers[index].is_out() { continue }
+        if winner is .Some(other) { if run.race.racers[other].work <= run.race.racers[index].work { continue } }
+        winner = .Some(index)
+    }
+    let .Some(index) = winner else { return clok.solve.EVENT_PAUSE }
+    let event = run.race.racers[index].event
+    run.end_race(index)
+    event
+}
+
+/// Looks for the best answer of the round, if it is better than all before.
+priv fn Race.find_news(mut race: Race) {
+    race.has_news = false
+    for index in 0..race.racers.len() {
+        if !race.racers[index].has_new_model { continue }
+        let is_first = race.reported_len == 0 && !race.has_news
+        let costs = race.racers[index].solving.solver.enumeration.costs.clone()
+        if !is_first && !is_cheaper(costs, race.costs) { continue }
+        race.costs = costs
+        race.best = index
+        race.has_news = true
+    }
+    if !race.has_news { return }
+    race.reported_len += 1
+    race.racers[race.best].solving.set_models_len(race.reported_len)
+}
+
+fn is_cheaper(costs: Vec<i64>, than: Vec<i64>) -> bool {
+    assert costs.len() == than.len()
+    for i in 0..costs.len() { if costs[i] != than[i] { return costs[i] < than[i] } }
+    false
+}
+
+/// Goes on with one search only. If there is news, it has an answer with the same costs.
+fn Run.end_race(mut run: Run, index: u64) {
+    assert run.race.is_on()
+    run.solving = std.mem.replace(mut run.race.racers[index].solving, idle_solving())
+    run.solving.solver.work_end = 0
+    if run.race.reported_len > 0 { run.solving.set_models_len(run.race.reported_len) }
+    run.race.racers.clear()
+}
+
+/// Reports the last answer, in a race the best one.
+fn Run.report_model(mut run: Run, ground: clok.program.Program) {
+    if run.race.is_on() {
+        run.reporter.model(run.race.racers[run.race.best].solving, ground)
+    } else {
+        run.reporter.model(run.solving, ground)
+    }
+    run.race.has_news = false
+}
+
+/// How many answers were reported.
+fn Run.models_len(run: Run) -> u64 {
+    if run.race.is_on() { run.race.reported_len } else { run.solving.models_len }
+}

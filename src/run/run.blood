@@ -18,7 +18,7 @@ fn print_warning(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(
 
 /// Returns the exit status.
 pub fn run(arguments: Vec<str>) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, std.tasks.Tasks } {
     try { run_options(arguments)? } catch {
         UsageError { message, exit, has_hint } => {
             print_error(message)
@@ -33,7 +33,7 @@ pub fn run(arguments: Vec<str>) -> u8
 }
 
 fn run_options(arguments: Vec<str>) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } fails { UsageError, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { UsageError, std.sys.IoError } {
     let options = RunOptions.parse(arguments)?
     if options.help_level > 0 || options.shows_version || options.shows_presets {
         std.sys.Stdio.write_out(std.bytes.of_str(information(options)))?
@@ -94,7 +94,7 @@ pub fn read_input(name: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fail
 
 /// `--mode=clasp`: one step after the other from input in the `aspif` format.
 fn solve_ground(mut run: Run, input: Vec<u8>)
-    needs { std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } fails { RunError } {
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { RunError } {
     let program = clok.program.Program.new()
     let reader = clok.program.AspifReader {}
     let has_more = true

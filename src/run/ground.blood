@@ -18,7 +18,7 @@ fn finish_grounding(mut session: clok.ground.Session, failure: clok.ground.Failu
 
 /// Grounds the inputs and solves what comes out, step by step if the program includes `<incmode>`.
 fn ground_and_solve(mut run: Run)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } fails { RunError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { RunError } {
     run.begin_call()
     let session = clok.ground.Session.open(run.options.ground)
     if session.ground_input() is .Some(input) {
@@ -37,7 +37,7 @@ fn ground_and_solve(mut run: Run)
 
 /// Like clasp, goes on without grounding once the program is inconsistent, because no further rule can help.
 fn solve_steps(mut run: Run, mut session: clok.ground.Session)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock } fails { RunError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, std.tasks.Tasks } fails { RunError } {
     let steps = clok.ground.IncrementalLoop.start(mut session)
     session.grounder.output.program.is_incremental = !run.options.ground.is_single_shot
     let result: clok.ground.StepResult = .Unknown

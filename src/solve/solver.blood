@@ -136,6 +136,9 @@ pub struct Solver {
     /// Decisions until `search` returns with `is_paused`. 0 is never.
     steps_until_pause: u32 = 0
     is_paused: bool = false
+    /// An estimate of the time that does not depend on the machine. A search with `work_end` pauses there instead.
+    pub work: u64 = 0
+    pub work_end: u64 = 0
     /// What the other propagators are allowed to do yet.
     has_propagators: bool = false
 

@@ -1,6 +1,10 @@
 /// The search loop: decide, propagate, learn; and when to restart and to forget.
 namespace clok.solve
 
+const WORK_OF_LITERAL: u64 = 4
+const WORK_OF_DECISION: u64 = 8
+const WORK_OF_CONFLICT: u64 = 100
+
 @derive(Copy)
 struct SearchLimits {
     /// How many conflicts there were since `used` was 0.
@@ -70,6 +74,11 @@ fn Solver.begin_search(mut solver: Solver, limits: SearchLimits) {
 /// Counts the steps until the caller wants to look for signals and the time.
 @inline
 fn Solver.should_pause(mut solver: Solver) -> bool {
+    solver.work += WORK_OF_DECISION
+    if solver.work_end != 0 {
+        solver.is_paused = solver.work >= solver.work_end
+        return solver.is_paused
+    }
     if solver.steps_until_pause == 0 { return false }
     solver.steps_until_pause -= 1
     solver.is_paused = solver.steps_until_pause == 0
@@ -80,6 +89,7 @@ fn Solver.should_pause(mut solver: Solver) -> bool {
 fn Solver.resolve_conflicts(mut solver: Solver, mut limits: SearchLimits) -> u32 {
     let count: u32 = 1
     while true {
+        solver.work += WORK_OF_CONFLICT
         if solver.blocker.is_active { solver.update_blocker(mut limits) }
         if !solver.resolve_conflict() || solver.propagate() { break }
         count += 1
