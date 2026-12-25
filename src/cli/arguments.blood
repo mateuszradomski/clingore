@@ -1,0 +1,272 @@
+/// The command line of `clok format` and `clok lint`, before anything is known about what it means.
+namespace clok.cli
+
+priv const HELP: str = """
+Usage: clok <COMMAND>
+
+Commands:
+  run     Ground and solve clingo programs, with the options of clingo
+  format  Format clingo programs (.lp files)
+  lint    Look for mistakes in clingo programs (.lp files)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+"""
+
+priv const FORMAT_HELP: str = """
+Format clingo programs (.lp files)
+
+Usage: clok format [OPTIONS] [PATH]...
+
+Arguments:
+  [PATH]...  Files and directories; - is stdin (default: .)
+
+Options:
+      --write                   Write the formatted files instead of showing a diff
+      --stdin-file-path <PATH>  Format stdin to stdout; PATH names it in messages
+      --line-width <COLUMNS>    Longest line to aim for (default: 80)
+      --indent-width <COLUMNS>  Columns per indentation level (default: 2)
+      --indent-style <STYLE>    space or tab (default: space)
+      --config-path <FILE>      Read this file instead of looking for clok.json
+      --color <WHEN>            auto, always or never (default: auto)
+  -h, --help                    Print help
+"""
+
+priv const LINT_HELP: str = """
+Look for mistakes in clingo programs (.lp files)
+
+Usage: clok lint [OPTIONS] [PATH]...
+
+Arguments:
+  [PATH]...  Files and directories; - is stdin (default: .)
+
+Options:
+      --stdin-file-path <PATH>  Lint stdin; PATH names it in messages
+      --config-path <FILE>      Read this file instead of looking for clok.json
+      --color <WHEN>            auto, always or never (default: auto)
+  -h, --help                    Print help
+"""
+
+@derive(Copy, Eq)
+enum Command { None, Format, Lint }
+
+@derive(Copy, Eq)
+enum Flag { Write, StdinFilePath, LineWidth, IndentWidth, IndentStyle, ConfigPath, Color }
+
+priv struct FlagSpec {
+    flag: Flag
+    name: str
+    /// Empty for a flag without a value.
+    value_name: str
+    is_for_lint: bool
+}
+
+priv const FLAGS: [FlagSpec; 7] = [
+    FlagSpec { flag: .Write, name: "--write", value_name: "", is_for_lint: false },
+    FlagSpec { flag: .StdinFilePath, name: "--stdin-file-path", value_name: "PATH", is_for_lint: true },
+    FlagSpec { flag: .LineWidth, name: "--line-width", value_name: "COLUMNS", is_for_lint: false },
+    FlagSpec { flag: .IndentWidth, name: "--indent-width", value_name: "COLUMNS", is_for_lint: false },
+    FlagSpec { flag: .IndentStyle, name: "--indent-style", value_name: "STYLE", is_for_lint: false },
+    FlagSpec { flag: .ConfigPath, name: "--config-path", value_name: "FILE", is_for_lint: true },
+    FlagSpec { flag: .Color, name: "--color", value_name: "WHEN", is_for_lint: true },
+]
+
+/// Each flag at most once, and only those of the command.
+struct Arguments {
+    command: Command
+    paths: Vec<str> = []
+    priv flags: Vec<Flag> = []
+    /// One for each of `flags`.
+    priv values: Vec<str> = []
+}
+
+fn Arguments.parse(words: Vec<str>) -> Arguments fails { OptionError } {
+    let first = words.get_cloned(0) ?? ""
+    let command = if first == "format" { Command.Format } else if first == "lint" { Command.Lint } else { Command.None }
+    let parsed = Arguments { command }
+    if command is .None { fail failure_without_command(words) }
+    let at: u64 = 1
+    let is_only_paths = false
+    while at < words.len() {
+        let word = words[at]
+        at += 1
+        if is_only_paths || word == "-" || !word.starts_with("-") {
+            parsed.paths.push(word.clone())
+        } else if word == "--" {
+            is_only_paths = true
+        } else {
+            at = parsed.read_flag(words, word, at)?
+        }
+    }
+    parsed
+}
+
+/// `next` is where the value is if it is a word of its own. Returns where to go on.
+priv fn Arguments.read_flag(mut parsed: Arguments, words: Vec<str>, word: str, next: u64) -> u64 fails { OptionError } {
+    if message_for(parsed.command, word)? is .Some(text) { fail OptionError.Message(text) }
+    let name_end = word.find("=") catch { std.NotFound { .. } => word.len() }
+    let name = word[0..name_end].clone()
+    let .Some(spec) = find_flag(parsed.command, name) else {
+        fail usage_error(parsed.command, unexpected_argument(parsed.command, word, name))
+    }
+    let has_own_value = name_end < word.len()
+    if spec.value_name.is_empty() {
+        if has_own_value { fail unexpected_value(parsed.command, word, name_end) }
+        if !parsed.flags.contains(spec.flag) { parsed.push(spec.flag, "") }
+        return next
+    }
+    if !has_own_value && next == words.len() {
+        fail usage_error(parsed.command, "a value is required for '${titled(spec)}' but none was supplied")
+    }
+    if parsed.flags.contains(spec.flag) {
+        fail usage_error(parsed.command, "the argument '${titled(spec)}' cannot be used multiple times")
+    }
+    if has_own_value {
+        parsed.push(spec.flag, word[name_end + 1..word.len()].clone())
+        return next
+    }
+    parsed.push(spec.flag, words[next].clone())
+    next + 1
+}
+
+priv fn Arguments.push(mut parsed: Arguments, flag: Flag, move value: str) {
+    assert !parsed.flags.contains(flag)
+    parsed.flags.push(flag)
+    parsed.values.push(value)
+}
+
+fn Arguments.has(parsed: Arguments, flag: Flag) -> bool { parsed.flags.contains(flag) }
+
+fn Arguments.value_of(parsed: Arguments, flag: Flag) -> Option<str> {
+    assert parsed.flags.len() == parsed.values.len()
+    for i in 0..parsed.flags.len() { if parsed.flags[i] == flag { return .Some(parsed.values[i].clone()) } }
+    .None
+}
+
+fn Arguments.number_of(parsed: Arguments, flag: Flag) -> Option<u64> fails { OptionError } {
+    let .Some(value) = parsed.value_of(flag) else { return .None }
+    let problem = try { return .Some(std.num.parse_u64(value)?) } catch {
+        std.Malformed { .. } => "expected a number"
+        std.Overflow { .. } => "expected a number at most ${std.u64.MAX}"
+    }
+    for spec in FLAGS {
+        if spec.flag != flag { continue }
+        fail usage_error(parsed.command, "invalid value '$value' for '${titled(spec)}': $problem")
+    }
+    assert false
+    .None
+}
+
+priv fn find_flag(command: Command, name: str) -> Option<FlagSpec> {
+    for spec in FLAGS { if spec.name == name && (command is .Format || spec.is_for_lint) { return .Some(spec.clone()) } }
+    .None
+}
+
+/// What `--help` and `--version` print.
+priv fn message_for(command: Command, word: str) -> Option<str> fails { OptionError } {
+    let is_help = word == "--help"
+    let is_version = word == "--version"
+    if !word.starts_with("--") && word.len() > 1 && unknown_letter(word).is_empty() {
+        if word.byte(1) == 'h' { is_help = true } else { is_version = true }
+    }
+    if is_help {
+        let text = match command {
+            .None => HELP
+            .Format => FORMAT_HELP
+            .Lint => LINT_HELP
+        }
+        return .Some("$text\n")
+    }
+    if is_version { return .Some("$VERSION\n") }
+    for name in ["--help", "--version"] {
+        if word.starts_with("$name=") { fail unexpected_value(command, word, name.len()) }
+    }
+    .None
+}
+
+/// The first of `-abc` that is neither `-h` nor `-V`, with its dash. Empty when there is none.
+priv fn unknown_letter(word: str) -> str {
+    let start: u64 = 1
+    while start < word.len() && (word.byte(start) == 'h' || word.byte(start) == 'V') { start += 1 }
+    if start == word.len() { return "" }
+    let end = start + 1
+    while !word.is_char_boundary(end) { end += 1 }
+    "-${word[start..end]}"
+}
+
+priv fn failure_without_command(words: Vec<str>) -> OptionError {
+    let word = words.get_cloned(0) ?? "--"
+    if word == "--" {
+        let .Some(next) = words.get_cloned(1) else {
+            return usage_error(.None, "'clok' requires a subcommand but one was not provided")
+        }
+        return usage_error(.None, "unexpected argument '$next' found")
+    }
+    if word.starts_with("-") && word != "-" {
+        if !word.starts_with("--") && !unknown_letter(word).is_empty() { word = unknown_letter(word) }
+        let message = message_for(.None, word) catch { error => return error }
+        if message is .Some(text) { return OptionError.Message(text) }
+        return usage_error(.None, "unexpected argument '$word' found")
+    }
+    if word == "run" { return OptionError.Usage("clok: run has to be the first argument.") }
+    let problem = "unrecognized subcommand '$word'"
+    let similar = most_similar(word, ["run", "format", "lint"])
+    if !similar.is_empty() { problem.push("\n\n  tip: a similar subcommand exists: '$similar'") }
+    usage_error(.None, problem)
+}
+
+priv fn unexpected_argument(command: Command, word: str, name: str) -> str {
+    let shown = if word.starts_with("--") { word.clone() } else { unknown_letter(word) }
+    let names: Vec<str> = []
+    for spec in FLAGS { if command is .Format || spec.is_for_lint { names.push(spec.name.clone()) } }
+    let similar = most_similar(name, names)
+    if similar.is_empty() { return "unexpected argument '$shown' found\n\n  tip: to pass '$shown' as a value, use '-- $shown'" }
+    "unexpected argument '$name' found\n\n  tip: a similar argument exists: '$similar'"
+}
+
+priv fn unexpected_value(command: Command, word: str, name_end: u64) -> OptionError {
+    let value = word[name_end + 1..word.len()]
+    usage_error(command, "unexpected value '$value' for '${word[0..name_end]}' found; no more were expected")
+}
+
+priv fn usage_error(command: Command, problem: str) -> OptionError {
+    let usage = match command {
+        .None => "<COMMAND>"
+        .Format => "format [OPTIONS] [PATH]..."
+        .Lint => "lint [OPTIONS] [PATH]..."
+    }
+    OptionError.Usage("error: $problem\n\nUsage: clok $usage\n\nFor more information, try '--help'.")
+}
+
+priv fn titled(spec: FlagSpec) -> str { "${spec.name} <${spec.value_name}>" }
+
+/// The name with the fewest letters to change, or nothing when that would be more than a third of it.
+priv fn most_similar(word: str, names: [str]) -> str {
+    let best: str = ""
+    let best_changes = word.len() / 3 + 1
+    for name in names {
+        let changes = changes_between(word, name)
+        if changes < best_changes {
+            best = name.clone()
+            best_changes = changes
+        }
+    }
+    best
+}
+
+/// How many letters to insert, remove or replace.
+priv fn changes_between(before: str, after: str) -> u64 {
+    let row: Vec<u64> = []
+    for i in 0..=after.len() { row.push(i) }
+    for i in 0..before.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..after.len() {
+            let replaced = if before.byte(i) == after.byte(j) { diagonal } else { diagonal + 1 }
+            diagonal = row[j + 1]
+            row[j + 1] = std.num.min(replaced, std.num.min(row[j], diagonal) + 1)
+        }
+    }
+    row[after.len()]
+}
