@@ -13,6 +13,8 @@ pub fn Solver.resolve_conflict(mut solver: Solver) -> bool {
     if solver.level() == solver.backtrack_level || !solver.settings.learns { return solver.backtrack() }
     let level = solver.level()
     let target = solver.analyze_conflict()
+    if solver.settings.is_modern { solver.modern.on_conflict(solver.assignment, lbd_of(solver.learned_info)) }
+    if solver.is_sharing { solver.export_learned() }
     solver.count_conflict(level, target)
     if solver.limiter.is_active { solver.limiter.update(level, lbd_of(solver.learned_info)) }
     let _ = solver.undo_until_with(target, UNDO_DEFAULT)
@@ -225,6 +227,7 @@ priv fn Solver.simplify_conflict_clause(mut solver: Solver, resolvent: Reference
     for literal in removed { solver.clear_seen(literal.variable()) }
     if on_asserting == 1 && solver.settings.reverse_arcs > 0 { solver.resolve_reverse_arc() }
     if !resolvent.is_none() { solver.subsume_resolvent(resolvent) }
+    if solver.settings.is_modern { solver.minimize_binary(mut removed) }
     let replacement = if solver.learned.len() <= solver.level() { REPLACE_NONE } else { solver.settings.replacement }
     let target = solver.finalize_learned(replacement)
     solver.bump_by_lbd()

@@ -67,3 +67,6 @@ pub fn with_reduced_score(info: u32) -> u32 {
 
 @inline(always)
 pub fn is_bumped(info: u32) -> bool { info & INFO_BUMPED != 0 }
+
+@inline(always)
+pub fn with_bumped(info: u32) -> u32 { info | INFO_BUMPED }

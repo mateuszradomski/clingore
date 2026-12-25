@@ -128,6 +128,7 @@ fn score_of(info: u32, kind: u32) -> u32 {
 
 /// Removes up to `fraction` of the learned constraints, the least useful first. How many are too good to go.
 pub fn Solver.reduce_learnts(mut solver: Solver, fraction: f32, strategy: ReduceStrategy) -> u32 {
+    if solver.settings.is_modern { return solver.reduce_tiered() }
     let count = solver.learnts.len().to_u32()
     let remove_max = (count.to_f32() * std.num.max(0.0f32, fraction)).to_u32()
     let limit: f64 = -1.0

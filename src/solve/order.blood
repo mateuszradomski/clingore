@@ -92,6 +92,10 @@ pub fn Order.new(settings: Settings) -> Order {
     }
 }
 
+pub fn Order.set_decay(mut order: Order, decay: f64) {
+    if order.kind == ORDER_VSIDS && !order.uses_acids { order.growth = 1.0 / decay }
+}
+
 /// Whether the variable may become more active.
 @inline
 fn Order.counts(order: Order, variable: u32) -> bool {
@@ -389,6 +393,15 @@ pub fn Solver.select_from(mut solver: Solver, literals: [Literal]) -> Literal {
 /// The variable with the sign to try first. `occurrences` is how much more often it was positive.
 pub fn Solver.decision_literal(mut solver: Solver, variable: u32, occurrences: i32) -> Literal {
     let phase = solver.assignment.phase(variable)
+    if solver.settings.is_modern {
+        if phase & 3 != 0 { return literal_of(variable, is_false_phase(phase)) }
+        if solver.modern.is_stable && variable < solver.modern.target.len() {
+            let target = solver.modern.target[variable].to_u32()
+            if target != VALUE_FREE { return literal_of(variable, target == VALUE_FALSE) }
+        }
+        let saved = phase >> 2 & 3
+        if saved != VALUE_FREE { return literal_of(variable, saved == VALUE_FALSE) }
+    }
     if occurrences != 0 && phase & 0x3F == 0 { return literal_of(variable, occurrences < 0) }
     if phase != 0 { return literal_of(variable, is_false_phase(phase)) }
     match solver.settings.sign {

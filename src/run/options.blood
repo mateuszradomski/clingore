@@ -54,6 +54,10 @@ pub fn RunOptions.parse(arguments: Vec<str>) -> RunOptions fails { UsageError } 
     if options.is_informing() { return options }
     options.finish(given)?
     options.can_race = !options.is_legacy && options.threads != 1 && leaves_strategy_open(given)
+    let enumeration = options.solve.enumeration
+    let is_single_search = (enumeration.models_max == -1 || enumeration.models_max == 1)
+        && enumeration.goal == clok.solve.GOAL_FIND && enumeration.projection == 0 && !enumeration.finds_consequences()
+    if !options.is_legacy && leaves_strategy_open(given) && is_single_search { options.solve.settings.is_modern = true }
     if options.threads > 1 && !options.can_race { options.ignored.push("parallel-mode") }
     options.warn_of_ignored(given)
     if options.can_race { options.arguments = arguments.clone() }
