@@ -2,11 +2,14 @@
 namespace clok
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, clok.run.SystemProcessClock, clok.run.ProcessClock.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, clok.run.SystemProcessClock, clok.run.SystemMemory, clok.run.ProcessClock.Live } {
         std.sys.Process.ignore_sigpipe()
         let arguments = std.os.args()
         // The options of `clok run` are those of clingo, which are far more than those of the other commands.
-        if arguments.len() > 0 && arguments[0] == "run" { return clok.run.run(arguments.slice(1, arguments.len())) }
+        if arguments.len() > 0 && arguments[0] == "run" {
+            clok.run.reserve_heap()
+            return clok.run.run(arguments.slice(1, arguments.len()))
+        }
         clok.cli.run(arguments)
     }
 }
