@@ -34,7 +34,7 @@ jobs:
         run: blood test --release
 
       - name: Build
-        run: BLOOD_CC=$PWD/tools/clang.sh blood build --opt 2 --strip-blame -o clok
+        run: blood build --opt 2 --strip-blame -o clok
 
       - name: Run a program
         run: |
