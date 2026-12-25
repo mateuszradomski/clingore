@@ -39,7 +39,7 @@ pub struct InputProgram {
     pub constants: Constants
     pub theories: Vec<Theory>
     /// What some rule may derive, or what `#defined` asks not to be warned about.
-    pub signatures: Set<Signature>
+    pub signatures: Map<Signature, u32>
     pub shown: ShownSignatures
     pub has_incmode: bool
     /// Make rules of weak constraints.
@@ -51,7 +51,7 @@ pub struct InputProgram {
 
 pub fn InputProgram.new() -> InputProgram {
     InputProgram {
-        blocks: [], current: 0, constants: Constants.new(), theories: [], signatures: Set.new()
+        blocks: [], current: 0, constants: Constants.new(), theories: [], signatures: Map.new()
         shown: ShownSignatures { items: [], is_active: false }, has_incmode: false, simplifier: Simplifier.new()
         projection_statements: []
     }
@@ -135,7 +135,7 @@ priv fn Context.block_term(mut context: Context, block: Block) -> BlockTerm {
 /// Takes the facts that were added since the last time.
 priv fn InputProgram.prepare_facts(mut program: InputProgram, mut context: Context, index: u64, parameters: Constants) {
     let added = std.mem.take(mut program.blocks[index].added_facts)
-    for fact in added { program.signatures.insert(context.symbols.signature(fact)) }
+    for fact in added { program.signatures.insert(context.symbols.signature(fact), 0) }
     if program.constants.is_empty() && parameters.is_empty() {
         if program.blocks[index].facts.len() == 0 { program.blocks[index].facts = move added } else {
             program.blocks[index].facts.append_copy(added)
@@ -170,7 +170,7 @@ priv fn InputProgram.finish_statement(
     block_term: TermId
 ) {
     if context.fact_of(statement) is .Some(fact) {
-        program.signatures.insert(context.symbols.signature(fact))
+        program.signatures.insert(context.symbols.signature(fact), 0)
         program.blocks[index].facts.push(fact)
         return
     }
@@ -211,7 +211,7 @@ pub fn InputProgram.prepare(mut program: InputProgram, mut context: Context) {
     for index in 0..program.blocks.len() {
         let block = context.block_term(program.blocks[index])
         let arity = block.variables.len().to_u32()
-        program.signatures.insert(Signature { name: program.blocks[index].name, arity, is_negative: false })
+        program.signatures.insert(Signature { name: program.blocks[index].name, arity, is_negative: false }, 0)
         program.prepare_facts(mut context, index, block.constants)
         let added = std.mem.take(mut program.blocks[index].added_statements)
         for statement in added {

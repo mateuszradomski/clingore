@@ -219,13 +219,13 @@ test "a program is judged as a whole, but only the given files are reported" {
 test "an entry that several programs share is looked up once" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         write_program([("/p/a.lp", "a."), ("/p/sub/b.lp", "b."), ("/p/sub/deep/c.lp", "c.")])?
-        let expanded: Map<str, Vec<str>> = Map.new()
+        let expanded = ExpandedEntries {}
         assert expand_program(["sub/**/*.lp", "a.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/a.lp", "/p/sub/b.lp", "/p/sub/deep/c.lp"]
         // Looking again would not find it.
         std.sys.Fs.remove("/p/sub/b.lp")?
         assert expand_program(["sub/**/*.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/sub/b.lp", "/p/sub/deep/c.lp"]
         assert expand_program(["sub/*/*.lp"], "/p", "/p/clok.json", mut expanded)? == ["/p/sub/deep/c.lp"]
-        assert expanded.len() == 3
+        assert expanded.paths.len() == 3
     }
 }
 

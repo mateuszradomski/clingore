@@ -16,6 +16,12 @@ priv struct Member {
     shown: str
 }
 
+/// The paths of each entry that was looked up.
+struct ExpandedEntries {
+    indices: Map<str, u32> = Map.new()
+    paths: Vec<Vec<str>> = []
+}
+
 /// `stdin` stands in for the only one of `files`, which it is a newer version of.
 pub fn load_programs(
     patterns: ProgramPatterns, levels: clok.lint.Levels, files: Vec<str>, stdin: Option<[u8]>,
@@ -41,7 +47,7 @@ pub fn load_programs(
     let member_indices: Map<str, u32> = Map.new()
     let members_of: Vec<Vec<u32>> = []
     // Programs tend to share entries, and each one takes a walk through its directory.
-    let expanded: Map<str, Vec<str>> = Map.new()
+    let expanded = ExpandedEntries {}
     for list_index in 0..patterns.lists.len() {
         let paths = expand_program(patterns.lists[list_index], base, patterns.config_path, mut expanded)?
         let is_active = false
@@ -109,17 +115,17 @@ priv fn indices_of(
 
 /// The resolved paths of one program, sorted. An entry that matches nothing is a mistake.
 priv fn expand_program(
-    list: Vec<str>, base: str, config_path: str, mut expanded: Map<str, Vec<str>>,
+    list: Vec<str>, base: str, config_path: str, mut expanded: ExpandedEntries,
 ) -> Vec<str>
     needs { std.sys.Fs, std.tasks.Tasks } fails { OptionError, std.sys.IoError } {
     let paths: Vec<str> = []
     for entry in list {
-        if !expanded.contains(entry) { expanded.insert(entry.clone(), expand_entry(entry, base, config_path)?) }
-        let .Some(known) = expanded.get_view(entry) else {
-            assert false
-            continue
+        let index = expanded.paths.len()
+        if expanded.indices.lookup(entry) is .Some(known) { index = known.to_u64() } else {
+            expanded.paths.push(expand_entry(entry, base, config_path)?)
+            expanded.indices.insert(entry.clone(), index.to_u32())
         }
-        for index in 0..known.len() { paths.push(known[index].clone()) }
+        for path in expanded.paths[index] { paths.push(path.clone()) }
     }
     clok.sort.sort_texts(mut paths)
     without_repeats(paths)

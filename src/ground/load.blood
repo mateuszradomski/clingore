@@ -135,10 +135,17 @@ priv fn find_file(name: str, including: str) -> Option<FoundFile> needs { std.sy
 pub struct Loader {
     priv files: Vec<OpenFile>
     /// The canonical paths of all files so far.
-    priv known: Set<str>
+    priv known: Map<str, u32>
 }
 
-pub fn Loader.new() -> Loader { Loader { files: [], known: Set.new() } }
+/// Remembers the path. A map with numbers is already there for others, and a set would be more code.
+priv fn Loader.is_new(mut loader: Loader, canonical: str) -> bool {
+    let known_len = loader.known.len()
+    loader.known.insert(canonical.clone(), 0)
+    loader.known.len() > known_len
+}
+
+pub fn Loader.new() -> Loader { Loader { files: [], known: Map.new() } }
 
 /// Adds a file from the command line. The last one is read first. `-` is the standard input.
 pub fn Loader.add_file(
@@ -152,7 +159,7 @@ pub fn Loader.add_file(
         context.report_file(.Error, location, ": error: file could not be opened", path)
         return
     }
-    if !loader.known.insert(known) {
+    if !loader.is_new(known) {
         context.report_file(.FileIncluded, location, ": warning: already included file", path)
         return
     }
@@ -194,7 +201,7 @@ priv fn Loader.include(
         context.report_file(.Error, location, ": error: file could not be opened", name)
         return false
     }
-    if !loader.known.insert(found.canonical) {
+    if !loader.is_new(found.canonical) {
         context.report_file(.FileIncluded, location, ": warning: already included file", name)
         return false
     }

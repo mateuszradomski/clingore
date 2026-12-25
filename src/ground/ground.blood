@@ -137,7 +137,7 @@ priv fn Session.start_program(mut session: Session, blocks: [u64]) -> Vec<Compon
     let analysis = session.grounder.context.analyze(mut session.grounder.program)
     session.normal_heads = analysis.normal_heads.clone()
     session.other_heads = analysis.other_heads.clone()
-    for signature in session.input.signatures.items_view() { session.grounder.domains.predicate(signature) }
+    for signature in session.input.signatures.keys_view() { session.grounder.domains.predicate(signature) }
     analysis.components.clone()
 }
 

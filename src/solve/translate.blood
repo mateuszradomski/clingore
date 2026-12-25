@@ -467,7 +467,7 @@ fn LogicProgram.add_domain_rules(mut program: LogicProgram, mut solver: Solver) 
     // By variable: whether an atom has it already.
     let is_taken: Vec<bool> = Vec.filled(solver.variables.len(), false)
     let copies: Vec<AtomCopy> = []
-    let copy_of: Map<u32, u32> = Map.new()
+    let copy_of: Map<u64, u64> = Map.new()
     let dropped: i32 = 0
     for i in 0..program.heuristics.len() {
         let rule = program.heuristics[i]
@@ -507,11 +507,11 @@ struct AtomCopy {
     literal: Literal
 }
 
-fn copy_atom(mut solver: Solver, atom: u32, literal: Literal, mut copies: Vec<AtomCopy>, mut copy_of: Map<u32, u32>) -> Literal {
-    if copy_of.lookup(atom) is .Some(variable) { return positive(variable) }
+fn copy_atom(mut solver: Solver, atom: u32, literal: Literal, mut copies: Vec<AtomCopy>, mut copy_of: Map<u64, u64>) -> Literal {
+    if copy_of.lookup(atom.to_u64()) is .Some(variable) { return positive(variable.to_u32()) }
     let variable = solver.add_variable(VARIABLE_NEGATED)
     copies.push(AtomCopy { variable, literal })
-    copy_of.insert(atom, variable)
+    copy_of.insert(atom.to_u64(), variable.to_u64())
     positive(variable)
 }
 

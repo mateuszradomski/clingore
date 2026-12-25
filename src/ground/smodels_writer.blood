@@ -44,13 +44,15 @@ pub struct SmodelsWriter {
     priv heuristics: Vec<SmodelsHeuristic>
     priv names: Vec<SmodelsName>
     /// The first name of each atom of the output.
-    priv first_names: Map<i64, Vec<u8>>
+    /// By number, where the first name is in `first_name_texts`.
+    priv first_names: Map<u64, u64>
+    priv first_name_texts: Vec<Vec<u8>>
 }
 
 pub fn SmodelsWriter.new(is_incremental: bool) -> SmodelsWriter {
     SmodelsWriter {
         out: std.bytes.Bytes.new(), cursor: clok.program.StatementCursor.new(), is_incremental, atoms: []
-        next_number: 2, minimizes: [], externals: [], heuristics: [], names: [], first_names: Map.new()
+        next_number: 2, minimizes: [], externals: [], heuristics: [], names: [], first_names: Map.new(), first_name_texts: []
     }
 }
 
@@ -166,7 +168,10 @@ priv fn SmodelsWriter.named_atom(mut writer: SmodelsWriter, condition: [i32]) ->
 }
 
 priv fn SmodelsWriter.add_name(mut writer: SmodelsWriter, number: i64, name: [u8]) {
-    if !writer.first_names.contains(number) { writer.first_names.insert(number, name.to_vec()) }
+    if !writer.first_names.contains(number.to_u64()) {
+        writer.first_names.insert(number.to_u64(), writer.first_name_texts.len())
+        writer.first_name_texts.push(name.to_vec())
+    }
     writer.names.push(SmodelsName { number, name: name.to_vec() })
 }
 
@@ -281,7 +286,7 @@ priv fn SmodelsWriter.flush_names(mut writer: SmodelsWriter) {
         let place = heuristic.atom.to_u64()
         if place >= writer.atoms.len() || writer.atoms[place].number == 0 { continue }
         let number = writer.atoms[place].number
-        if !writer.atoms[place].is_shown || !writer.first_names.contains(number) {
+        if !writer.atoms[place].is_shown || !writer.first_names.contains(number.to_u64()) {
             writer.atoms[place].is_shown = true
             writer.add_name(number, std.bytes.of_str("_atom($number)"))
         }
@@ -294,7 +299,7 @@ priv fn SmodelsWriter.flush_names(mut writer: SmodelsWriter) {
             .False => "false"
         }
         let text = std.bytes.of_str("_heuristic(")
-        text.append_copy(writer.first_names.lookup(number) ?? [])
+        if writer.first_names.lookup(number.to_u64()) is .Some(first) { text.append_copy(writer.first_name_texts[first]) }
         text.append_copy(std.bytes.of_str(",$modifier,${heuristic.bias},${heuristic.priority})"))
         writer.name_line(item.condition, text)
     }

@@ -9,14 +9,14 @@ pub struct ReifyWriter {
     /// Every fact ends with the number of its step, and the numbers of tuples start again in each.
     priv writes_steps: bool
     priv step: u64
-    priv theory_tuples: Map<Vec<u32>, u64>
-    priv element_tuples: Map<Vec<u32>, u64>
-    priv literal_tuples: Map<Vec<i32>, u64>
-    priv atom_tuples: Map<Vec<u32>, u64>
-    priv weighted_tuples: Map<Vec<(i32, i32)>, u64>
+    priv theory_tuples: Map<Vec<u64>, u32>
+    priv element_tuples: Map<Vec<u64>, u32>
+    priv literal_tuples: Map<Vec<u64>, u32>
+    priv atom_tuples: Map<Vec<u64>, u32>
+    priv weighted_tuples: Map<Vec<u64>, u32>
     /// Which atoms need which, with the node of each atom.
     priv graph: Graph
-    priv nodes: Map<u32, u32>
+    priv nodes: Map<u64, u64>
     priv atoms: Vec<u32>
 }
 
@@ -57,16 +57,25 @@ priv fn ReifyWriter.tuple_fact(mut writer: ReifyWriter, name: str, id: u64) {
     writer.end()
 }
 
+/// So that all tuples are of one type, and share one kind of map.
+priv fn widened(numbers: [u32]) -> Vec<u64> {
+    let wide: Vec<u64> = Vec.with_capacity(numbers.len())
+    for number in numbers { wide.push(number.to_u64()) }
+    wide
+}
+
 /// The number that the tuple has or gets, and whether it is new.
-priv fn number_tuple<T: Eq + Hash>(mut tuples: Map<T, u64>, move tuple: T) -> (u64, bool) {
-    if tuples.lookup(tuple) is .Some(known) { return (known, false) }
+priv fn number_tuple(mut tuples: Map<Vec<u64>, u32>, move tuple: Vec<u64>) -> (u64, bool) {
+    if tuples.lookup(tuple) is .Some(known) { return (known.to_u64(), false) }
     let id = tuples.len()
-    tuples.insert(move tuple, id)
+    tuples.insert(move tuple, id.to_u32())
     (id, true)
 }
 
 priv fn ReifyWriter.literal_tuple(mut writer: ReifyWriter, literals: [i32]) -> i64 {
-    let numbered = number_tuple(mut writer.literal_tuples, literals.to_vec())
+    let tuple: Vec<u64> = []
+    for literal in literals { tuple.push(literal.to_u32().to_u64()) }
+    let numbered = number_tuple(mut writer.literal_tuples, move tuple)
     if numbered.1 {
         writer.tuple_fact("literal_tuple", numbered.0)
         for literal in literals {
@@ -80,8 +89,8 @@ priv fn ReifyWriter.literal_tuple(mut writer: ReifyWriter, literals: [i32]) -> i
 }
 
 priv fn ReifyWriter.weighted_tuple(mut writer: ReifyWriter, literals: [clok.program.WeightedLiteral]) -> i64 {
-    let tuple: Vec<(i32, i32)> = []
-    for weighted in literals { tuple.push((weighted.literal, weighted.weight)) }
+    let tuple: Vec<u64> = []
+    for weighted in literals { tuple.push(weighted.literal.to_u32().to_u64() << 32 | weighted.weight.to_u32().to_u64()) }
     let numbered = number_tuple(mut writer.weighted_tuples, move tuple)
     if numbered.1 {
         writer.tuple_fact("weighted_literal_tuple", numbered.0)
@@ -111,18 +120,18 @@ priv fn ReifyWriter.id_tuple(mut writer: ReifyWriter, name: str, numbered: (u64,
 }
 
 priv fn ReifyWriter.theory_tuple(mut writer: ReifyWriter, ids: [u32]) -> i64 {
-    let numbered = number_tuple(mut writer.theory_tuples, ids.to_vec())
+    let numbered = number_tuple(mut writer.theory_tuples, widened(ids))
     writer.id_tuple("theory_tuple", numbered, ids, true)
 }
 
 priv fn ReifyWriter.element_tuple(mut writer: ReifyWriter, ids: [u32]) -> i64 {
-    let numbered = number_tuple(mut writer.element_tuples, ids.to_vec())
+    let numbered = number_tuple(mut writer.element_tuples, widened(ids))
     writer.id_tuple("theory_element_tuple", numbered, ids, false)
 }
 
 priv fn ReifyWriter.rule(mut writer: ReifyWriter, program: clok.program.Program, rule: clok.program.Rule) {
     let atoms = program.head_of(rule)
-    let numbered = number_tuple(mut writer.atom_tuples, atoms.to_vec())
+    let numbered = number_tuple(mut writer.atom_tuples, widened(atoms))
     let head = writer.id_tuple("atom_tuple", numbered, atoms, false)
     let body = match rule.body_kind {
         .Normal => writer.literal_tuple(program.literals_of(rule.body))
@@ -148,9 +157,9 @@ priv fn ReifyWriter.rule(mut writer: ReifyWriter, program: clok.program.Program,
 }
 
 priv fn ReifyWriter.node_of(mut writer: ReifyWriter, atom: u32) -> u32 {
-    if writer.nodes.lookup(atom) is .Some(known) { return known }
+    if writer.nodes.lookup(atom.to_u64()) is .Some(known) { return known.to_u32() }
     let node = writer.graph.add_node()
-    writer.nodes.insert(atom, node)
+    writer.nodes.insert(atom.to_u64(), node.to_u64())
     writer.atoms.push(atom)
     node
 }

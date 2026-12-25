@@ -12,7 +12,7 @@ pub struct Constant {
 
 pub struct Constants {
     pub items: Vec<Constant>
-    priv index_by_name: Map<StringId, u64>
+    priv index_by_name: Map<StringId, u32>
 }
 
 pub fn Constants.new() -> Constants { Constants { items: [], index_by_name: Map.new() } }
@@ -20,7 +20,7 @@ pub fn Constants.new() -> Constants { Constants { items: [], index_by_name: Map.
 pub fn Constants.is_empty(constants: Constants) -> bool { constants.items.len() == 0 }
 
 pub fn Constants.lookup(constants: Constants, name: StringId) -> Option<TermId> {
-    let index = constants.index_by_name.lookup(name) ?? return .None
+    let index = (constants.index_by_name.lookup(name) ?? return .None).to_u64()
     .Some(constants.items[index].value)
 }
 
@@ -34,7 +34,7 @@ priv fn Context.write_definition(mut context: Context, name: StringId, value: Te
 
 pub fn Context.define_constant(mut context: Context, mut constants: Constants, constant: Constant) {
     let .Some(index) = constants.index_by_name.lookup(constant.name) else {
-        constants.index_by_name.insert(constant.name, constants.items.len())
+        constants.index_by_name.insert(constant.name, constants.items.len().to_u32())
         constants.items.push(constant)
         return
     }
@@ -61,7 +61,7 @@ pub fn Context.resolve_constants(mut context: Context, mut constants: Constants)
             let .Value(symbol) = context.terms.kind(part) else { continue }
             if symbol.kind() != .Constant { continue }
             if constants.index_by_name.lookup(context.symbols.signature(symbol).name) is .Some(target) {
-                graph.add_edge(i.to_u32(), target.to_u32())
+                graph.add_edge(i.to_u32(), target)
             }
         }
     }
