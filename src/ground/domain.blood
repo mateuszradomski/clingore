@@ -406,7 +406,14 @@ pub fn KeyIndex.find(index: KeyIndex, key: [Symbol]) -> Interval32 {
     Interval32 { start: 0, end: 0 }
 }
 
-priv fn KeyIndex.add(mut index: KeyIndex, key: [Symbol], offset: u32) {
+fn KeyIndex.new() -> KeyIndex {
+    let pattern = IndexPattern { operations: [], levels: [], key_slots: [], slot_count: 0 }
+    KeyIndex {
+        pattern, state: ImportState { atoms: 0, delayed: 0 }, keys: [], postings: [], slots: Vec.filled(16, 0), offsets: []
+    }
+}
+
+fn KeyIndex.add(mut index: KeyIndex, key: [Symbol], offset: u32) {
     let mask = index.slots.len() - 1
     let slot = hash_key(key) & mask
     while index.slots[slot] != 0 {

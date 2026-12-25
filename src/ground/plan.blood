@@ -116,8 +116,8 @@ priv fn Grounder.plan_heads(mut grounder: Grounder, index: u64, mut slots: Slots
 priv fn Grounder.plan_complete(mut grounder: Grounder, index: u64, aggregate: u64) {
     let instantiator = grounder.instantiators.len().to_u32()
     let first = grounder.steps.len()
-    grounder.steps.push(Step { kind: .Once, depends: CODE_EMPTY })
-    grounder.steps.push(Step { kind: .Solution, depends: CODE_EMPTY })
+    grounder.steps.push(Step { kind: .Once, depends: CODE_EMPTY, join: JOIN_NONE })
+    grounder.steps.push(Step { kind: .Solution, depends: CODE_EMPTY, join: JOIN_NONE })
     grounder.instantiators.push(Instantiator {
         statement: index.to_u32(), is_nested: false, first, last: first + 1, is_enqueued: false
     })
@@ -211,6 +211,7 @@ priv fn Grounder.plan_literals(
         grounder.plan_steps(mut plan, instantiator, literals, rounds, important)
         slots = plan.slots.clone()
         grounder.instantiators[instantiator.to_u64()].last = grounder.steps.len() - 1
+        grounder.plan_joins(first, grounder.steps.len() - 1)
     }
 }
 
@@ -305,7 +306,7 @@ priv fn Grounder.add_step(mut grounder: Grounder, kind: StepKind, depends: [u32]
     let start = grounder.depends.len().to_u32()
     for step in depends { grounder.depends.push(step) }
     let range = CodeRange { start, end: grounder.depends.len().to_u32() }
-    grounder.steps.push(Step { kind, depends: range })
+    grounder.steps.push(Step { kind, depends: range, join: JOIN_NONE })
 }
 
 priv fn round_rank(round: Round) -> u32 {

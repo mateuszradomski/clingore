@@ -328,3 +328,95 @@ test "bugs of clingo: an answer of a disjunctive program can have an atom that n
     assert answers(source, "0 --eq=0") == "a\na b\nb d"
     assert answers(source, "0") == "a b\na c\nb d"
 }
+
+test "a scan with an equality after it skips atoms, but keeps the order and the repetitions" {
+    assert_prints("--text", """
+    e(0..11). { q(X,Y) : e(X), Y = (X*7+3)\\12 }. t((X,X*5\\12),X/3) :- e(X).
+    sum(Z) :- e(Z), q(A,B), Z = A+B, A < 5.
+    twice :- e(Z), e(W), W < 2, q(A,B), Z-W = A.
+    difference(Z,A) :- e(Z), q(A,B), Z = B-A.
+    part(X,W) :- e(X), S = (X,Y), t(S,W), q(Y,V), V != X.
+    """, """
+    e(0).
+    e(1).
+    e(2).
+    e(3).
+    e(4).
+    e(5).
+    e(6).
+    e(7).
+    e(8).
+    e(9).
+    e(10).
+    e(11).
+    {q(0,3)}.
+    {q(1,10)}.
+    {q(2,5)}.
+    {q(3,0)}.
+    {q(4,7)}.
+    {q(5,2)}.
+    {q(6,9)}.
+    {q(7,4)}.
+    {q(8,11)}.
+    {q(9,6)}.
+    {q(10,1)}.
+    {q(11,8)}.
+    t((0,0),0).
+    t((1,5),0).
+    t((2,10),0).
+    t((3,3),1).
+    t((4,8),1).
+    t((5,1),1).
+    t((6,6),2).
+    t((7,11),2).
+    t((8,4),2).
+    t((9,9),3).
+    t((10,2),3).
+    t((11,7),3).
+    part(0,0):-q(0,3).
+    part(5,1):-q(1,10).
+    part(10,3):-q(2,5).
+    part(3,1):-q(3,0).
+    part(8,2):-q(4,7).
+    part(1,0):-q(5,2).
+    part(6,2):-q(6,9).
+    part(11,3):-q(7,4).
+    part(4,1):-q(8,11).
+    part(9,3):-q(9,6).
+    part(2,0):-q(10,1).
+    part(7,2):-q(11,8).
+    difference(3,0):-q(0,3).
+    difference(9,1):-q(1,10).
+    difference(3,2):-q(2,5).
+    difference(3,4):-q(4,7).
+    difference(3,6):-q(6,9).
+    difference(3,8):-q(8,11).
+    twice:-q(0,3).
+    twice:-q(1,10).
+    twice:-q(1,10).
+    twice:-q(2,5).
+    twice:-q(2,5).
+    twice:-q(3,0).
+    twice:-q(3,0).
+    twice:-q(4,7).
+    twice:-q(4,7).
+    twice:-q(5,2).
+    twice:-q(5,2).
+    twice:-q(6,9).
+    twice:-q(6,9).
+    twice:-q(7,4).
+    twice:-q(7,4).
+    twice:-q(8,11).
+    twice:-q(8,11).
+    twice:-q(9,6).
+    twice:-q(9,6).
+    twice:-q(10,1).
+    twice:-q(10,1).
+    twice:-q(11,8).
+    sum(3):-q(0,3).
+    sum(11):-q(1,10).
+    sum(7):-q(2,5).
+    sum(3):-q(3,0).
+    sum(11):-q(4,7).
+    """)
+}

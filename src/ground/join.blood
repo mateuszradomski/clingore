@@ -1,0 +1,327 @@
+/// Skips atoms of a scan that a later equality is known to refuse.
+///
+/// Bodies like `p(X), q(A, B), X = A + B` go through all of `q` for each `X`, because clingo chooses the order of the
+/// literals, and that order decides the order of the output. So the order stays, but the atoms are grouped once by the
+/// value that the equality looks at, `A + B`, and a scan goes only through the group for `X`. The steps after the scan are
+/// still taken, so a group may have too many atoms, but never too few.
+namespace clok.ground
+
+pub const JOIN_NONE: u32 = 0xFFFF_FFFF
+
+/// With fewer atoms than this, looking up a group is no better than trying them.
+priv const JOIN_ATOMS_MIN: u64 = 8
+
+/// The equality. What it says about an atom of the scan is on the inner side, what is known before it on the outer.
+@derive(Copy)
+priv enum JoinTest {
+    Equal { inner: CodeRange, outer: CodeRange }
+    /// The number in the slot is `left - right`, or `left + right`.
+    Shifted { slot: u32, left: CodeRange, right: CodeRange, is_sum: bool }
+    /// A value of the scan has to match a pattern in which some variables are known before.
+    Pattern { pattern: CodeRange, value: CodeRange }
+}
+
+@derive(Copy, Eq)
+priv enum JoinState {
+    /// Grouping the atoms costs as much as one scan, so it waits for the second one.
+    Fresh
+    Started
+    Grouped
+    /// Some atom gives a message or has no value to go by.
+    Useless
+}
+
+priv struct Join {
+    condition: JoinTest
+    /// The first step of the list, that of the scan, and that of the equality.
+    first: u64
+    scan: u64
+    equality: u64
+    /// Slots that the steps from the scan to the equality give a value.
+    inner_slots: Set<u32>
+    /// The steps to go back to when an atom is refused. See `Step.depends`.
+    skip_depends: Vec<u32>
+    state: JoinState
+    /// How much there was to scan when the atoms were grouped.
+    atoms_len: u64
+    /// Atoms in the order of the scan. The index has positions in here.
+    atoms: Vec<u32>
+    index: KeyIndex
+    /// Whether the scan that is going on uses the groups, and the position that it would be at without them.
+    is_active: bool
+    position: u32
+}
+
+/// Looks for an equality for each scan of a list of steps.
+fn Grounder.plan_joins(mut grounder: Grounder, first: u64, last: u64) {
+    assert grounder.steps[last].kind is .Solution
+    for scan in first..last {
+        let .Scan { literal, round: .All, pattern, .. } = grounder.steps[scan].kind else { continue }
+        if grounder.program.is_recursive(grounder.program.literals[literal.to_u64()]) { continue }
+        if scan == first { continue }
+        let inner: Set<u32> = Set.new()
+        grounder.evaluator.collect_bound(pattern, mut inner)
+        grounder.plan_join(first, last, scan, mut inner)
+    }
+}
+
+priv fn Grounder.plan_join(mut grounder: Grounder, first: u64, last: u64, scan: u64, mut inner: Set<u32>) {
+    let has_outer_steps = false
+    for step in scan + 1..last {
+        if grounder.join_test(step, inner) is .Some(condition) {
+            let depends = grounder.skip_depends(first, last, scan, step, has_outer_steps)
+            if depends is .Some(steps) {
+                grounder.steps[scan].join = grounder.joins.len().to_u32()
+                grounder.joins.push(Join {
+                    condition, first, scan, equality: step, inner_slots: inner.clone(), skip_depends: steps, state: .Fresh
+                    atoms_len: 0, atoms: [], index: KeyIndex.new(), is_active: false, position: 0
+                })
+            }
+            return
+        }
+        match grounder.steps[step].kind {
+            .Assign { pattern, value } => {
+                if !grounder.evaluator.is_inner(value, inner) { return }
+                grounder.evaluator.collect_bound(pattern, mut inner)
+            }
+            .Compare { left, right, .. } => {
+                if grounder.evaluator.is_inner(left, inner) && grounder.evaluator.is_inner(right, inner) { continue }
+                // It is not tried for atoms that are skipped, so it must not have anything to say about them.
+                if grounder.evaluator.has_arithmetic(left) || grounder.evaluator.has_arithmetic(right) { return }
+                has_outer_steps = true
+            }
+            _ => return
+        }
+    }
+}
+
+priv fn Grounder.join_test(grounder: Grounder, step: u64, inner: Set<u32>) -> Option<JoinTest> {
+    let evaluator = grounder.evaluator
+    match grounder.steps[step].kind {
+        .Assign { pattern, value } => {
+            if !evaluator.is_inner(value, inner) || !evaluator.has_outer_check(pattern, inner) { return .None }
+            .Some(.Pattern { pattern, value })
+        }
+        .Compare { relation: .Equal, left, right } => {
+            if evaluator.is_inner(left, inner) && evaluator.is_outer(right, inner) {
+                return .Some(.Equal { inner: left, outer: right })
+            }
+            if evaluator.is_inner(right, inner) && evaluator.is_outer(left, inner) {
+                return .Some(.Equal { inner: right, outer: left })
+            }
+            if evaluator.is_outer(left, inner) { return evaluator.shifted_test(right, left, inner) }
+            if evaluator.is_outer(right, inner) { return evaluator.shifted_test(left, right, inner) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// For `value = X + Y` and `value = X - Y`, where one of the two is known.
+priv fn Evaluator.shifted_test(
+    evaluator: Evaluator, code: CodeRange, value: CodeRange, inner: Set<u32>
+) -> Option<JoinTest> {
+    if code.end - code.start != 3 { return .None }
+    let .Binary { operator, .. } = evaluator.operations[code.start + 2] else { return .None }
+    if !(operator is .Add) && !(operator is .Subtract) { return .None }
+    let first = CodeRange { start: code.start, end: code.start + 1 }
+    let second = CodeRange { start: code.start + 1, end: code.start + 2 }
+    if evaluator.operations[first.start] is .Slot(slot) {
+        if inner.contains(slot) && evaluator.is_outer(second, inner) {
+            return .Some(.Shifted { slot, left: value, right: second, is_sum: operator is .Subtract })
+        }
+    }
+    if evaluator.operations[second.start] is .Slot(slot) {
+        if inner.contains(slot) && evaluator.is_outer(first, inner) {
+            if operator is .Add { return .Some(.Shifted { slot, left: value, right: first, is_sum: false }) }
+            return .Some(.Shifted { slot, left: first, right: value, is_sum: false })
+        }
+    }
+    .None
+}
+
+/// Going back from a refused atom decides which later instances are found twice, and clingo reports those twice. So this
+/// is only possible if no earlier step is ever jumped over after an instance, or if it is certain where each refused atom
+/// would have led.
+priv fn Grounder.skip_depends(
+    grounder: Grounder, first: u64, last: u64, scan: u64, equality: u64, has_outer_steps: bool
+) -> Option<Vec<u32>> {
+    let solution = grounder.depends_of(last)
+    let are_all_needed = true
+    for step in first..scan {
+        let has_choice = match grounder.steps[step].kind {
+            .Scan { .. } | .Seek { .. } | .Count { .. } => true
+            _ => false
+        }
+        if has_choice && !solution.contains((step - first).to_u32()) { are_all_needed = false }
+    }
+    if !are_all_needed && (has_outer_steps || !solution.contains((scan - first).to_u32())) { return .None }
+    let result: Vec<u32> = []
+    let start = if are_all_needed { scan + 1 } else { equality }
+    for step in start..=equality {
+        for depends in grounder.depends_of(step) {
+            if first + depends.to_u64() < scan && !result.contains(depends) { result.push(depends) }
+        }
+    }
+    .Some(result)
+}
+
+priv fn Grounder.depends_of(grounder: Grounder, step: u64) -> Vec<u32> {
+    let range = grounder.steps[step].depends
+    grounder.depends.slice(range.start.to_u64(), range.end.to_u64())
+}
+
+/// Starts the scan with a group. Returns false if it has to go through all atoms.
+fn Grounder.start_join(mut grounder: Grounder, join: u64, position: u64, domain: u32, index: u32) -> bool {
+    grounder.joins[join].is_active = false
+    let state = grounder.joins[join].state
+    if state is .Useless { return false }
+    if state is .Fresh {
+        grounder.joins[join].state = .Started
+        return false
+    }
+    let atoms_len: u64 = 0
+    let used = grounder.domains.items[domain.to_u64()].full_indices[index.to_u64()].intervals.view_of()
+    if used.len() > 0 { atoms_len = used[used.len() - 1].end.to_u64() + used.len() }
+    if state is .Started || grounder.joins[join].atoms_len != atoms_len {
+        grounder.joins[join].atoms_len = atoms_len
+        grounder.group_atoms(join, domain, index)
+        if grounder.joins[join].state is .Useless { return false }
+    }
+    let key: Vec<Symbol> = []
+    if !grounder.push_outer_key(grounder.joins[join].condition, grounder.joins[join].inner_slots, mut key) { return false }
+    let found = grounder.joins[join].index.find(key)
+    grounder.cursors[position].current = found.start.to_i64()
+    grounder.cursors[position].end = found.end.to_i64()
+    grounder.joins[join].is_active = true
+    grounder.joins[join].position = 0
+    true
+}
+
+/// The next atom of the group. For those that are left out in between, does what refusing them would have done.
+@inline
+fn Grounder.next_in_join(mut grounder: Grounder, join: u64, position: u64) -> u32 {
+    let current = grounder.cursors[position].current
+    let is_end = current == grounder.cursors[position].end
+    let next = grounder.joins[join].atoms.len().to_u32()
+    if !is_end { next = grounder.joins[join].index.offsets[current.to_u64()] }
+    if next != grounder.joins[join].position {
+        assert position == grounder.joins[join].scan
+        let start = grounder.joins[join].first
+        for depends in grounder.joins[join].skip_depends {
+            grounder.cursors[start + depends.to_u64()].is_backjumpable = false
+        }
+    }
+    if is_end {
+        grounder.joins[join].position = next
+        return OFFSET_NONE
+    }
+    grounder.joins[join].position = next + 1
+    grounder.cursors[position].current = current + 1
+    grounder.joins[join].atoms[next.to_u64()]
+}
+
+/// Runs the steps up to the equality for all atoms.
+@cold
+priv fn Grounder.group_atoms(mut grounder: Grounder, join: u64, domain: u32, index: u32) {
+    grounder.joins[join].atoms.clear()
+    grounder.joins[join].index = KeyIndex.new()
+    grounder.joins[join].state = .Useless
+    let intervals = grounder.domains.items[domain.to_u64()].full_indices[index.to_u64()].intervals.clone()
+    let count: u64 = 0
+    for interval in intervals { count += (interval.end - interval.start).to_u64() }
+    if count < JOIN_ATOMS_MIN { return }
+    let key: Vec<Symbol> = []
+    for interval in intervals {
+        for offset in interval.start..interval.end {
+            let symbol = grounder.domains.items[domain.to_u64()].atoms[offset.to_u64()].symbol
+            let passed = grounder.pass_inner_steps(join, symbol)
+            if passed is .Unknown { return }
+            if passed is .Refused { continue }
+            key.clear()
+            let ordinal = grounder.joins[join].atoms.len().to_u32()
+            let found = grounder.push_inner_key(join, mut key)
+            if found is .Unknown { return }
+            // One that matches nothing still counts as refused by the equality.
+            grounder.joins[join].atoms.push(offset)
+            if found is .Passed { grounder.joins[join].index.add(key, ordinal) }
+        }
+    }
+    grounder.joins[join].state = .Grouped
+}
+
+@derive(Copy, Eq)
+priv enum InnerResult {
+    Passed
+    Refused
+    /// There would be a message.
+    Unknown
+}
+
+/// The steps between scan and equality that depend on nothing else. One that refuses the atom always does.
+priv fn Grounder.pass_inner_steps(mut grounder: Grounder, join: u64, symbol: Symbol) -> InnerResult {
+    let scan = grounder.joins[join].scan
+    let .Scan { pattern: scanned, .. } = grounder.steps[scan].kind else { return .Unknown }
+    if !grounder.evaluator.matches(mut grounder.context.symbols, scanned, symbol) { return .Refused }
+    for step in scan + 1..grounder.joins[join].equality {
+        match grounder.steps[step].kind {
+            .Assign { pattern, value } => {
+                if !grounder.evaluator.has_value(value) { return .Unknown }
+                let assigned = grounder.value(value)
+                if !grounder.evaluator.matches(mut grounder.context.symbols, pattern, assigned) { return .Refused }
+            }
+            .Compare { relation, left, right } => {
+                let inner = grounder.joins[join].inner_slots
+                if !grounder.evaluator.is_inner(left, inner) || !grounder.evaluator.is_inner(right, inner) { continue }
+                if !grounder.evaluator.has_value(left) || !grounder.evaluator.has_value(right) { return .Unknown }
+                if !grounder.compare(relation, left, right) { return .Refused }
+            }
+            _ => assert false
+        }
+    }
+    .Passed
+}
+
+priv fn Grounder.push_inner_key(mut grounder: Grounder, join: u64, mut key: Vec<Symbol>) -> InnerResult {
+    match grounder.joins[join].condition {
+        .Equal { inner, .. } => {
+            if !grounder.evaluator.has_value(inner) { return .Unknown }
+            key.push(grounder.value(inner))
+        }
+        .Shifted { slot, .. } => {
+            let symbol = grounder.evaluator.frame[slot]
+            if !symbol.is_number() { return .Unknown }
+            key.push(symbol)
+        }
+        .Pattern { pattern, value } => {
+            if !grounder.evaluator.has_value(value) { return .Unknown }
+            let symbol = grounder.value(value)
+            let inner = grounder.joins[join].inner_slots.clone()
+            if !grounder.evaluator.matches_inner(mut grounder.context.symbols, pattern, symbol, inner, mut key) {
+                return .Refused
+            }
+        }
+    }
+    .Passed
+}
+
+/// Returns false if the known side has no value to look for.
+priv fn Grounder.push_outer_key(mut grounder: Grounder, condition: JoinTest, inner: Set<u32>, mut key: Vec<Symbol>) -> bool {
+    match condition {
+        .Equal { outer, .. } => {
+            if !grounder.evaluator.has_value(outer) { return false }
+            key.push(grounder.value(outer))
+        }
+        .Shifted { left, right, is_sum, .. } => {
+            if !grounder.evaluator.has_value(left) || !grounder.evaluator.has_value(right) { return false }
+            let first = grounder.value(left)
+            let second = grounder.value(right)
+            if !first.is_number() || !second.is_number() { return false }
+            let operator: BinaryOperator = if is_sum { .Add } else { .Subtract }
+            let .Some(number) = operator.apply(first.number(), second.number()) else { return false }
+            key.push(number_symbol(number))
+        }
+        .Pattern { pattern, .. } => grounder.evaluator.push_outer_checks(pattern, inner, mut key)
+    }
+    true
+}

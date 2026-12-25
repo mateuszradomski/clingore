@@ -46,6 +46,8 @@ priv struct Step {
     kind: StepKind
     /// The steps that gave values to its variables, as positions in `Grounder.depends`. If it fails, only those can help.
     depends: CodeRange
+    /// Of `Grounder.joins`, or `JOIN_NONE`.
+    join: u32
 }
 
 /// Where a step is. What `current` and `end` count depends on the step.
@@ -77,6 +79,7 @@ pub struct Grounder {
     priv matcher: IndexMatcher
     priv theory_code: Vec<TheoryOperation>
     priv steps: Vec<Step>
+    priv joins: Vec<Join>
     priv cursors: Vec<Cursor>
     priv depends: Vec<u32>
     priv key_slots: Vec<u32>
@@ -93,7 +96,7 @@ pub struct Grounder {
 pub fn Grounder.new(move context: Context, options: OutputOptions) -> Grounder {
     Grounder {
         context, domains: Domains.new(), output: Output.new(options), program: GroundProgram.new()
-        evaluator: Evaluator.new(), matcher: IndexMatcher.new(), theory_code: [], steps: [], cursors: [], depends: []
+        evaluator: Evaluator.new(), matcher: IndexMatcher.new(), theory_code: [], steps: [], joins: [], cursors: [], depends: []
         key_slots: [], argument_codes: [], instantiators: [], queues: [[], []], changed_domains: []
         rule: OutputRule { is_choice: false, heads: [], body: [] }
     }
@@ -111,6 +114,7 @@ pub fn Grounder.ground(mut grounder: Grounder, components: [Component]) {
 
 priv fn Grounder.plan_component(mut grounder: Grounder, component: Component) {
     grounder.steps.clear()
+    grounder.joins.clear()
     grounder.cursors.clear()
     grounder.depends.clear()
     grounder.key_slots.clear()
@@ -315,7 +319,11 @@ priv fn Grounder.set_cursor(mut grounder: Grounder, position: u64, current: i64,
 /// Sets the step to its first value, for the values that the variables have now.
 priv fn Grounder.start_step(mut grounder: Grounder, position: u64) {
     match grounder.steps[position].kind {
-        .Scan { domain, index, round, .. } => grounder.start_scan(position, domain, index, round)
+        .Scan { domain, index, round, .. } => {
+            let join = grounder.steps[position].join
+            if join != JOIN_NONE { if grounder.start_join(join.to_u64(), position, domain, index) { return } }
+            grounder.start_scan(position, domain, index, round)
+        }
         .Seek { domain, index, round, keys, .. } => grounder.start_seek(position, domain, index, round, keys)
         .Find { literal, domain, code, how } => {
             let is_found = grounder.find(literal, domain, code, how)
@@ -356,7 +364,12 @@ priv fn Grounder.start_step(mut grounder: Grounder, position: u64) {
 priv fn Grounder.next(mut grounder: Grounder, position: u64) -> bool {
     match grounder.steps[position].kind {
         .Scan { literal, domain, index, round, pattern } => {
-            let found = grounder.next_in_scan(position, domain, index, round)
+            let join = grounder.steps[position].join
+            let found = if join != JOIN_NONE && grounder.joins[join.to_u64()].is_active {
+                grounder.next_in_join(join.to_u64(), position)
+            } else {
+                grounder.next_in_scan(position, domain, index, round)
+            }
             if found == OFFSET_NONE { return false }
             grounder.program.literals[literal.to_u64()].offset = found
             grounder.matches(pattern, grounder.domains.items[domain.to_u64()].atoms[found.to_u64()].symbol)
@@ -583,7 +596,7 @@ priv fn Grounder.call_script(mut grounder: Grounder, script: u32, arguments: Cod
     grounder.context.messages.finish()
 }
 
-priv fn Grounder.compare(mut grounder: Grounder, relation: Relation, left: CodeRange, right: CodeRange) -> bool {
+fn Grounder.compare(mut grounder: Grounder, relation: Relation, left: CodeRange, right: CodeRange) -> bool {
     let first = grounder.value(left)
     if first.is_undefined() { return false }
     let second = grounder.value(right)

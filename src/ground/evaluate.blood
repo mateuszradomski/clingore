@@ -163,7 +163,7 @@ priv fn Context.apply_binary(
 }
 
 @inline
-priv fn Evaluator.set_register(mut evaluator: Evaluator, symbols: Symbols, register: u32, symbol: Symbol) {
+fn Evaluator.set_register(mut evaluator: Evaluator, symbols: Symbols, register: u32, symbol: Symbol) {
     let index = register.to_u64()
     while evaluator.registers.len() <= index {
         evaluator.registers.push(Register { symbol: SYMBOL_SPECIAL, arguments_start: 0 })
@@ -172,7 +172,7 @@ priv fn Evaluator.set_register(mut evaluator: Evaluator, symbols: Symbols, regis
 }
 
 @inline
-priv fn Evaluator.symbol_at(evaluator: Evaluator, symbols: Symbols, place: Place) -> Symbol {
+fn Evaluator.symbol_at(evaluator: Evaluator, symbols: Symbols, place: Place) -> Symbol {
     let register = evaluator.registers[place.register.to_u64()]
     if place.index == INDEX_WHOLE { return register.symbol }
     symbols.argument_at(register.arguments_start + place.index)
@@ -185,19 +185,22 @@ pub fn Evaluator.matches(mut evaluator: Evaluator, mut symbols: Symbols, code: C
     if code.start == code.end { return true }
     evaluator.set_register(symbols, 0, symbol)
     for index in code.start.to_u64()..code.end.to_u64() {
-        let operation = evaluator.patterns[index]
-        let is_match = match operation {
-            .Bind { place, slot } => {
-                evaluator.frame[slot.to_u64()] = evaluator.symbol_at(symbols, place)
-                true
-            }
-            .Check { place, slot } => evaluator.frame[slot.to_u64()] == evaluator.symbol_at(symbols, place)
-            .CheckValue { place, value } => value == evaluator.symbol_at(symbols, place)
-            _ => evaluator.matches_rare(mut symbols, operation)
-        }
-        if !is_match { return false }
+        if !evaluator.matches_operation(mut symbols, evaluator.patterns[index]) { return false }
     }
     true
+}
+
+@inline(always)
+fn Evaluator.matches_operation(mut evaluator: Evaluator, mut symbols: Symbols, operation: PatternOperation) -> bool {
+    match operation {
+        .Bind { place, slot } => {
+            evaluator.frame[slot.to_u64()] = evaluator.symbol_at(symbols, place)
+            true
+        }
+        .Check { place, slot } => evaluator.frame[slot.to_u64()] == evaluator.symbol_at(symbols, place)
+        .CheckValue { place, value } => value == evaluator.symbol_at(symbols, place)
+        _ => evaluator.matches_rare(mut symbols, operation)
+    }
 }
 
 priv fn Evaluator.matches_rare(mut evaluator: Evaluator, mut symbols: Symbols, operation: PatternOperation) -> bool {
