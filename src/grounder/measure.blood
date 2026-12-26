@@ -1,0 +1,407 @@
+/// What an aggregate over certain and possible tuples can be, and the literals that say it is so.
+namespace clingore.grounder
+
+/// The tuples of an aggregate by what they contribute.
+pub struct Measure {
+    pub function: AggregateFunction
+    /// Those that depend on something.
+    pub items: Vec<Contribution>
+    /// The sum of all others.
+    pub fixed_sum: i64
+    /// The smallest or largest of all others, or of none.
+    pub fixed_value: u32
+    /// What `at_value` found last: the literal that the sum is at least this value.
+    priv reached_value: u32 = UNDEFINED
+    priv reached_literal: u32 = NO_LITERAL
+}
+
+@derive(Copy)
+pub struct Contribution {
+    pub literal: u32
+    pub weight: i64
+    pub value: u32
+}
+
+priv fn AggregateFunction.is_sum(function: AggregateFunction) -> bool { function is .Sum | .SumPlus | .Count }
+
+/// Whether the value only rises when there are more tuples, whatever they are; for `Minimum` the other way round.
+priv fn AggregateFunction.only_grows(function: AggregateFunction) -> bool { !(function is .Sum) }
+
+pub fn Measure.new(function: AggregateFunction) -> Measure {
+    Measure { function, items: [], fixed_sum: 0, fixed_value: if function is .Minimum { SUPREMUM } else { INFIMUM } }
+}
+
+/// Adds the rest of `tuples` to the last one of `measures`. False when the work is used up before the end: call it again.
+pub fn Evaluator.measure_tuples(
+    mut evaluator: Evaluator, mut ground: Ground, work_max: u64, mut step: clingore.program.Step,
+) -> bool {
+    let last = evaluator.measures.len() - 1
+    while evaluator.measured_count < evaluator.tuples.len() {
+        if evaluator.written_items >= work_max { return false }
+        let entry = evaluator.measured_count
+        evaluator.measured_count += 1
+        evaluator.written_items += 1
+        let found = evaluator.contribution(mut ground, evaluator.measures[last].function, entry, mut step)
+        if found.literal != FALSE_LITERAL { evaluator.measures[last].add(ground.program.symbols, found) }
+    }
+    true
+}
+
+/// What a tuple adds when its literal holds.
+priv fn Evaluator.contribution(
+    evaluator: Evaluator, mut ground: Ground, function: AggregateFunction, entry: u32, mut step: clingore.program.Step,
+) -> Contribution {
+    let value = if function is .Count { 1 } else { evaluator.tuples.key(entry)[0] }
+    let weight: i64 = if function.is_sum() { (ground.program.symbols.number_of(value) ?? 0).to_i64() } else { 0 }
+    if evaluator.tuples.is_certain(entry) { return Contribution { literal: NO_LITERAL, weight, value } }
+    let is_growing = evaluator.certainty is .Growing
+    let literal = if is_growing { SOME_LITERAL } else { evaluator.tuples.literal(mut ground.emitter, mut step, entry) }
+    Contribution { literal, weight, value }
+}
+
+priv fn Measure.add(mut measure: Measure, symbols: Symbols, found: Contribution) {
+    if found.literal != NO_LITERAL {
+        measure.items.push(found)
+        return
+    }
+    measure.fixed_sum += found.weight
+    if measure.function.is_sum() { return }
+    if symbols.is_beyond(measure.function, found.value, measure.fixed_value) { measure.fixed_value = found.value }
+}
+
+pub fn Evaluator.take_measure(mut evaluator: Evaluator) -> Measure {
+    assert evaluator.measures.len() > 0
+    let empty = Measure.new(.Count)
+    evaluator.measures.try_pop() ?? move empty
+}
+
+/// Whether the first value counts more than the second one.
+priv fn Symbols.is_beyond(symbols: Symbols, function: AggregateFunction, first: u32, second: u32) -> bool {
+    let order = symbols.compare(first, second)
+    if function is .Minimum { order < 0 } else { order > 0 }
+}
+
+/// Two literals that together say `measure comparator value`.
+pub fn Measure.compare(
+    measure: Measure, mut ground: Ground, comparator: Comparator, value: u32, is_recursive: bool,
+    mut step: clingore.program.Step,
+) -> Solution {
+    if !measure.function.is_sum() { return measure.compare_extreme(mut ground, comparator, value, is_recursive, mut step) }
+    let .Some(number) = ground.program.symbols.number_of(value) else {
+        // All numbers are on the same side of anything else.
+        return if comparator.holds(ground.program.symbols.compare(0, value)) { Solution {} } else { Solution { first: FALSE_LITERAL } }
+    }
+    let bound = number.to_i64() - measure.fixed_sum
+    let weights: Vec<Weight> = []
+    for item in measure.items { weights.push(Weight { literal: item.literal, weight: item.weight }) }
+    let emitter_result = match comparator {
+        .GreaterEqual => Solution { first: ground.emitter.at_least(mut step, weights, bound, is_recursive) }
+        .Greater => Solution { first: ground.emitter.at_least(mut step, weights, bound + 1, is_recursive) }
+        .LessEqual => Solution { first: ground.emitter.at_most(mut step, weights, bound, is_recursive) }
+        .Less => Solution { first: ground.emitter.at_most(mut step, weights, bound - 1, is_recursive) }
+        .Equal => Solution {
+            first: ground.emitter.at_least(mut step, weights, bound, is_recursive)
+            second: ground.emitter.at_most(mut step, weights, bound, is_recursive)
+        }
+        .NotEqual => Solution { first: ground.emitter.other_than(mut step, weights, bound, is_recursive) }
+    }
+    emitter_result
+}
+
+priv fn turned(items: Vec<Weight>) -> Vec<Weight> {
+    let result: Vec<Weight> = []
+    for item in items { result.push(Weight { literal: item.literal, weight: -item.weight }) }
+    result
+}
+
+/// `items <= bound`. What only grows is at most the bound in all smaller sets, too, so there it is enough to ask the answer.
+pub fn Emitter.at_most(
+    mut emitter: Emitter, mut step: clingore.program.Step, items: Vec<Weight>, bound: i64, is_recursive: bool,
+) -> u32 {
+    let only_grows = true
+    for item in items { only_grows = only_grows && (item.weight >= 0 || item.literal & 1 == 1) }
+    if is_recursive && !only_grows { return emitter.at_least(mut step, turned(items), -bound, true) }
+    let more = emitter.at_least(mut step, items, bound + 1, is_recursive)
+    emitter.negated(mut step, more)
+}
+
+/// `items != bound`
+priv fn Emitter.other_than(
+    mut emitter: Emitter, mut step: clingore.program.Step, items: Vec<Weight>, bound: i64, is_recursive: bool,
+) -> u32 {
+    let lowest: i64 = 0
+    let highest: i64 = 0
+    for item in items {
+        if item.weight < 0 { lowest += item.weight } else { highest += item.weight }
+    }
+    if bound < lowest || bound > highest { return NO_LITERAL }
+    if lowest == highest { return FALSE_LITERAL }
+    if !is_recursive {
+        let ways: Vec<u32> = [
+            emitter.at_least(mut step, items, bound + 1, false), emitter.at_most(mut step, items, bound - 1, false)
+        ]
+        return emitter.disjunction(mut step, ways)
+    }
+    let atom = emitter.fresh_atom()
+    if highest > bound { emitter.sum_rule(mut step, atom, items, bound + 1) }
+    if lowest < bound { emitter.sum_rule(mut step, atom, turned(items), 1 - bound) }
+    atom << 1
+}
+
+/// For `#max`, `v` is reached when some tuple has at least v; for `#min`, at most v. `is_strict`: more, or less.
+priv fn Measure.reached(
+    measure: Measure, mut ground: Ground, value: u32, is_strict: bool, mut step: clingore.program.Step,
+) -> u32 {
+    let ways: Vec<u32> = []
+    if ground.program.symbols.reaches(measure.function, measure.fixed_value, value, is_strict) { return NO_LITERAL }
+    for item in measure.items {
+        if ground.program.symbols.reaches(measure.function, item.value, value, is_strict) { ways.push(item.literal) }
+    }
+    ground.emitter.disjunction(mut step, ways)
+}
+
+priv fn Symbols.reaches(symbols: Symbols, function: AggregateFunction, first: u32, second: u32, is_strict: bool) -> bool {
+    symbols.is_beyond(function, first, second) || !is_strict && first == second
+}
+
+priv fn Measure.compare_extreme(
+    measure: Measure, mut ground: Ground, comparator: Comparator, value: u32, is_recursive: bool,
+    mut step: clingore.program.Step,
+) -> Solution {
+    // Read as if it were a maximum.
+    let as_maximum = if measure.function is .Minimum { comparator.mirrored() } else { comparator }
+    match as_maximum {
+        .GreaterEqual => Solution { first: measure.reached(mut ground, value, false, mut step) }
+        .Greater => Solution { first: measure.reached(mut ground, value, true, mut step) }
+        .Less => Solution { first: measure.missed(mut ground, value, false, mut step) }
+        .LessEqual => Solution { first: measure.missed(mut ground, value, true, mut step) }
+        .Equal => {
+            let has_value = measure.fixed_value == value
+            for item in measure.items { has_value = has_value || item.value == value }
+            if !has_value { return Solution { first: FALSE_LITERAL } }
+            Solution {
+                first: measure.reached(mut ground, value, false, mut step), second: measure.missed(mut ground, value, true, mut step)
+            }
+        }
+        .NotEqual => {
+            let beyond = measure.reached(mut ground, value, true, mut step)
+            let before = measure.missed(mut ground, value, false, mut step)
+            if !is_recursive || beyond <= FALSE_LITERAL || before <= FALSE_LITERAL {
+                let ways: Vec<u32> = [beyond, before]
+                return Solution { first: ground.emitter.disjunction(mut step, ways) }
+            }
+            let atom = ground.emitter.fresh_atom()
+            let body: [u32; 1] = [beyond]
+            ground.emitter.rule(mut step, atom, body)
+            let items: Vec<Weight> = []
+            for item in measure.items {
+                if ground.program.symbols.reaches(measure.function, item.value, value, false) {
+                    items.push(Weight { literal: item.literal, weight: -1 })
+                }
+            }
+            ground.emitter.sum_rule(mut step, atom, items, 0)
+            Solution { first: atom << 1 }
+        }
+    }
+}
+
+priv fn Measure.missed(
+    measure: Measure, mut ground: Ground, value: u32, is_strict: bool, mut step: clingore.program.Step,
+) -> u32 {
+    let reached = measure.reached(mut ground, value, is_strict, mut step)
+    ground.emitter.negated(mut step, reached)
+}
+
+/// The range that a sum is in, whatever the literals are.
+priv fn Measure.range(measure: Measure) -> (i64, i64) {
+    let low = measure.fixed_sum
+    let high = measure.fixed_sum
+    for item in measure.items {
+        if item.weight < 0 { low += item.weight } else { high += item.weight }
+    }
+    (low, high)
+}
+
+/// Whether `measure comparator value` is possible for the tuples so far: `FALSE_LITERAL` if not, `NO_LITERAL` if it is
+/// certain, whatever comes.
+pub fn Measure.outlook(measure: Measure, symbols: Symbols, comparator: Comparator, value: u32) -> u32 {
+    if !measure.function.is_sum() { return measure.outlook_extreme(symbols, comparator, value) }
+    let .Some(number) = symbols.number_of(value) else {
+        return if comparator.holds(symbols.compare(0, value)) { NO_LITERAL } else { FALSE_LITERAL }
+    }
+    let bound = number.to_i64()
+    let (low, high) = measure.range()
+    let is_possible = match comparator {
+        .GreaterEqual => high >= bound
+        .Greater => high > bound
+        .LessEqual => low <= bound
+        .Less => low < bound
+        .Equal => low <= bound && high >= bound
+        .NotEqual => low != bound || high != bound
+    }
+    if !is_possible { return FALSE_LITERAL }
+    let is_certain = comparator is .GreaterEqual && low >= bound || comparator is .Greater && low > bound
+    if is_certain && measure.function.only_grows() { NO_LITERAL } else { SOME_LITERAL }
+}
+
+priv fn Measure.outlook_extreme(measure: Measure, symbols: Symbols, comparator: Comparator, value: u32) -> u32 {
+    let as_maximum = if measure.function is .Minimum { comparator.mirrored() } else { comparator }
+    let is_strict = as_maximum is .Greater | .LessEqual
+    let is_reached = symbols.reaches(measure.function, measure.fixed_value, value, is_strict)
+    if as_maximum is .Less | .LessEqual { return if is_reached { FALSE_LITERAL } else { SOME_LITERAL } }
+    if as_maximum is .GreaterEqual | .Greater {
+        if is_reached { return NO_LITERAL }
+        for item in measure.items {
+            if symbols.reaches(measure.function, item.value, value, is_strict) { return SOME_LITERAL }
+        }
+        return FALSE_LITERAL
+    }
+    if as_maximum is .NotEqual { return SOME_LITERAL }
+    if measure.fixed_value == value { return SOME_LITERAL }
+    for item in measure.items {
+        if item.value == value { return SOME_LITERAL }
+    }
+    FALSE_LITERAL
+}
+
+/// Every value that a minimum or maximum can have.
+priv fn Measure.extremes(measure: Measure, symbols: Symbols) -> Vec<u32> {
+    let seen: Set<u32> = Set.new()
+    let _ = seen.insert(measure.fixed_value)
+    for item in measure.items {
+        if symbols.is_beyond(measure.function, item.value, measure.fixed_value) { let _ = seen.insert(item.value) }
+    }
+    seen.items_view().to_vec()
+}
+
+/// Two literals that together say that the aggregate has this value. `next` is the next higher value that it
+/// can have, or `UNDEFINED`: "more than this" and "at least the next one" are the same when sums rise, and the rule is large.
+pub fn Measure.at_value(
+    mut measure: Measure, mut ground: Ground, value: u32, next: u32, is_recursive: bool, mut step: clingore.program.Step,
+) -> Solution {
+    if is_recursive || !measure.function.is_sum() { return measure.compare(mut ground, .Equal, value, is_recursive, mut step) }
+    let first = if measure.reached_value == value {
+        measure.reached_literal
+    } else {
+        measure.compare(mut ground, .GreaterEqual, value, false, mut step).first
+    }
+    let more = NO_LITERAL
+    if next == UNDEFINED {
+        more = measure.compare(mut ground, .Greater, value, false, mut step).first
+    } else {
+        more = measure.compare(mut ground, .GreaterEqual, next, false, mut step).first
+        measure.reached_value = next
+        measure.reached_literal = more
+    }
+    Solution { value, first, second: ground.emitter.negated(mut step, more) }
+}
+
+/// Puts the solutions of an aggregate that assigns into `solutions`, once `measure_set` is done. False when the work is
+/// used up before the end: call it again.
+pub fn Evaluator.push_assigned(
+    mut evaluator: Evaluator, mut ground: Ground, frame: Frame, set: SetPlan, aggregate: NormalAggregate, work_max: u64,
+    mut step: clingore.program.Step,
+) -> bool {
+    assert aggregate.negation is .None
+    if !(evaluator.stage is .Reaching) {
+        let last = evaluator.measures.len() - 1
+        if !evaluator.measures[last].function.is_sum() {
+            let measure = evaluator.take_measure()
+            let values = measure.extremes(ground.program.symbols)
+            evaluator.push_values(mut ground, frame, set, aggregate, measure, values, mut step)
+            return true
+        }
+        evaluator.reach = Reach.of(evaluator.measures[last])
+        evaluator.stage = .Reaching
+    }
+    if !evaluator.reach.advance(work_max, mut evaluator.written_items) { return false }
+    evaluator.stage = .Idle
+    let values: Vec<u32> = []
+    for number in evaluator.reach.found() { values.push(ground.program.symbols.number(number)) }
+    let measure = evaluator.take_measure()
+    evaluator.push_values(mut ground, frame, set, aggregate, measure, values, mut step)
+    true
+}
+
+/// Puts the solution of any other aggregate into `solutions`, once `measure_set` is done.
+pub fn Evaluator.push_aggregate(
+    mut evaluator: Evaluator, mut ground: Ground, frame: Frame, set: SetPlan, aggregate: NormalAggregate,
+    mut step: clingore.program.Step,
+) {
+    let measure = evaluator.take_measure()
+    let is_growing = evaluator.certainty is .Growing
+    let is_recursive = evaluator.certainty is .Recursive && aggregate.negation is .None
+    let literals: Vec<u32> = []
+    for index in 0..aggregate.guards.len() {
+        let value = frame.registers[set.guards[index].to_u64()]
+        let comparator = aggregate.guards[index].comparator
+        if is_growing {
+            literals.push(measure.outlook(ground.program.symbols, comparator, value))
+            continue
+        }
+        let found = measure.compare(mut ground, comparator, value, is_recursive, mut step)
+        if found.first != NO_LITERAL { literals.push(found.first) }
+        if found.second != NO_LITERAL { literals.push(found.second) }
+    }
+    if literals.contains(FALSE_LITERAL) {
+        if aggregate.negation is .Single {
+            evaluator.solutions.push(Solution { first: if is_growing { SOME_LITERAL } else { NO_LITERAL } })
+        } else if aggregate.negation is .Double && is_growing {
+            evaluator.solutions.push(Solution { first: SOME_LITERAL })
+        }
+        return
+    }
+    if is_growing {
+        let is_certain = true
+        for literal in literals { is_certain = is_certain && literal == NO_LITERAL }
+        if is_certain && aggregate.negation is .Single { return }
+        evaluator.solutions.push(Solution { first: if is_certain { NO_LITERAL } else { SOME_LITERAL } })
+        return
+    }
+    if aggregate.negation is .None && literals.len() <= 2 {
+        let first = if literals.len() > 0 { literals[0] } else { NO_LITERAL }
+        evaluator.solutions.push(Solution { first, second: if literals.len() > 1 { literals[1] } else { NO_LITERAL } })
+        return
+    }
+    let all = ground.emitter.conjunction(mut step, literals)
+    let literal = match aggregate.negation {
+        .None => all
+        .Single => ground.emitter.negated(mut step, all)
+        .Double => ground.emitter.doubly_negated(mut step, all)
+    }
+    if literal != FALSE_LITERAL { evaluator.solutions.push(Solution { first: literal }) }
+}
+
+/// With more items in all, the literals of values wait until their turn.
+priv const ITEMS_AT_ONCE_MAX: u64 = 1024
+
+/// One solution for each of the values that the other guards allow.
+priv fn Evaluator.push_values(
+    mut evaluator: Evaluator, mut ground: Ground, frame: Frame, set: SetPlan, aggregate: NormalAggregate, measure: Measure,
+    values: Vec<u32>, mut step: clingore.program.Step,
+) {
+    let is_growing = evaluator.certainty is .Growing
+    let is_open = !is_growing && values.len() > 1
+    let is_any = false
+    let first = evaluator.solutions.len()
+    for at in 0..values.len() {
+        let value = values[at]
+        let is_allowed = true
+        for index in 0..aggregate.guards.len() {
+            if set.is_assigned[index] { continue }
+            let order = ground.program.symbols.compare(value, frame.registers[set.guards[index].to_u64()])
+            is_allowed = is_allowed && aggregate.guards[index].comparator.holds(order)
+        }
+        if !is_allowed { continue }
+        evaluator.solutions.push(Solution {
+            value
+            first: if is_growing { SOME_LITERAL } else { NO_LITERAL }
+            second: if !is_open { NO_LITERAL } else if at + 1 < values.len() { values[at + 1] } else { UNDEFINED }
+            is_open
+        })
+        is_any = true
+    }
+    if !is_open || !is_any { return }
+    evaluator.measures.push(measure.clone())
+    if values.len() * measure.items.len() <= ITEMS_AT_ONCE_MAX { evaluator.close_solutions(mut ground, first, mut step) }
+}

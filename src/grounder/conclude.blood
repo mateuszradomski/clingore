@@ -1,0 +1,322 @@
+/// What a rule says once its body holds.
+namespace clingore.grounder
+
+/// What is only written at the end of a step, because rules can add to it until then.
+pub struct Ledger {
+    /// Terms of `#show`.
+    pub shown: Collector
+    /// By term: the literal that it is shown by an earlier step.
+    pub shown_before: Map<u32, u32>
+    /// Of all objectives: priority, weight, tuple.
+    pub costs: Collector
+    /// Priorities, also those without any cost.
+    pub priorities: Vec<i32>
+    pub externals: Vec<StatedExternal>
+    /// Values from the caller, for externals of earlier steps.
+    pub assigned: Vec<StatedExternal>
+    /// Atoms that are external now, over all steps.
+    pub open_externals: Set<u32>
+    pub projected: Vec<u32>
+    pub is_projecting: bool = false
+    /// Nodes of `#edge`. The solver wants numbers.
+    pub nodes: Collector
+}
+
+@derive(Copy)
+pub struct StatedExternal {
+    pub number: u32
+    pub value: clingore.program.ExternalValue
+}
+
+pub fn Ledger.new() -> Ledger {
+    Ledger {
+        shown: Collector.new(), shown_before: Map.new(), costs: Collector.new(), priorities: [], externals: [], assigned: [], open_externals: Set.new(), projected: [], nodes: Collector.new()
+    }
+}
+
+pub fn Ledger.start_step(mut ledger: Ledger) {
+    ledger.shown.clear()
+    ledger.costs.clear()
+    ledger.priorities.clear()
+    ledger.externals.clear()
+    ledger.projected.clear()
+    ledger.is_projecting = false
+}
+
+/// One instance of a rule. `body` are its literals, without those that always hold.
+pub struct Instance {
+    pub body: Vec<u32>
+    /// The values of the head's terms.
+    pub terms: Vec<u32>
+}
+
+/// What does not depend on whether rules are written now or only atoms are looked for. False when the work is used up within
+/// the head's set: call it again.
+pub fn Evaluator.conclude(
+    mut evaluator: Evaluator, mut ground: Ground, mut ledger: Ledger, frame: Frame, plan: RulePlan, rule: NormalRule,
+    instance: Instance, work_max: u64, mut step: clingore.program.Step,
+) -> bool {
+    let terms = instance.terms.view_of()
+    match rule.head {
+        .Atom(atom) => {
+            if instance.body.len() == 0 {
+                ground.derive_fact(atom.predicate, terms, mut step)
+                return true
+            }
+            let derived = ground.derive(atom.predicate, terms)
+            if !derived.is_fact && !(evaluator.certainty is .Growing) {
+                ground.emitter.rule(mut step, derived.number, instance.body)
+            }
+        }
+        .ChoiceAtom(atom) => {
+            let derived = ground.derive(atom.predicate, terms)
+            if derived.is_fact || evaluator.certainty is .Growing { return true }
+            let head: [u32; 1] = [derived.number]
+            ground.emitter.rule_with(mut step, .Choice, head, instance.body)
+        }
+        .Choice(aggregate) => {
+            return evaluator.conclude_choice(mut ground, frame, plan, aggregate.function, instance, work_max, mut step)
+        }
+        .Disjunction(_) => evaluator.conclude_disjunction(mut ground, frame, plan, instance, mut step)
+        .Theory(theory) => {
+            if evaluator.certainty is .Growing { return true }
+            let atom = evaluator.theory_atom(mut ground, frame, plan.head_theory, theory, mut step)
+            if atom != 0 && atom != NOTHING { ground.emitter.rule(mut step, atom, instance.body) }
+        }
+        .Constraint => {
+            if !(evaluator.certainty is .Growing) { ground.emitter.rule(mut step, NO_LITERAL, instance.body) }
+        }
+        .Bounds(aggregate) => {
+            assert evaluator.certainty is .Complete
+            if !evaluator.measure_set(mut ground, frame, plan.head, aggregate.function, work_max, mut step) { return false }
+            let measure = evaluator.take_measure()
+            for index in 0..aggregate.guards.len() {
+                let found = measure.compare(mut ground, aggregate.guards[index].comparator, terms[index], false, mut step)
+                for literal in [found.first, found.second] {
+                    let body = instance.body.clone()
+                    body.push(ground.emitter.negated(mut step, literal))
+                    ground.emitter.rule(mut step, NO_LITERAL, body)
+                }
+            }
+        }
+        _ => evaluator.conclude_directive(mut ground, mut ledger, rule, instance, mut step)
+    }
+    true
+}
+
+/// Atoms without a condition share one rule.
+priv fn Evaluator.conclude_choice(
+    mut evaluator: Evaluator, mut ground: Ground, frame: Frame, plan: RulePlan, function: AggregateFunction,
+    instance: Instance, work_max: u64, mut step: clingore.program.Step,
+) -> bool {
+    while true {
+        match evaluator.next_in_set(mut ground, frame, plan.head, work_max, mut step) {
+            .Match => evaluator.choose(mut ground, plan.head.elements[evaluator.element], function, instance, mut step)
+            .Paused => return false
+            _ => break
+        }
+    }
+    if evaluator.free.len() > 0 { ground.emitter.rule_with(mut step, .Choice, evaluator.free, instance.body) }
+    evaluator.free.clear()
+    evaluator.shared.clear()
+    true
+}
+
+/// The atom of the match in `inner` may be chosen.
+priv fn Evaluator.choose(
+    mut evaluator: Evaluator, mut ground: Ground, element: InnerPlan, function: AggregateFunction, instance: Instance,
+    mut step: clingore.program.Step,
+) {
+    let .Some(predicate) = element.atom else { return }
+    if element.tuple_length > 0 {
+        let weight = evaluator.inner.registers[element.plan.outputs[0].to_u64()]
+        // What an aggregate would ignore, it does not derive.
+        if function is .Sum | .SumPlus && ground.program.symbols.number_of(weight) is .None { return }
+    }
+    let derived = evaluator.derive_output(mut ground, element, predicate)
+    if derived.is_fact || evaluator.certainty is .Growing { return }
+    evaluator.condition.clear()
+    collect_literals(evaluator.inner, element.plan, mut evaluator.condition)
+    if evaluator.condition.len() == 0 {
+        evaluator.free.push(derived.number)
+        return
+    }
+    if evaluator.shared.len() == 0 && instance.body.len() > 0 {
+        evaluator.shared.push(ground.emitter.conjunction(mut step, instance.body))
+    }
+    for literal in evaluator.shared { evaluator.condition.push(literal) }
+    let head: [u32; 1] = [derived.number]
+    ground.emitter.rule_with(mut step, .Choice, head, evaluator.condition)
+}
+
+/// The atom of an element for the current match. It is never a fact because of it.
+priv fn Evaluator.derive_output(mut evaluator: Evaluator, mut ground: Ground, element: InnerPlan, predicate: u32) -> Derived {
+    evaluator.key.clear()
+    for index in element.tuple_length.to_u64()..element.plan.outputs.len() {
+        evaluator.key.push(evaluator.inner.registers[element.plan.outputs[index].to_u64()])
+    }
+    ground.derive(predicate, evaluator.key)
+}
+
+/// Instances of a disjunct with the same atoms are one: it takes one of their conditions.
+priv fn Evaluator.conclude_disjunction(
+    mut evaluator: Evaluator, mut ground: Ground, frame: Frame, plan: RulePlan, instance: Instance,
+    mut step: clingore.program.Step,
+) {
+    evaluator.tuples.clear()
+    for index in 0..plan.disjuncts.len() {
+        let disjunct = plan.disjuncts[index]
+        start_inner(mut evaluator.inner, mut ground, disjunct.condition.plan, frame, disjunct.needs)
+        while next_match(mut evaluator.inner, mut ground, disjunct.condition.plan, mut step) {
+            evaluator.condition.clear()
+            collect_literals(evaluator.inner, disjunct.condition.plan, mut evaluator.condition)
+            let key: Vec<u32> = [index.to_u32()]
+            for atom in evaluator.derive_all(mut ground, frame, disjunct, mut step) { key.push(atom) }
+            if evaluator.certainty is .Growing { continue }
+            evaluator.tuples.add_condition(evaluator.tuples.entry(key), evaluator.condition)
+        }
+    }
+    if evaluator.certainty is .Growing { return }
+    let head: Vec<u32> = []
+    for entry in 0..evaluator.tuples.len() {
+        let atoms = evaluator.tuples.key(entry)[1..].to_vec()
+        let is_certain = evaluator.tuples.is_certain(entry)
+        if is_certain && atoms.len() == 0 { return }
+        let added = if is_certain && atoms.len() == 1 {
+            atoms[0]
+        } else {
+            let condition = evaluator.tuples.literal(mut ground.emitter, mut step, entry)
+            ground.emitter.conditioned_disjunct(mut step, atoms, condition)
+        }
+        if !head.contains(added) { head.push(added) }
+    }
+    ground.emitter.rule_with(mut step, .Disjunction, head, instance.body)
+}
+
+/// The atoms of a disjunct for the instance of its condition in `inner`, but for those that hold anyway.
+priv fn Evaluator.derive_all(
+    mut evaluator: Evaluator, mut ground: Ground, outer: Frame, disjunct: ConditionalPlan, mut step: clingore.program.Step,
+) -> Vec<u32> {
+    let atoms: Vec<u32> = []
+    for part in disjunct.alternatives {
+        let predicate = part.atom ?? NOTHING
+        evaluator.start_alternative(mut ground, outer, disjunct, part.plan)
+        while next_match(mut evaluator.innermost, mut ground, part.plan, mut step) {
+            evaluator.key.clear()
+            for output in part.plan.outputs { evaluator.key.push(evaluator.innermost.registers[output.to_u64()]) }
+            let derived = ground.derive(predicate, evaluator.key)
+            if !derived.is_fact && !atoms.contains(derived.number) { atoms.push(derived.number) }
+        }
+    }
+    atoms
+}
+
+/// A disjunct `a, b : c` becomes an atom d in the head, with
+///
+///     d :- a, b, c.   a :- c, d.   b :- c, d.   :- not c, d.
+priv fn Emitter.conditioned_disjunct(
+    mut emitter: Emitter, mut step: clingore.program.Step, atoms: Vec<u32>, condition: u32,
+) -> u32 {
+    let disjunct = emitter.fresh_atom()
+    let all: Vec<u32> = [condition]
+    for atom in atoms { all.push(atom << 1) }
+    emitter.rule(mut step, disjunct, all)
+    let forced: [u32; 2] = [condition, disjunct << 1]
+    for atom in atoms { emitter.rule(mut step, atom, forced) }
+    let failed: [u32; 2] = [emitter.negated(mut step, condition), disjunct << 1]
+    emitter.rule(mut step, NO_LITERAL, failed)
+    disjunct
+}
+
+priv fn Evaluator.conclude_directive(
+    mut evaluator: Evaluator, mut ground: Ground, mut ledger: Ledger, rule: NormalRule, instance: Instance,
+    mut step: clingore.program.Step,
+) {
+    let terms = instance.terms.view_of()
+    match rule.head {
+        .Show(_) => {
+            let entry = ledger.shown.entry(terms)
+            ledger.shown.add_condition(entry, instance.body)
+        }
+        .External { atom, .. } => {
+            let last = terms.len() - 1
+            let .Some(value) = ground.program.symbols.external_value(terms[last]) else { return }
+            let derived = ground.derive(atom.predicate, terms[0..last])
+            if !derived.is_fact { ledger.externals.push(StatedExternal { number: derived.number, value }) }
+        }
+        .Minimize { .. } => {
+            let weight = ground.program.symbols.number_of(terms[0])
+            let priority = ground.program.symbols.number_of(terms[1])
+            let (.Some(_), .Some(level)) = (weight, priority) else {
+                ground.program.warn_at(WARN_UNDEFINED_OPERATION, rule.place, "a cost is no number, the tuple is ignored")
+                return
+            }
+            if !ledger.priorities.contains(level) { ledger.priorities.push(level) }
+            let entry = ledger.costs.entry(terms)
+            ledger.costs.add_condition(entry, instance.body)
+        }
+        .Edge { .. } => {
+            let source = ledger.nodes.entry(terms[0..1])
+            let target = ledger.nodes.entry(terms[1..2])
+            let condition: Vec<clingore.program.Literal> = []
+            for literal in instance.body { condition.push(as_literal(literal)) }
+            step.add_edge(source.to_i32(), target.to_i32(), condition)
+        }
+        .Heuristic { atom, .. } => conclude_heuristic(mut ground, rule, atom.predicate, instance, mut step)
+        .Project(atom) => {
+            ledger.is_projecting = true
+            let derived = ground.derive(atom.predicate, terms)
+            if !derived.is_fact { ledger.projected.push(derived.number) }
+        }
+        _ => assert false
+    }
+}
+
+/// `true`, `false`, `free` and `release`. Anything else drops the statement.
+pub fn Symbols.external_value(symbols: Symbols, symbol: u32) -> Option<clingore.program.ExternalValue> {
+    if is_small_number(symbol) || !(symbols.kind(symbol) is .Function) { return .None }
+    if symbols.arguments_of(symbol).len() > 0 || symbols.is_negative(symbol) { return .None }
+    let name = std.text.from_utf8_lossy(symbols.texts.bytes_of(symbols.name(symbol)))
+    if name == "true" { return .Some(.True) }
+    if name == "false" { return .Some(.False) }
+    if name == "free" { return .Some(.Free) }
+    if name == "release" { return .Some(.Released) }
+    .None
+}
+
+priv fn conclude_heuristic(
+    mut ground: Ground, rule: NormalRule, predicate: u32, instance: Instance, mut step: clingore.program.Step,
+) {
+    let terms = instance.terms.view_of()
+    let count = terms.len() - 3
+    let derived = ground.derive(predicate, terms[0..count])
+    let value = ground.program.symbols.number_of(terms[count])
+    let priority = ground.program.symbols.number_of(terms[count + 1])
+    let modifier = ground.program.symbols.modifier(terms[count + 2])
+    let (.Some(amount), .Some(level), .Some(kind)) = (value, priority, modifier) else {
+        ground.program.warn_at(WARN_UNDEFINED_OPERATION, rule.place, "not a heuristic value, the directive is ignored")
+        return
+    }
+    if level < 0 {
+        ground.program.warn_at(WARN_UNDEFINED_OPERATION, rule.place, "a priority is negative, the directive is ignored")
+        return
+    }
+    if derived.is_fact { return }
+    let condition: Vec<clingore.program.Literal> = []
+    for literal in instance.body { condition.push(as_literal(literal)) }
+    step.add_heuristic(derived.number, kind, amount, level.to_u32(), condition)
+}
+
+priv fn Symbols.modifier(symbols: Symbols, symbol: u32) -> Option<clingore.program.HeuristicModifier> {
+    if is_small_number(symbol) || !(symbols.kind(symbol) is .Function) || symbols.arguments_of(symbol).len() > 0 { return .None }
+    let name = std.text.from_utf8_lossy(symbols.texts.bytes_of(symbols.name(symbol)))
+    match name {
+        "level" => .Some(.Level)
+        "sign" => .Some(.Sign)
+        "factor" => .Some(.Factor)
+        "init" => .Some(.Initial)
+        "true" => .Some(.True)
+        "false" => .Some(.False)
+        _ => .None
+    }
+}

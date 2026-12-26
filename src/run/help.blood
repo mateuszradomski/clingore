@@ -1,0 +1,51 @@
+namespace clingore.run
+
+pub fn help_text() -> str {
+    """
+    Finds the answer sets of clingo programs.
+
+    Usage: clingore run [NUMBER] [OPTIONS] [FILES]
+
+    NUMBER is how many answers to look for, 0 for all. The default is one, or as many as it takes to find
+    the optimum or the consequences. Without files, or for '-', the program comes from standard input.
+    Programs that are ground already, in aspif, are recognized by their first line.
+
+    What to look for:
+      -n, --models NUMBER       The same as NUMBER alone
+      -c, --const NAME=TERM     Replace a constant of the program; may be repeated
+          --opt-mode MODE[,BOUND...]
+                                opt     better and better answers, until one is optimal (default)
+                                optN    the optimum, then all answers that are as good
+                                enum    all answers that cost no more than the bounds
+                                ignore  all answers, whatever they cost
+      -e, --enum-mode MODE      brave: what is in some answer; cautious: what is in all of them
+          --project[=WHAT]      Count answers once that agree on the shown terms (show), on the atoms
+                                of #project (project), or on those if there are any (auto, default)
+          --seed NUMBER         Search in a different order
+
+    What to print:
+          --outf NUMBER         0: text (default), 1: ASP competition, 2: JSON, 3: nothing
+      -q, --quiet[=A[,C[,S]]]   Print all (0), the last (1) or no (2) answers A, costs C, and steps S of
+                                an incremental program. -q alone is 2,2,2
+      -V, --verbose[=LEVEL]     0: only answers and verdict, 1: also a summary (default), 2: also progress
+      -s, --stats               Say how much work it was
+      -W, --warn WHAT           none, all, or [no-]CATEGORY: atom-undefined, file-included,
+                                operation-undefined, global-variable, other
+
+    What to do:
+          --mode MODE           clingo: ground and solve (default); gringo: only ground, and write aspif;
+                                clasp: only solve, the input has to be aspif
+          --text                Only ground, and write the program as text
+          --time-limit SECONDS  Stop after this time, with what was found so far
+      -h, --help                Print this
+      -v, --version             Print the version
+
+    A long name may be shortened as long as it stays unique. Options of clingo that only tune its search are
+    accepted and ignored.
+
+    Exit status: 10 there are answers, 20 there are none, 30 there are answers and all were seen or the
+    optimum was proven. 1 is added when a signal or the time limit ended the search. 0 nothing is known, or
+    nothing was solved. 65 the program has errors, 1 the command line has.
+
+    """
+}

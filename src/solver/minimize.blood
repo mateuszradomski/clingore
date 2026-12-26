@@ -1,0 +1,110 @@
+/// Drops from a learnt clause what follows from the rest of it: a literal whose reason, looked up as far as needed, ends in
+/// other literals of the clause. What is found out about a variable is kept until the clause is done, so each reason is read
+/// once however many literals ask for it.
+namespace clingore.solver
+
+/// A variable whose reason is being read, up to `end`.
+@derive(Copy)
+pub struct Frame {
+    variable: u32
+    next: u64
+    end: u64
+    /// The reason is in `Analysis.reasons`, not in the arena.
+    is_collected: bool
+}
+
+/// By level: whether the clause has literals of it, and the first of them on the trail.
+@derive(Copy)
+pub struct LevelNote {
+    stamp: u32 = 0
+    position: u32 = 0
+}
+
+pub fn Search.minimize(mut search: Search) {
+    if search.analysis.clause.len() < 2 { return }
+    search.note_levels()
+    let write: u64 = 1
+    for read in 1..search.analysis.clause.len() {
+        let literal = search.analysis.clause[read]
+        if search.is_redundant(literal >> 1) { continue }
+        search.analysis.clause[write] = literal
+        write += 1
+    }
+    search.analysis.clause.truncate(write)
+}
+
+/// Notes them for the literals but the first, which is alone on its level.
+priv fn Search.note_levels(mut search: Search) {
+    while search.analysis.level_notes.len() <= search.level().to_u64() { search.analysis.level_notes.push(LevelNote {}) }
+    let stamp = search.statistics.conflict_count.to_u32()
+    assert stamp > 0
+    for index in 1..search.analysis.clause.len() {
+        let cause = search.causes[(search.analysis.clause[index] >> 1).to_u64()]
+        let note = search.analysis.level_notes[cause.level.to_u64()]
+        let position = if note.stamp == stamp { std.num.min(note.position, cause.position) } else { cause.position }
+        search.analysis.level_notes[cause.level.to_u64()] = LevelNote { stamp, position }
+    }
+}
+
+/// A literal cannot follow from the others if none of its level comes before it.
+@inline
+priv fn Search.is_hopeless(search: Search, cause: Cause) -> bool {
+    if cause.reason == NO_REASON { return true }
+    let note = search.analysis.level_notes[cause.level.to_u64()]
+    if note.stamp != search.statistics.conflict_count.to_u32() { return true }
+    cause.position <= note.position
+}
+
+/// Whether the variable of the clause has a reason that follows from the other ones.
+priv fn Search.is_redundant(mut search: Search, variable: u32) -> bool {
+    if search.is_hopeless(search.causes[variable.to_u64()]) { return false }
+    assert search.analysis.frames.is_empty()
+    search.analysis.reasons.clear()
+    search.enter(variable)
+    while search.analysis.frames.len() > 0 {
+        let top = search.analysis.frames.len() - 1
+        let frame = search.analysis.frames[top]
+        if frame.next == frame.end {
+            search.mark(frame.variable, MARK_REDUNDANT)
+            search.analysis.frames.truncate(top)
+            continue
+        }
+        let literal = if frame.is_collected { search.analysis.reasons[frame.next] } else { search.arena[frame.next] }
+        search.analysis.frames[top].next = frame.next + 1
+        let other = literal >> 1
+        let mark = search.analysis.marks[other.to_u64()]
+        if other == frame.variable || mark == MARK_SEEN || mark == MARK_REDUNDANT { continue }
+        let cause = search.causes[other.to_u64()]
+        if cause.level == 0 { continue }
+        if mark == MARK_NEEDED || search.is_hopeless(cause) {
+            for needed in search.analysis.frames.clone() { search.mark(needed.variable, MARK_NEEDED) }
+            search.analysis.frames.clear()
+            return false
+        }
+        search.enter(other)
+    }
+    true
+}
+
+/// Literals of the clause keep the mark they have.
+pub fn Search.mark(mut search: Search, variable: u32, mark: u8) {
+    if search.analysis.marks[variable.to_u64()] != MARK_NONE { return }
+    search.analysis.marks[variable.to_u64()] = mark
+    search.analysis.marked.push(variable)
+}
+
+priv fn Search.enter(mut search: Search, variable: u32) {
+    let reason = search.causes[variable.to_u64()].reason
+    search.work += 1
+    if reason & REASON_TAG == REASON_CLAUSE {
+        let start = reason.to_u64() + HEADER_WORDS
+        let end = start + search.clause_size(reason)
+        search.analysis.frames.push(Frame { variable, next: start, end, is_collected: false })
+        return
+    }
+    let start = search.analysis.reasons.len()
+    search.explain(if search.is_true(variable * 2) { variable * 2 } else { variable * 2 + 1 })
+    push_all(mut search.analysis.reasons, search.analysis.reason)
+    let end = search.analysis.reasons.len()
+    search.analysis.frames.push(Frame { variable, next: start, end, is_collected: true })
+}

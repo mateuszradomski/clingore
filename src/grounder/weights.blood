@@ -1,0 +1,153 @@
+/// Sums of literals as rules for the solver, which only knows "at least" with positive weights.
+namespace clingore.grounder
+
+@derive(Copy)
+pub struct Weight {
+    pub literal: u32
+    pub weight: i64
+}
+
+/// The literal for `items >= bound`. `Recursive` items may depend on what the sum is for, so they must not be turned around.
+pub fn Emitter.at_least(
+    mut emitter: Emitter, mut step: clingore.program.Step, items: Vec<Weight>, bound: i64, is_recursive: bool,
+) -> u32 {
+    let lowest: i64 = 0
+    let highest: i64 = 0
+    let needs_complement = false
+    for item in items {
+        assert item.literal > FALSE_LITERAL
+        if item.weight < 0 { lowest += item.weight } else { highest += item.weight }
+        needs_complement = needs_complement || is_recursive && item.weight < 0 && item.literal & 1 == 0
+    }
+    if lowest >= bound { return NO_LITERAL }
+    if highest < bound { return FALSE_LITERAL }
+    if needs_complement {
+        let atom = emitter.fresh_atom()
+        emitter.sum_rule(mut step, atom, items, bound)
+        return atom << 1
+    }
+    let positive: Vec<Weight> = []
+    for item in items {
+        if item.weight == 0 { continue }
+        let literal = if item.weight < 0 { emitter.negated(mut step, item.literal) } else { item.literal }
+        positive.push(Weight { literal, weight: abs(item.weight) })
+    }
+    emitter.positive_sum(mut step, positive, bound - lowest)
+}
+
+priv fn abs(weight: i64) -> i64 { if weight < 0 { -weight } else { weight } }
+
+priv fn Emitter.positive_sum(
+    mut emitter: Emitter, mut step: clingore.program.Step, items: Vec<Weight>, bound: i64,
+) -> u32 {
+    assert bound > 0
+    let merged = merged_weights(items)
+    let total: i64 = 0
+    let smallest: i64 = std.i64.MAX
+    let literals: Vec<u32> = []
+    for item in merged {
+        total += item.weight
+        smallest = std.num.min(smallest, item.weight)
+        literals.push(item.literal)
+    }
+    assert total >= bound
+    if total - smallest < bound { return emitter.conjunction(mut step, literals) }
+    if smallest >= bound { return emitter.disjunction(mut step, literals) }
+    let atom = emitter.fresh_atom()
+    emitter.write_sum(mut step, atom, merged, bound)
+    atom << 1
+}
+
+/// Each literal once.
+priv fn merged_weights(items: Vec<Weight>) -> Vec<Weight> {
+    let sorted = items.clone()
+    sorted.sort_by { left, right => left.literal.cmp(right.literal) }
+    let merged: Vec<Weight> = []
+    for item in sorted {
+        let last = merged.len()
+        if last > 0 && merged[last - 1].literal == item.literal {
+            merged[last - 1].weight += item.weight
+        } else {
+            merged.push(item)
+        }
+    }
+    merged
+}
+
+priv fn Emitter.write_sum(
+    mut emitter: Emitter, mut step: clingore.program.Step, atom: u32, items: Vec<Weight>, bound: i64,
+) {
+    let head: [u32; 1] = [atom]
+    let body: Vec<clingore.program.WeightedLiteral> = []
+    for item in items {
+        // More than the bound is as good as the bound.
+        let rest = std.num.min(item.weight, bound)
+        while rest > 0 {
+            let weight = std.num.min(rest, std.i32.MAX.to_i64())
+            body.push(clingore.program.WeightedLiteral { literal: as_literal(item.literal), weight: weight.to_i32() })
+            rest -= weight
+        }
+    }
+    step.add_sum_rule(.Disjunction, head, bound, body)
+}
+
+/// `atom :- items >= bound.`, where items with a negative weight may depend on the atom.
+///
+/// The solver wants sums that only grow with their atoms. So `-w * b` becomes `w * c` with the bound raised by w, for a
+/// complement c of b, which is `not b` in an answer, but while the answer is checked for being minimal it may only be given
+/// up together with the atom (Alviano, Faber and Gebser, 2015):
+///
+///     c :- not b.   c :- atom.   b | c :- not not atom.
+pub fn Emitter.sum_rule(
+    mut emitter: Emitter, mut step: clingore.program.Step, atom: u32, items: Vec<Weight>, bound: i64,
+) {
+    let positive: Vec<Weight> = []
+    let raised = bound
+    for item in items {
+        if item.weight >= 0 {
+            if item.weight > 0 { positive.push(item) }
+            continue
+        }
+        raised -= item.weight
+        if item.literal & 1 == 1 || emitter.is_decided(item.literal >> 1) {
+            positive.push(Weight { literal: emitter.negated(mut step, item.literal), weight: -item.weight })
+        } else {
+            positive.push(Weight { literal: emitter.complement(mut step, item.literal, atom), weight: -item.weight })
+        }
+    }
+    let nothing: [u32; 0] = []
+    if raised <= 0 {
+        emitter.rule(mut step, atom, nothing)
+        return
+    }
+    emitter.write_sum(mut step, atom, merged_weights(positive), raised)
+}
+
+priv fn Emitter.complement(mut emitter: Emitter, mut step: clingore.program.Step, literal: u32, atom: u32) -> u32 {
+    assert literal & 1 == 0
+    emitter.make_exact(mut step, literal >> 1)
+    let opposite = emitter.fresh_atom()
+    let not_literal: [u32; 1] = [literal | 1]
+    let itself: [u32; 1] = [atom << 1]
+    emitter.rule(mut step, opposite, not_literal)
+    emitter.rule(mut step, opposite, itself)
+    let either: [u32; 2] = [literal >> 1, opposite]
+    let body: [u32; 1] = [emitter.doubly_negated(mut step, atom << 1)]
+    emitter.rule_with(mut step, .Disjunction, either, body)
+    opposite << 1
+}
+
+/// `required` implies `holds`.
+pub fn Emitter.implication(
+    mut emitter: Emitter, mut step: clingore.program.Step, required: u32, holds: u32, is_recursive: bool,
+) -> u32 {
+    if required == NO_LITERAL { return holds }
+    if required == FALSE_LITERAL || holds == NO_LITERAL { return NO_LITERAL }
+    if is_recursive && required & 1 == 0 {
+        let items: Vec<Weight> = [Weight { literal: required, weight: -1 }]
+        if holds != FALSE_LITERAL { items.push(Weight { literal: holds, weight: 1 }) }
+        return emitter.at_least(mut step, items, 0, true)
+    }
+    let ways: Vec<u32> = [holds, emitter.negated(mut step, required)]
+    emitter.disjunction(mut step, ways)
+}

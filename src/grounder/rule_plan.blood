@@ -1,0 +1,492 @@
+/// Everything that is needed to ground one rule, and the check that it can be ground at all.
+namespace clingore.grounder
+
+/// Elements of a set, or one side of a conditional literal. It runs for one instance of the rule's own goals, and starts
+/// with the registers of that instance.
+pub struct InnerPlan {
+    /// Its outputs are the tuple, or the arguments of the atom that the element derives.
+    pub plan: Plan
+    pub tuple_length: u32 = 0
+    pub atom: Option<u32> = .None
+}
+
+pub struct SetPlan {
+    pub elements: Vec<InnerPlan>
+    /// Registers of the values of the guards.
+    pub guards: Vec<u32>
+    /// The guards that the aggregate gives a value.
+    pub is_assigned: Vec<bool>
+    /// The rule's variables that the elements use: equal values have equal results.
+    pub needs: Vec<u32>
+}
+
+pub struct ConditionalPlan {
+    /// Of the rule.
+    pub variable_count: u32
+    pub condition: InnerPlan
+    pub alternatives: Vec<InnerPlan>
+    pub needs: Vec<u32>
+    /// The variables that have values behind the condition.
+    pub bound: Vec<bool>
+}
+
+pub struct RulePlan {
+    pub rule: u32
+    pub plan: Plan
+    /// Like the lists of the rule.
+    pub aggregates: Vec<SetPlan>
+    pub conditionals: Vec<ConditionalPlan>
+    pub theories: Vec<TheoryPlan>
+    pub head_theory: TheoryPlan
+    /// Of a choice or an aggregate in the head.
+    pub head: SetPlan
+    pub disjuncts: Vec<ConditionalPlan>
+    /// Goals that were left over.
+    pub rest: Vec<u32>
+    /// The variables that have values at the end.
+    pub bound: Vec<bool>
+}
+
+/// Which variables of a rule occur outside of sets and conditions. Only those are common to all of the rule.
+pub struct Scoping {
+    pub is_global: Vec<bool>
+    pub uses: Vec<u32>
+}
+
+pub fn Scoping.see(mut scoping: Scoping, codes: Codes, term: Term, is_global: bool) {
+    for code in codes.of(term) {
+        let .Variable(variable) = code else { continue }
+        scoping.uses[variable.to_u64()] += 1
+        if is_global { scoping.is_global[variable.to_u64()] = true }
+    }
+}
+
+pub fn Scoping.see_goals(mut scoping: Scoping, codes: Codes, rule: NormalRule, goals: Vec<Goal>, is_global: bool) {
+    for goal in goals {
+        match goal {
+            .Atom { atom, .. } => {
+                for argument in atom.arguments { scoping.see(codes, argument, is_global) }
+            }
+            .Compare { left, right, .. } => {
+                scoping.see(codes, left, is_global)
+                scoping.see(codes, right, is_global)
+            }
+            .Interval { variable, low, high } => {
+                scoping.uses[variable.to_u64()] += 2
+                if is_global { scoping.is_global[variable.to_u64()] = true }
+                scoping.see(codes, low, is_global)
+                scoping.see(codes, high, is_global)
+            }
+            .Aggregate(at) => {
+                for guard in rule.aggregates[at.to_u64()].guards { scoping.see(codes, guard.term, true) }
+            }
+            .False | .Undefined | .Conditional(_) | .Theory(_) => ()
+        }
+    }
+}
+
+/// Of all sets of the rule, in goals or in the head.
+pub fn Scoping.see_elements(mut scoping: Scoping, codes: Codes, rule: NormalRule, elements: Vec<NormalElement>) {
+    for element in elements {
+        for term in element.tuple { scoping.see(codes, term, false) }
+        scoping.see_goals(codes, rule, element.goals, false)
+        if element.atom is .Some(atom) {
+            for argument in atom.arguments { scoping.see(codes, argument, false) }
+        }
+    }
+}
+
+/// Only counts uses.
+pub fn Scoping.of_goals(codes: Codes, rule: NormalRule, goals: Vec<Goal>) -> Scoping {
+    let count = rule.variables.len()
+    let scoping = Scoping { is_global: Vec.filled<bool>(count, false), uses: Vec.filled<u32>(count, 0) }
+    scoping.see_goals(codes, rule, goals, false)
+    scoping
+}
+
+pub fn Scoping.of_elements(codes: Codes, rule: NormalRule, elements: Vec<NormalElement>) -> Scoping {
+    let count = rule.variables.len()
+    let scoping = Scoping { is_global: Vec.filled<bool>(count, false), uses: Vec.filled<u32>(count, 0) }
+    scoping.see_elements(codes, rule, elements)
+    scoping
+}
+
+pub fn Scoping.of_rule(codes: Codes, rule: NormalRule) -> Scoping {
+    let count = rule.variables.len()
+    let scoping = Scoping { is_global: Vec.filled<bool>(count, false), uses: Vec.filled<u32>(count, 0) }
+    for parameter in 0..rule.parameter_count { scoping.is_global[parameter.to_u64()] = true }
+    for variable in rule.shared { scoping.is_global[variable.to_u64()] = true }
+    scoping.see_goals(codes, rule, rule.goals, true)
+    for term in head_terms(rule.head) { scoping.see(codes, term, true) }
+    for goal in rule.goals {
+        match goal {
+            .Aggregate(at) => scoping.see_elements(codes, rule, rule.aggregates[at.to_u64()].elements)
+            .Conditional(at) => {
+                let conditional = rule.conditionals[at.to_u64()]
+                scoping.see_goals(codes, rule, conditional.condition, false)
+                for alternative in conditional.alternatives { scoping.see_goals(codes, rule, alternative, false) }
+            }
+            .Theory(at) => scoping.see_theory(codes, rule, rule.theories[at.to_u64()], true)
+            _ => ()
+        }
+    }
+    match rule.head {
+        .Choice(aggregate) | .Bounds(aggregate) => scoping.see_elements(codes, rule, aggregate.elements)
+        .Disjunction(disjuncts) => scoping.see_elements(codes, rule, disjunct_elements(disjuncts))
+        .Theory(theory) => scoping.see_theory(codes, rule, theory, true)
+        _ => ()
+    }
+    scoping
+}
+
+/// Terms of the head that are not within a set, in the order in which they are evaluated.
+pub fn head_terms(head: NormalHead) -> Vec<Term> {
+    match head {
+        .Atom(atom) | .ChoiceAtom(atom) => atom.arguments.clone()
+        .Show(term) => [term]
+        .External { atom, value } => {
+            let terms = atom.arguments.clone()
+            terms.push(value)
+            move terms
+        }
+        .Minimize { weight, priority, tuple } => {
+            let terms: Vec<Term> = [weight, priority]
+            for term in tuple { terms.push(term) }
+            move terms
+        }
+        .Edge { source, target } => [source, target]
+        .Heuristic { atom, value, priority, modifier } => {
+            let terms = atom.arguments.clone()
+            for term in [value, priority, modifier] { terms.push(term) }
+            move terms
+        }
+        .Project(atom) => atom.arguments.clone()
+        .Choice(aggregate) | .Bounds(aggregate) => {
+            let terms: Vec<Term> = []
+            for guard in aggregate.guards { terms.push(guard.term) }
+            move terms
+        }
+        .Constraint | .Disjunction(_) | .Theory(_) => []
+    }
+}
+
+pub fn disjunct_elements(disjuncts: Vec<Disjunct>) -> Vec<NormalElement> {
+    let elements: Vec<NormalElement> = []
+    for disjunct in disjuncts {
+        if disjunct.atoms.len() == 0 { elements.push(NormalElement { tuple: [], goals: disjunct.condition.clone() }) }
+        for part in disjunct.atoms {
+            let goals = disjunct.condition.clone()
+            for goal in part.goals { goals.push(goal.clone()) }
+            elements.push(NormalElement { tuple: [], goals: move goals, atom: .Some(part.atom.duplicate()) })
+        }
+    }
+    elements
+}
+
+/// Plans a rule and collects the variables that are unsafe.
+pub struct RulePlanner {
+    pub scoping: Scoping
+    /// Variables of the rule without a binding, each once.
+    pub unsafe_variables: Vec<u32>
+}
+
+pub fn RulePlanner.new(program: Program, rule: NormalRule) -> RulePlanner {
+    RulePlanner { scoping: Scoping.of_rule(program.codes, rule), unsafe_variables: [] }
+}
+
+/// Which part of a rule to plan, and how.
+pub struct PlanRequest {
+    pub rule: u32
+    /// For each goal, which rows count.
+    pub rows: Vec<Rows>
+    /// Which goal comes first, or `NOTHING`.
+    pub first: u32
+    /// The goals to plan. The others are for another plan, which starts with the registers of this one.
+    pub goals: Vec<u32>
+    /// Variables that have values from outside.
+    pub bound: Vec<bool>
+    /// Whether this is the end of the rule. If not, goals that lack a variable are left over, and there is no head.
+    pub is_last: bool
+}
+
+/// All of the rule in one plan.
+pub fn PlanRequest.whole(rule: NormalRule, index: u32) -> PlanRequest {
+    let goals: Vec<u32> = []
+    for goal in 0..rule.goals.len() { goals.push(goal.to_u32()) }
+    let bound = Vec.filled<bool>(rule.variables.len(), false)
+    for parameter in 0..rule.parameter_count { bound[parameter.to_u64()] = true }
+    PlanRequest {
+        rule: index, rows: Vec.filled<Rows>(rule.goals.len(), .All), first: NOTHING, goals: move goals
+        bound: move bound, is_last: true
+    }
+}
+
+pub fn RulePlanner.plan(
+    mut planner: RulePlanner, mut program: Program, mut relations: Vec<Relation>, rule: NormalRule, request: PlanRequest,
+) -> RulePlan {
+    let main = Planner.new(rule.variables.len())
+    main.uses = planner.scoping.uses.clone()
+    main.bound = request.bound.clone()
+    let conjunction = Conjunction.new(rule.goals)
+    conjunction.rows = request.rows.clone()
+    conjunction.first = request.first
+    conjunction.waiting = request.goals.clone()
+    for index in 0..rule.goals.len() {
+        conjunction.needs[index] = planner.needs_of(program.codes, rule, rule.goals[index])
+    }
+    let result = RulePlan {
+        rule: request.rule, plan: Plan.new(0), aggregates: [], conditionals: [], theories: [], head_theory: TheoryPlan.empty(), head: SetPlan.empty(), disjuncts: []
+        rest: plan_goals(mut main, mut program, rule.aggregates, mut relations, conjunction), bound: []
+    }
+    if request.is_last {
+        for index in result.rest { planner.blame_goal(program.codes, main.bound, rule, rule.goals[index.to_u64()]) }
+        planner.output(mut main, program.codes, head_terms(rule.head))
+        planner.plan_head(mut program, mut relations, rule, main, mut result)
+    }
+    planner.plan_sets(mut program, mut relations, rule, main, conjunction, mut result)
+    result.plan = move main.plan
+    result.bound = move main.bound
+    result
+}
+
+/// Puts the values of terms into registers, once everything is bound.
+pub fn RulePlanner.output(mut planner: RulePlanner, mut inner: Planner, codes: Codes, terms: Vec<Term>) {
+    for term in terms {
+        if inner.is_bound(codes, term) {
+            inner.plan.outputs.push(inner.value(codes, term))
+        } else {
+            planner.blame(codes, inner.bound, term)
+        }
+    }
+}
+
+pub fn RulePlanner.blame(mut planner: RulePlanner, codes: Codes, bound: Vec<bool>, term: Term) {
+    for code in codes.of(term) {
+        let .Variable(variable) = code else { continue }
+        if !bound[variable.to_u64()] && !planner.unsafe_variables.contains(variable) { planner.unsafe_variables.push(variable) }
+    }
+}
+
+pub fn RulePlanner.blame_goal(
+    mut planner: RulePlanner, codes: Codes, bound: Vec<bool>, rule: NormalRule, goal: Goal,
+) {
+    match goal {
+        .Atom { atom, .. } => {
+            for argument in atom.arguments { planner.blame(codes, bound, argument) }
+        }
+        .Compare { left, right, .. } => {
+            planner.blame(codes, bound, left)
+            planner.blame(codes, bound, right)
+        }
+        .Interval { low, high, .. } => {
+            planner.blame(codes, bound, low)
+            planner.blame(codes, bound, high)
+        }
+        .False | .Undefined => ()
+        .Aggregate(_) | .Conditional(_) | .Theory(_) => {
+            planner.blame_all(bound, planner.needs_of(codes, rule, goal))
+        }
+    }
+}
+
+priv fn RulePlanner.blame_all(mut planner: RulePlanner, bound: Vec<bool>, variables: Vec<u32>) {
+    for variable in variables {
+        if !bound[variable.to_u64()] && !planner.unsafe_variables.contains(variable) { planner.unsafe_variables.push(variable) }
+    }
+}
+
+/// The rule's own variables that a set or a condition uses, and those in guards that it cannot assign.
+pub fn RulePlanner.needs_of(planner: RulePlanner, codes: Codes, rule: NormalRule, goal: Goal) -> Vec<u32> {
+    let seen = Scoping {
+        is_global: Vec.filled<bool>(rule.variables.len(), false), uses: Vec.filled<u32>(rule.variables.len(), 0)
+    }
+    match goal {
+        .Aggregate(at) => {
+            let aggregate = rule.aggregates[at.to_u64()]
+            seen.see_elements(codes, rule, aggregate.elements)
+            for guard in aggregate.guards {
+                let is_assignable = guard.comparator is .Equal && aggregate.negation is .None && codes.is_variable(guard.term)
+                if !is_assignable { seen.see(codes, guard.term, false) }
+            }
+        }
+        .Conditional(at) => {
+            let conditional = rule.conditionals[at.to_u64()]
+            seen.see_goals(codes, rule, conditional.condition, false)
+            for alternative in conditional.alternatives { seen.see_goals(codes, rule, alternative, false) }
+        }
+        .Theory(at) => seen.see_theory(codes, rule, rule.theories[at.to_u64()], false)
+        _ => ()
+    }
+    planner.globals_in(seen)
+}
+
+priv fn RulePlanner.needs_of_elements(
+    planner: RulePlanner, codes: Codes, rule: NormalRule, elements: Vec<NormalElement>,
+) -> Vec<u32> {
+    let seen = Scoping {
+        is_global: Vec.filled<bool>(rule.variables.len(), false), uses: Vec.filled<u32>(rule.variables.len(), 0)
+    }
+    seen.see_elements(codes, rule, elements)
+    planner.globals_in(seen)
+}
+
+pub fn RulePlanner.needs_of_theory(planner: RulePlanner, codes: Codes, rule: NormalRule, theory: NormalTheory) -> Vec<u32> {
+    let seen = Scoping {
+        is_global: Vec.filled<bool>(rule.variables.len(), false), uses: Vec.filled<u32>(rule.variables.len(), 0)
+    }
+    seen.see_theory(codes, rule, theory, false)
+    planner.globals_in(seen)
+}
+
+pub fn RulePlanner.globals_in(planner: RulePlanner, seen: Scoping) -> Vec<u32> {
+    let found: Vec<u32> = []
+    for variable in 0..seen.uses.len() {
+        if seen.uses[variable] > 0 && planner.scoping.is_global[variable] { found.push(variable.to_u32()) }
+    }
+    found
+}
+
+/// The planner for something within the rule: what the rule binds is there already.
+pub fn RulePlanner.inner(planner: RulePlanner, main: Planner) -> Planner {
+    let inner = Planner.new(main.bound.len())
+    inner.uses = planner.scoping.uses.clone()
+    for variable in 0..main.bound.len() { inner.bound[variable] = main.bound[variable] && planner.scoping.is_global[variable] }
+    inner
+}
+
+pub fn RulePlanner.plan_inner(
+    mut planner: RulePlanner, mut program: Program, mut relations: Vec<Relation>, rule: NormalRule, mut inner: Planner,
+    goals: Vec<Goal>, outputs: Vec<Term>, has_ranges: bool,
+) {
+    let conjunction = Conjunction.new(goals)
+    conjunction.has_ranges = has_ranges
+    conjunction.outer = rule.goals.clone()
+    let left = plan_goals(mut inner, mut program, rule.aggregates, mut relations, conjunction)
+    for index in left { planner.blame_goal(program.codes, inner.bound, rule, goals[index.to_u64()]) }
+    planner.output(mut inner, program.codes, outputs)
+}
+
+/// `main` has planned the rule's goals.
+pub fn RulePlanner.plan_sets(
+    mut planner: RulePlanner, mut program: Program, mut relations: Vec<Relation>, rule: NormalRule, main: Planner,
+    conjunction: Conjunction, mut result: RulePlan,
+) {
+    for index in 0..rule.goals.len() {
+        if result.rest.contains(index.to_u32()) || !conjunction.waiting.contains(index.to_u32()) { continue }
+        match rule.goals[index] {
+            .Aggregate(at) => {
+                let aggregate = rule.aggregates[at.to_u64()]
+                let set = planner.plan_set(mut program, mut relations, rule, main, aggregate.elements)
+                set.needs = conjunction.needs[index].clone()
+                for guard in 0..aggregate.guards.len() {
+                    set.is_assigned.push(main.assignments.contains(Assignment { goal: index.to_u32(), guard: guard.to_u32() }))
+                }
+                for guard in main.guards {
+                    if guard.goal == index.to_u32() { set.guards.push(guard.register) }
+                }
+                while result.aggregates.len() <= at.to_u64() { result.aggregates.push(SetPlan.empty()) }
+                result.aggregates[at.to_u64()] = move set
+            }
+            .Conditional(at) => {
+                while result.conditionals.len() <= at.to_u64() { result.conditionals.push(ConditionalPlan.empty()) }
+                let conditional = planner.plan_condition_literal(
+                    mut program, mut relations, rule, main, rule.conditionals[at.to_u64()]
+                )
+                conditional.needs = conjunction.needs[index].clone()
+                result.conditionals[at.to_u64()] = move conditional
+            }
+            .Theory(at) => {
+                while result.theories.len() <= at.to_u64() { result.theories.push(TheoryPlan.empty()) }
+                result.theories[at.to_u64()] = planner.plan_theory(mut program, mut relations, rule, main, rule.theories[at.to_u64()])
+            }
+            _ => ()
+        }
+    }
+}
+
+pub fn SetPlan.empty() -> SetPlan { SetPlan { elements: [], guards: [], is_assigned: [], needs: [] } }
+
+pub fn ConditionalPlan.empty() -> ConditionalPlan {
+    ConditionalPlan { variable_count: 0, condition: InnerPlan { plan: Plan.new(0) }, alternatives: [], needs: [], bound: [] }
+}
+
+pub fn RulePlanner.plan_set(
+    mut planner: RulePlanner, mut program: Program, mut relations: Vec<Relation>, rule: NormalRule, main: Planner,
+    elements: Vec<NormalElement>,
+) -> SetPlan {
+    let set = SetPlan.empty()
+    for element in elements {
+        let inner = planner.inner(main)
+        let outputs = element.tuple.clone()
+        let predicate: Option<u32> = .None
+        if element.atom is .Some(atom) {
+            predicate = .Some(atom.predicate)
+            for argument in atom.arguments { outputs.push(argument) }
+        }
+        planner.plan_inner(mut program, mut relations, rule, mut inner, element.goals, outputs, true)
+        let tuple_length = element.tuple.len().to_u32()
+        set.elements.push(InnerPlan { plan: move inner.plan, tuple_length, atom: predicate })
+    }
+    set
+}
+
+/// A conditional literal of a body. What the condition does not bind, the literal may: `p(X) : q` asks for some X.
+priv fn RulePlanner.plan_condition_literal(
+    mut planner: RulePlanner, mut program: Program, mut relations: Vec<Relation>, rule: NormalRule, main: Planner,
+    conditional: NormalConditional,
+) -> ConditionalPlan {
+    let nothing: Vec<DerivedAtom> = []
+    let planned = planner.plan_conditional(mut program, mut relations, rule, main, conditional.condition, nothing)
+    for goals in conditional.alternatives {
+        let inner = planner.inner(main)
+        inner.bound = planned.bound.clone()
+        planner.plan_inner(mut program, mut relations, rule, mut inner, goals, [], false)
+        planned.alternatives.push(InnerPlan { plan: move inner.plan })
+    }
+    planned
+}
+
+/// A condition, and what is evaluated for each of its instances.
+priv fn RulePlanner.plan_conditional(
+    mut planner: RulePlanner, mut program: Program, mut relations: Vec<Relation>, rule: NormalRule, main: Planner,
+    condition: Vec<Goal>, atoms: Vec<DerivedAtom>,
+) -> ConditionalPlan {
+    let outer = planner.inner(main)
+    planner.plan_inner(mut program, mut relations, rule, mut outer, condition, [], true)
+    let alternatives: Vec<InnerPlan> = []
+    for part in atoms {
+        let inner = planner.inner(main)
+        inner.bound = outer.bound.clone()
+        planner.plan_inner(mut program, mut relations, rule, mut inner, part.goals, part.atom.arguments, true)
+        alternatives.push(InnerPlan { plan: move inner.plan, atom: .Some(part.atom.predicate) })
+    }
+    ConditionalPlan {
+        variable_count: rule.variables.len().to_u32(), condition: InnerPlan { plan: move outer.plan }
+        alternatives: move alternatives, needs: [], bound: move outer.bound
+    }
+}
+
+pub fn RulePlanner.plan_head(
+    mut planner: RulePlanner, mut program: Program, mut relations: Vec<Relation>, rule: NormalRule, main: Planner,
+    mut result: RulePlan,
+) {
+    match rule.head {
+        .Choice(aggregate) | .Bounds(aggregate) => {
+            result.head = planner.plan_set(mut program, mut relations, rule, main, aggregate.elements)
+            result.head.needs = planner.needs_of_elements(program.codes, rule, aggregate.elements)
+            planner.blame_all(main.bound, result.head.needs)
+        }
+        .Disjunction(disjuncts) => {
+            let needs = planner.needs_of_elements(program.codes, rule, disjunct_elements(disjuncts))
+            planner.blame_all(main.bound, needs)
+            for disjunct in disjuncts {
+                let parts = disjunct.atoms
+                let planned = planner.plan_conditional(mut program, mut relations, rule, main, disjunct.condition, parts)
+                planned.needs = needs.clone()
+                result.disjuncts.push(move planned)
+            }
+        }
+        .Theory(theory) => result.head_theory = planner.plan_theory(mut program, mut relations, rule, main, theory)
+        _ => ()
+    }
+}

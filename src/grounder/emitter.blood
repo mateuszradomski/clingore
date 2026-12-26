@@ -1,0 +1,187 @@
+/// Writes ground rules into the `Step`, and makes atoms for what a rule cannot say directly. Every such atom is determined by
+/// the atoms of the program, else answers would repeat.
+///
+/// Literals are single words here: twice the atom, plus 1 when negated, `NO_LITERAL` and `FALSE_LITERAL`.
+namespace clingore.grounder
+
+pub struct Emitter {
+    pub atom_count: u32 = 0
+    /// Conjunctions and disjunctions that have an atom in this step, so that equal ones share it.
+    priv known: Collector
+    priv known_atoms: Vec<u32>
+    /// Those of `known` whose atom also implies its definition.
+    priv is_exact: Set<u32>
+    /// Atoms of earlier steps go up to here.
+    pub old_atom_max: u32 = 0
+    /// Atoms of earlier steps with rules in this one: they were external.
+    pub reopened: Set<u32>
+    priv body: Vec<clingore.program.Literal>
+}
+
+pub fn Emitter.new() -> Emitter { Emitter { known: Collector.new(), known_atoms: [], is_exact: Set.new(), reopened: Set.new(), body: [] } }
+
+/// Rules for an atom have to be in one step, so the next step starts without these.
+pub fn Emitter.start_step(mut emitter: Emitter) {
+    emitter.known.clear()
+    emitter.known_atoms.clear()
+    emitter.is_exact.clear()
+    emitter.reopened.clear()
+    emitter.old_atom_max = emitter.atom_count
+}
+
+/// Whether an earlier step has the last word on the atom, so that this one can only ask for it.
+pub fn Emitter.is_decided(emitter: Emitter, atom: u32) -> bool {
+    atom <= emitter.old_atom_max && !emitter.reopened.contains(atom)
+}
+
+/// Which definition an atom has among `known`, or `NOTHING`.
+priv fn Emitter.definition_of(emitter: Emitter, atom: u32) -> u32 {
+    // Atoms get rising numbers, so this list is sorted.
+    let low: u64 = 0
+    let high = emitter.known_atoms.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if emitter.known_atoms[middle] < atom { low = middle + 1 } else { high = middle }
+    }
+    if low < emitter.known_atoms.len() && emitter.known_atoms[low] == atom { low.to_u32() } else { NOTHING }
+}
+
+/// Lets an atom that stands for a conjunction or a disjunction imply it. In an answer it does anyway, but the check for a
+/// smaller set could keep the atom and give up what it stands for.
+pub fn Emitter.make_exact(mut emitter: Emitter, mut step: clingore.program.Step, atom: u32) {
+    let pending: Vec<u32> = [atom]
+    while pending.try_pop() is .Some(next) {
+        let entry = emitter.definition_of(next)
+        if entry == NOTHING || !emitter.is_exact.insert(entry) { continue }
+        let parts = emitter.known.key(entry).to_vec()
+        let is_conjunction = parts[0] == CONJUNCTION
+        let head: Vec<u32> = []
+        let body: Vec<u32> = [next << 1]
+        for index in 1..parts.len() {
+            let part = parts[index]
+            if part & 1 == 0 {
+                // What an earlier step has decided does not get smaller.
+                if emitter.is_decided(part >> 1) {
+                    if !is_conjunction { body.push(emitter.negated(mut step, part)) }
+                    continue
+                }
+                pending.push(part >> 1)
+                head.push(part >> 1)
+                if is_conjunction { emitter.rule(mut step, part >> 1, [next << 1]) }
+            } else if !is_conjunction {
+                body.push(emitter.negated(mut step, part))
+            }
+        }
+        if !is_conjunction { emitter.rule_with(mut step, .Disjunction, head, body) }
+    }
+}
+
+pub fn Emitter.fresh_atom(mut emitter: Emitter) -> u32 {
+    emitter.atom_count += 1
+    assert emitter.atom_count <= clingore.program.ATOM_MAX
+    emitter.atom_count
+}
+
+@inline
+pub fn as_literal(literal: u32) -> clingore.program.Literal {
+    assert literal > FALSE_LITERAL
+    if literal & 1 == 1 {
+        clingore.program.Literal.negative(literal >> 1)
+    } else {
+        clingore.program.Literal.positive(literal >> 1)
+    }
+}
+
+/// `head :- body.`, for an atom or, with `NO_LITERAL`, for none. Literals that always hold are left out.
+@inline
+pub fn Emitter.rule(mut emitter: Emitter, mut step: clingore.program.Step, head: u32, body: [u32]) {
+    let atoms: [u32; 1] = [head]
+    emitter.rule_with(mut step, .Disjunction, if head == NO_LITERAL { atoms[0..0] } else { atoms[0..1] }, body)
+}
+
+pub fn Emitter.rule_with(
+    mut emitter: Emitter, mut step: clingore.program.Step, kind: clingore.program.HeadKind, head: [u32], body: [u32],
+) {
+    emitter.body.clear()
+    for literal in body {
+        if literal == FALSE_LITERAL { return }
+        if literal != NO_LITERAL { emitter.body.push(as_literal(literal)) }
+    }
+    step.add_rule(kind, head, emitter.body)
+}
+
+/// What tells a conjunction from a disjunction in `known`.
+priv const CONJUNCTION: u32 = 0
+priv const DISJUNCTION: u32 = 1
+
+/// A literal that holds when all of these hold. Sorts them.
+pub fn Emitter.conjunction(mut emitter: Emitter, mut step: clingore.program.Step, literals: Vec<u32>) -> u32 {
+    let parts = distinct_literals(literals, NO_LITERAL)
+    if parts.len() == 0 { return NO_LITERAL }
+    if has_word(parts, FALSE_LITERAL) { return FALSE_LITERAL }
+    if parts.len() == 1 { return parts[0] }
+    let atom = emitter.named(CONJUNCTION, parts)
+    if atom.is_new { emitter.rule(mut step, atom.number, parts) }
+    atom.number << 1
+}
+
+/// A literal that holds when one of these holds.
+pub fn Emitter.disjunction(mut emitter: Emitter, mut step: clingore.program.Step, literals: Vec<u32>) -> u32 {
+    let parts = distinct_literals(literals, FALSE_LITERAL)
+    if parts.len() == 0 { return FALSE_LITERAL }
+    if has_word(parts, NO_LITERAL) { return NO_LITERAL }
+    if parts.len() == 1 { return parts[0] }
+    let atom = emitter.named(DISJUNCTION, parts)
+    if atom.is_new {
+        for index in 0..parts.len() { emitter.rule(mut step, atom.number, parts.view_of()[index..index + 1]) }
+    }
+    atom.number << 1
+}
+
+/// `not literal`, for a literal that may be negated already.
+pub fn Emitter.negated(mut emitter: Emitter, mut step: clingore.program.Step, literal: u32) -> u32 {
+    if literal == NO_LITERAL { return FALSE_LITERAL }
+    if literal == FALSE_LITERAL { return NO_LITERAL }
+    if literal & 1 == 0 { return literal | 1 }
+    let parts: Vec<u32> = [literal]
+    let atom = emitter.named(CONJUNCTION, parts)
+    if atom.is_new { emitter.rule(mut step, atom.number, parts) }
+    atom.number << 1 | 1
+}
+
+/// `not not literal`
+pub fn Emitter.doubly_negated(mut emitter: Emitter, mut step: clingore.program.Step, literal: u32) -> u32 {
+    if literal <= FALSE_LITERAL || literal & 1 == 1 { return literal }
+    emitter.negated(mut step, literal | 1)
+}
+
+@derive(Copy)
+priv struct NamedAtom {
+    number: u32
+    is_new: bool
+}
+
+priv fn Emitter.named(mut emitter: Emitter, kind: u32, parts: Vec<u32>) -> NamedAtom {
+    let key: Vec<u32> = [kind]
+    for part in parts { key.push(part) }
+    let entry = emitter.known.entry(key)
+    if entry.to_u64() < emitter.known_atoms.len() {
+        return NamedAtom { number: emitter.known_atoms[entry.to_u64()], is_new: false }
+    }
+    assert entry.to_u64() == emitter.known_atoms.len()
+    let number = emitter.fresh_atom()
+    emitter.known_atoms.push(number)
+    NamedAtom { number, is_new: true }
+}
+
+/// Sorted, each once, and without the one that adds nothing.
+priv fn distinct_literals(literals: Vec<u32>, neutral: u32) -> Vec<u32> {
+    let sorted = literals.clone()
+    sorted.sort_unstable()
+    let distinct: Vec<u32> = []
+    for literal in sorted {
+        if literal == neutral { continue }
+        if distinct.len() == 0 || distinct[distinct.len() - 1] != literal { distinct.push(literal) }
+    }
+    distinct
+}

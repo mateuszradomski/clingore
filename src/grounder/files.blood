@@ -1,0 +1,25 @@
+/// How the grounder gets at files: `#include` is only understood while parsing, so it cannot be told all of them before.
+namespace clingore.grounder
+
+pub struct Unreadable {
+    pub path: str
+}
+
+pub service SourceFiles {
+    /// The bytes of the file. The path is as written in the program or on the command line, `including` is the file
+    /// with the `#include`, or "". The layer decides where to look, and `path` of the answer tells one file from another.
+    fn read(path: str, including: str) -> SourceFile fails { Unreadable };
+}
+
+pub struct SourceFile {
+    pub path: str
+    pub text: std.bytes.Bytes
+}
+
+/// Files that are given in memory: for WebAssembly and tests.
+pub layer SourceFiles.Memory(files: Map<str, str>): SourceFiles {
+    fn read(path: str, including: str) -> SourceFile fails { Unreadable } {
+        let .Some(text) = files.lookup(path) else { fail Unreadable { path: path.clone() } }
+        SourceFile { path: path.clone(), text: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+    }
+}

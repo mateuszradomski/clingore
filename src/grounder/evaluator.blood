@@ -1,0 +1,385 @@
+/// Evaluates what a plan leaves to its caller: aggregates, conditional literals and negated atoms that may still come.
+namespace clingore.grounder
+
+/// How sure the predicates within a set are.
+@derive(Copy, Eq)
+pub enum Certainty {
+    /// All of them are complete, and none depends on the rule's head.
+    Complete
+    /// Complete, but some depend on the rule's head.
+    Recursive
+    /// More atoms may come. Nothing is written, it is only asked what may hold.
+    Growing
+}
+
+/// Stands for any literal while nothing is written.
+pub const SOME_LITERAL: u32 = 2
+
+/// One value that an aggregate can have, and the literals that say so.
+@derive(Copy)
+pub struct Solution {
+    pub value: u32 = 0
+    pub first: u32 = NO_LITERAL
+    pub second: u32 = NO_LITERAL
+    /// The literals are only found when it is the solution's turn: a sum can have a million values with a rule each.
+    /// Until then, `second` is the next value that the aggregate can have, or `UNDEFINED`.
+    pub is_open: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Solved {
+    Holds
+    Fails
+    /// The work is used up within a set. Ask again.
+    Paused
+}
+
+/// An aggregate can have millions of tuples, so the work may be used up within each of these.
+@derive(Copy, Eq)
+pub enum AggregateStage { Idle, Collecting, Measuring, Reaching }
+
+pub struct Evaluator {
+    /// For the elements of sets. The rule itself runs in another one.
+    pub inner: Frame
+    /// For the literal of a conditional literal.
+    pub innermost: Frame
+    pub tuples: Collector
+    /// Of all special operations that the rule is within. Each goes on from its `Frame.cursors`.
+    pub solutions: Vec<Solution>
+    /// Of the aggregates with open solutions, the innermost one last.
+    pub measures: Vec<Measure>
+    pub remembered: Remembered
+    /// Where `next_in_set` is.
+    pub element: u64 = 0
+    priv is_in_set: bool = false
+    /// Items of the rules that sums needed, and what it took to find their values.
+    pub written_items: u64 = 0
+    /// How far the aggregate has come whose tuples are collected.
+    pub stage: AggregateStage = .Idle
+    /// The tuples that the last one of `measures` has.
+    pub measured_count: u32 = 0
+    /// The values of the last one of `measures`.
+    pub reach: Reach
+    priv is_element_started: bool = false
+    /// Atoms of the head's set that have no condition.
+    pub free: Vec<u32>
+    /// The rule's body as one literal, once the head's set has needed it.
+    pub shared: Vec<u32>
+    pub key: Vec<u32>
+    pub condition: Vec<u32>
+    /// `Certainty` of the sets of the rule that runs.
+    pub certainty: Certainty = .Complete
+}
+
+pub fn Evaluator.new() -> Evaluator {
+    Evaluator { inner: Frame.new(), innermost: Frame.new(), tuples: Collector.new(), solutions: [], measures: [], remembered: Remembered.new(), reach: Reach.empty(), free: [], shared: [], key: [], condition: [] }
+}
+
+/// Prepares to run a plan within a rule.
+pub fn start_inner(mut inner: Frame, mut ground: Ground, plan: Plan, outer: Frame, variables: [u32]) {
+    ground.extend_indices(plan)
+    inner.start(plan)
+    for variable in variables { inner.registers[variable.to_u64()] = outer.registers[variable.to_u64()] }
+}
+
+/// The next match of a plan without aggregates in it. False when there is none.
+pub fn next_match(mut frame: Frame, mut ground: Ground, plan: Plan, mut step: clingore.program.Step) -> bool {
+    next_within(mut frame, mut ground, plan, std.u64.MAX, mut step) is .Match
+}
+
+/// As `next_match`, but it also ends when the work is used up.
+priv fn next_within(
+    mut frame: Frame, mut ground: Ground, plan: Plan, work_max: u64, mut step: clingore.program.Step,
+) -> Outcome {
+    while true {
+        match frame.run(plan, ground.relations, mut ground.program.symbols, work_max) {
+            .Match => return .Match
+            .Finished => return .Finished
+            .Paused => return .Paused
+            .Special => {
+                let .Open { relation, is_double, keys } = plan.operations[frame.position.to_u64()] else {
+                    assert false
+                    return .Finished
+                }
+                let holds = ground.decide_open(mut frame, relation, is_double, plan.list(keys), mut step)
+                frame.resume(holds)
+            }
+        }
+    }
+    .Finished
+}
+
+/// The literals of the match that a plan has found. The same literal may be there twice.
+@inline
+pub fn collect_literals(frame: Frame, plan: Plan, mut literals: Vec<u32>) {
+    for operation in plan.literals {
+        let first = frame.literals[operation.to_u64()]
+        let second = frame.second_literals[operation.to_u64()]
+        if first != NO_LITERAL { literals.push(first) }
+        if second != NO_LITERAL { literals.push(second) }
+    }
+}
+
+/// Rows and tuples that sets and conditions took since the last call. One match of a rule can have any number of them, so
+/// they have to count, or a portion of the work would never end.
+pub fn Evaluator.take_work(mut evaluator: Evaluator) -> u64 {
+    let work = evaluator.inner.work + evaluator.innermost.work + evaluator.tuples.len().to_u64() + evaluator.written_items
+    evaluator.inner.work = 0
+    evaluator.innermost.work = 0
+    evaluator.written_items = 0
+    work
+}
+
+/// The next match within the elements of a set, for the registers of `outer`: it is in `inner`, and `element` says whose
+/// it is. After `Paused`, call it again.
+pub fn Evaluator.next_in_set(
+    mut evaluator: Evaluator, mut ground: Ground, outer: Frame, set: SetPlan, work_max: u64, mut step: clingore.program.Step,
+) -> Outcome {
+    if !evaluator.is_in_set {
+        evaluator.element = 0
+        evaluator.is_in_set = true
+        evaluator.is_element_started = false
+    }
+    while evaluator.element < set.elements.len() {
+        if evaluator.inner.work >= work_max { return .Paused }
+        let plan = set.elements[evaluator.element].plan
+        if !evaluator.is_element_started { start_inner(mut evaluator.inner, mut ground, plan, outer, set.needs) }
+        evaluator.is_element_started = true
+        let outcome = next_within(mut evaluator.inner, mut ground, plan, work_max, mut step)
+        if !(outcome is .Finished) { return outcome }
+        evaluator.element += 1
+        evaluator.is_element_started = false
+    }
+    evaluator.is_in_set = false
+    .Finished
+}
+
+/// Collects the elements of a set for the registers of `outer`, and adds what they contribute as the last one of `measures`.
+/// False when the work is used up before the end: call it again.
+pub fn Evaluator.measure_set(
+    mut evaluator: Evaluator, mut ground: Ground, outer: Frame, set: SetPlan, function: AggregateFunction, work_max: u64,
+    mut step: clingore.program.Step,
+) -> bool {
+    assert !(evaluator.stage is .Reaching)
+    if evaluator.stage is .Idle {
+        evaluator.tuples.clear()
+        evaluator.stage = .Collecting
+    }
+    while evaluator.stage is .Collecting {
+        match evaluator.next_in_set(mut ground, outer, set, work_max, mut step) {
+            .Match => evaluator.add_tuple(ground, set.elements[evaluator.element], function)
+            .Paused => return false
+            _ => {
+                evaluator.stage = .Measuring
+                evaluator.measured_count = 0
+                evaluator.measures.push(Measure.new(function))
+            }
+        }
+    }
+    if !evaluator.measure_tuples(mut ground, work_max, mut step) { return false }
+    evaluator.stage = .Idle
+    true
+}
+
+/// The tuple of the match that `inner` has found.
+priv fn Evaluator.add_tuple(mut evaluator: Evaluator, ground: Ground, element: InnerPlan, function: AggregateFunction) {
+    evaluator.key.clear()
+    for output in element.plan.outputs { evaluator.key.push(evaluator.inner.registers[output.to_u64()]) }
+    if !ground.program.symbols.counts(function, evaluator.key) {
+        evaluator.inner.has_undefined = evaluator.inner.has_undefined || !(function is .SumPlus)
+        return
+    }
+    evaluator.condition.clear()
+    collect_literals(evaluator.inner, element.plan, mut evaluator.condition)
+    let entry = evaluator.tuples.entry(evaluator.key)
+    evaluator.tuples.add_condition(entry, evaluator.condition)
+}
+
+/// Whether a tuple means anything to the function.
+priv fn Symbols.counts(symbols: Symbols, function: AggregateFunction, tuple: [u32]) -> bool {
+    match function {
+        .Count => true
+        .Minimum | .Maximum => tuple.len() > 0
+        .Sum => tuple.len() > 0 && symbols.number_of(tuple[0]) is .Some(_)
+        .SumPlus => tuple.len() > 0 && symbols.number_of(tuple[0]) is .Some(weight) && weight > 0
+    }
+}
+
+/// Before another rule or match.
+pub fn Evaluator.forget(mut evaluator: Evaluator) {
+    assert !evaluator.is_in_set
+    assert evaluator.stage is .Idle
+    evaluator.solutions.clear()
+    evaluator.measures.clear()
+}
+
+/// Goes on with a special operation: to its first solution, or to the next one.
+pub fn Evaluator.solve(
+    mut evaluator: Evaluator, mut ground: Ground, mut frame: Frame, plan: RulePlan, rule: NormalRule, work_max: u64,
+    mut step: clingore.program.Step,
+) -> Solved {
+    let position = frame.position.to_u64()
+    if plan.plan.operations[position] is .Open { relation, is_double, keys } {
+        let holds = ground.decide_open(mut frame, relation, is_double, plan.plan.list(keys), mut step)
+        return if holds { .Holds } else { .Fails }
+    }
+    let .Special { goal } = plan.plan.operations[position] else {
+        assert false
+        return .Fails
+    }
+    if frame.is_entering() {
+        let start = evaluator.solutions.len().to_u32()
+        if !(evaluator.stage is .Idle) || !evaluator.remembered.recall(frame, rule, plan, goal, mut evaluator.solutions) {
+            if !evaluator.find_solutions(mut ground, frame, plan, rule, goal, work_max, mut step) { return .Paused }
+            evaluator.remembered.keep(frame, rule, plan, goal, evaluator.solutions, start.to_u64())
+        }
+        frame.cursors[position] = start
+        frame.counts[position] = start
+    }
+    let .Some(solution) = evaluator.next_solution(mut ground, mut frame, mut step) else { return .Fails }
+    frame.literals[position] = solution.first
+    frame.second_literals[position] = solution.second
+    if rule.goals[goal.to_u64()] is .Aggregate(at) {
+        let set = plan.aggregates[at.to_u64()]
+        for index in 0..set.guards.len() {
+            if set.is_assigned[index] { frame.registers[set.guards[index].to_u64()] = solution.value }
+        }
+    }
+    .Holds
+}
+
+/// Of the operation that the frame is at.
+priv fn Evaluator.next_solution(
+    mut evaluator: Evaluator, mut ground: Ground, mut frame: Frame, mut step: clingore.program.Step,
+) -> Option<Solution> {
+    let position = frame.position.to_u64()
+    while frame.cursors[position].to_u64() < evaluator.solutions.len() {
+        let solution = evaluator.solutions[frame.cursors[position].to_u64()]
+        frame.cursors[position] += 1
+        if !solution.is_open { return .Some(solution) }
+        if evaluator.open(mut ground, solution, mut step) is .Some(opened) { return .Some(opened) }
+    }
+    let start = frame.counts[position].to_u64()
+    if start < evaluator.solutions.len() && evaluator.solutions[start].is_open { evaluator.measures.truncate(evaluator.measures.len() - 1) }
+    evaluator.solutions.truncate(start)
+    .None
+}
+
+/// Finds the literals of a solution of the last measure. None if the aggregate never has the value.
+priv fn Evaluator.open(
+    mut evaluator: Evaluator, mut ground: Ground, solution: Solution, mut step: clingore.program.Step,
+) -> Option<Solution> {
+    assert solution.is_open
+    let innermost = evaluator.measures.len() - 1
+    let is_recursive = evaluator.certainty is .Recursive
+    evaluator.written_items += evaluator.measures[innermost].items.len()
+    let found = evaluator.measures[innermost].at_value(mut ground, solution.value, solution.second, is_recursive, mut step)
+    if found.first == FALSE_LITERAL || found.second == FALSE_LITERAL { return .None }
+    .Some(Solution { value: solution.value, first: found.first, second: found.second })
+}
+
+/// Opens all solutions from `first` on, so that the last measure is not needed any more.
+pub fn Evaluator.close_solutions(mut evaluator: Evaluator, mut ground: Ground, first: u64, mut step: clingore.program.Step) {
+    let kept = first
+    for index in first..evaluator.solutions.len() {
+        let .Some(opened) = evaluator.open(mut ground, evaluator.solutions[index], mut step) else { continue }
+        evaluator.solutions[kept] = opened
+        kept += 1
+    }
+    evaluator.solutions.truncate(kept)
+    evaluator.measures.truncate(evaluator.measures.len() - 1)
+}
+
+/// False when the work is used up before the end: call it again.
+priv fn Evaluator.find_solutions(
+    mut evaluator: Evaluator, mut ground: Ground, frame: Frame, plan: RulePlan, rule: NormalRule, goal: u32,
+    work_max: u64, mut step: clingore.program.Step,
+) -> bool {
+    match rule.goals[goal.to_u64()] {
+        .Aggregate(at) => {
+            let aggregate = rule.aggregates[at.to_u64()]
+            let set = plan.aggregates[at.to_u64()]
+            if !(evaluator.stage is .Reaching) {
+                if !evaluator.measure_set(mut ground, frame, set, aggregate.function, work_max, mut step) { return false }
+            }
+            if set.is_assigned.contains(true) {
+                return evaluator.push_assigned(mut ground, frame, set, aggregate, work_max, mut step)
+            }
+            evaluator.push_aggregate(mut ground, frame, set, aggregate, mut step)
+        }
+        .Conditional(at) => {
+            let literal = evaluator.condition_literal(mut ground, frame, plan.conditionals[at.to_u64()], mut step)
+            if literal != FALSE_LITERAL { evaluator.solutions.push(Solution { first: literal }) }
+        }
+        .Theory(at) => {
+            let theory = rule.theories[at.to_u64()]
+            if evaluator.certainty is .Growing {
+                evaluator.solutions.push(Solution { first: SOME_LITERAL })
+                return true
+            }
+            let atom = evaluator.theory_atom(mut ground, frame, plan.theories[at.to_u64()], theory, mut step)
+            if atom == NOTHING { return true }
+            let literal = match theory.negation {
+                .None => atom << 1
+                .Single => atom << 1 | 1
+                .Double => ground.emitter.doubly_negated(mut step, atom << 1)
+            }
+            evaluator.solutions.push(Solution { first: literal })
+        }
+        _ => assert false
+    }
+    true
+}
+
+/// Prepares to run what belongs to the instance of a condition that `inner` has found.
+pub fn Evaluator.start_alternative(
+    mut evaluator: Evaluator, mut ground: Ground, outer: Frame, conditional: ConditionalPlan, plan: Plan,
+) {
+    ground.extend_indices(plan)
+    evaluator.innermost.start(plan)
+    for variable in 0..conditional.variable_count.to_u64() {
+        evaluator.innermost.registers[variable] = evaluator.inner.registers[variable]
+    }
+    for variable in conditional.needs {
+        evaluator.innermost.registers[variable.to_u64()] = outer.registers[variable.to_u64()]
+    }
+}
+
+/// `literal : condition` holds when each instance of the condition fails, or has the literal.
+priv fn Evaluator.condition_literal(
+    mut evaluator: Evaluator, mut ground: Ground, outer: Frame, plan: ConditionalPlan, mut step: clingore.program.Step,
+) -> u32 {
+    let all: Vec<u32> = []
+    start_inner(mut evaluator.inner, mut ground, plan.condition.plan, outer, plan.needs)
+    while next_match(mut evaluator.inner, mut ground, plan.condition.plan, mut step) {
+        let condition: Vec<u32> = []
+        collect_literals(evaluator.inner, plan.condition.plan, mut condition)
+        let ways: Vec<u32> = []
+        for alternative in plan.alternatives {
+            evaluator.start_alternative(mut ground, outer, plan, alternative.plan)
+            while next_match(mut evaluator.innermost, mut ground, alternative.plan, mut step) {
+                let way: Vec<u32> = []
+                collect_literals(evaluator.innermost, alternative.plan, mut way)
+                ways.push(if evaluator.certainty is .Growing && way.len() > 0 {
+                    SOME_LITERAL
+                } else {
+                    ground.emitter.conjunction(mut step, way)
+                })
+            }
+        }
+        if ways.contains(NO_LITERAL) { continue }
+        if evaluator.certainty is .Growing {
+            // It is asked again when there are more atoms.
+            if ways.len() == 0 && condition.len() == 0 { return FALSE_LITERAL }
+            continue
+        }
+        let holds = ground.emitter.disjunction(mut step, ways)
+        let required = ground.emitter.conjunction(mut step, condition)
+        let literal = ground.emitter.implication(mut step, required, holds, evaluator.certainty is .Recursive)
+        if literal == FALSE_LITERAL { return FALSE_LITERAL }
+        all.push(literal)
+    }
+    // While the condition may still get instances, it is not certain.
+    if evaluator.certainty is .Growing { return SOME_LITERAL }
+    ground.emitter.conjunction(mut step, all)
+}

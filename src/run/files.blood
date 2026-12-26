@@ -1,0 +1,44 @@
+/// Where programs come from: files on the disk, and what was read before the grounder asked for it.
+namespace clingore.run
+
+/// Relative to the working directory, then, for an `#include`, to the file that has it.
+pub layer clingore.grounder.SourceFiles.Disk: clingore.grounder.SourceFiles needs { std.sys.Fs } {
+    fn read(path: str, including: str) -> clingore.grounder.SourceFile fails { clingore.grounder.Unreadable } {
+        let candidates: Vec<str> = [path.clone()]
+        if !including.is_empty() {
+            // Without a directory it is in the working directory, which comes first anyway.
+            if (try std.path.parent(including)).ok() is .Some(directory) { candidates.push(std.path.join(directory, path)) }
+        }
+        for candidate in candidates {
+            let text = std.bytes.Bytes.new()
+            let is_read = try {
+                std.sys.Fs.read_into(candidate, mut text)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if is_read { return clingore.grounder.SourceFile { path: identity_of(candidate), text: move text } }
+        }
+        fail clingore.grounder.Unreadable { path: path.clone() }
+    }
+}
+
+/// One text for all ways to write a path, and one that a human recognizes: relative if it is below the working
+/// directory. A pipe has no such name, so it keeps the one it was given.
+priv fn identity_of(path: str) -> str needs { std.sys.Fs } {
+    try {
+        let resolved = std.sys.Fs.resolve(path)?
+        if !std.sys.Fs.exists(resolved)? { return path.clone() }
+        let root = "${std.sys.Fs.resolve(".")?}/"
+        if resolved.starts_with(root) { resolved[root.len()..].clone() } else { resolved.clone() }
+    } catch { std.sys.IoError { .. } => path.clone() }
+}
+
+/// The first file is read before the grounder exists, to see whether it is `aspif`. It may be a pipe, which cannot be
+/// read twice, so the grounder gets this copy when it asks.
+layer clingore.grounder.SourceFiles.Ahead(
+    move path: str, move file: clingore.grounder.SourceFile
+): clingore.grounder.SourceFiles needs { clingore.grounder.SourceFiles } {
+    fn read(wanted: str, including: str) -> clingore.grounder.SourceFile fails { clingore.grounder.Unreadable } {
+        if including.is_empty() && wanted == path { return file.clone() }
+        clingore.grounder.SourceFiles.read(wanted, including)?
+    }
+}

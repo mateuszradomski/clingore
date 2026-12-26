@@ -1,0 +1,129 @@
+/// The costs of an answer as sums of the search, and limits on them. A limit is one literal that is assumed while it counts,
+/// so what is learnt under it stays true without it.
+namespace clingore.solver
+
+/// One priority. Negative weights were turned over: `offset + sum` is the cost.
+@derive(Copy)
+priv struct CostSum {
+    sum: u32
+    offset: i64
+    /// How many costs of the program it was made of. More of them make a new sum.
+    cost_count: u64
+}
+
+pub struct Objective {
+    /// By priority.
+    priv sums: Vec<CostSum>
+    /// The limit that is assumed.
+    pub limit: Option<u32>
+    /// It is a variable of its own, not the literal of a bound.
+    priv is_limit_own: bool
+}
+
+/// Costs beyond this are as good as none, and leave room for adding.
+priv const COST_MAX: i64 = 1 << 62
+
+pub fn Objective.new() -> Objective { Objective { sums: [], limit: .None, is_limit_own: false } }
+
+/// Makes the sums anew where a step has added costs. On level 0.
+pub fn Objective.prepare(mut objective: Objective, mut search: Search, program: Program) {
+    // A new priority may stand before the ones that are known, so all of them are compared.
+    let sums: Vec<CostSum> = []
+    for index in 0..program.priorities.len() {
+        let count = program.priorities[index].costs.len()
+        let is_known = objective.sums.len() == program.priorities.len() && objective.sums[index].cost_count == count
+        sums.push(if is_known { objective.sums[index] } else { make_cost_sum(mut search, program.priorities[index].costs) })
+    }
+    objective.sums = move sums
+}
+
+priv fn make_cost_sum(mut search: Search, costs: [Cost]) -> CostSum {
+    let sorted: Vec<Cost> = []
+    let offset: i64 = 0
+    for cost in costs {
+        // On the positive literal of its variable: a cost of the other one is the same as a discount.
+        if cost.literal & 1 == 0 {
+            sorted.push(cost)
+        } else {
+            offset += cost.weight
+            sorted.push(Cost { literal: cost.literal ^ 1, weight: 0 - cost.weight })
+        }
+    }
+    sorted.sort_by { a, b => a.literal.cmp(b.literal) }
+    let entries: Vec<SumEntry> = []
+    let index: u64 = 0
+    while index < sorted.len() {
+        let literal = sorted[index].literal
+        let weight: i64 = 0
+        while index < sorted.len() && sorted[index].literal == literal {
+            weight += sorted[index].weight
+            index += 1
+        }
+        if weight < 0 {
+            offset += weight
+            weight = 0 - weight
+            literal = literal ^ 1
+        }
+        while weight > 0 {
+            let part = std.num.min(weight, std.u32.MAX.to_i64())
+            entries.push(SumEntry { literal, weight: part.to_u32() })
+            weight -= part
+        }
+    }
+    CostSum { sum: search.add_sum(entries), offset, cost_count: costs.len() }
+}
+
+/// Decisions try the cheap side first.
+pub fn Objective.prefer_cheap(objective: Objective, mut search: Search) {
+    for item in objective.sums {
+        let record = search.sums[item.sum.to_u64()]
+        for index in record.entries_start..record.entries_end {
+            let literal = search.sum_entries[index.to_u64()].literal
+            search.phases[(literal >> 1).to_u64()] = literal ^ 1
+        }
+    }
+}
+
+/// From now on only answers whose costs come before `costs` in the lexicographic order, or are equal unless `is_strict`.
+/// Priorities behind the last of `costs` do not count. On level 0, before `settle`.
+pub fn Objective.restrict(mut objective: Objective, mut search: Search, costs: [i64], is_strict: bool) {
+    objective.release(mut search)
+    let count = std.num.min(costs.len(), objective.sums.len())
+    if count == 0 { return }
+    if count == 1 {
+        let bound = if is_strict { costs[0] } else { costs[0] + 1 }
+        objective.limit = .Some(objective.reaches(mut search, 0, bound) ^ 1)
+        objective.is_limit_own = false
+        return
+    }
+    let limit = search.add_variable()
+    // Equal in all priorities so far, as negations.
+    let clause: Vec<u32> = [limit ^ 1]
+    for index in 0..count {
+        clause.push(objective.reaches(mut search, index, costs[index] + 1) ^ 1)
+        search.add_clause(clause)
+        clause.truncate(clause.len() - 1)
+        clause.push(objective.reaches(mut search, index, costs[index]) ^ 1)
+    }
+    if is_strict { search.add_clause(clause) }
+    objective.limit = .Some(limit)
+    objective.is_limit_own = true
+}
+
+/// The limit does not count any more.
+pub fn Objective.release(mut objective: Objective, mut search: Search) {
+    if objective.limit is .Some(limit) {
+        if objective.is_limit_own { search.add_clause([limit ^ 1]) }
+    }
+    objective.limit = .None
+}
+
+/// The literal for: the cost is at least `cost`.
+pub fn Objective.reaches(objective: Objective, mut search: Search, index: u64, cost: i64) -> u32 {
+    let record = objective.sums[index]
+    let literal = search.add_variable()
+    let bound = std.num.clamp(cost, 0 - COST_MAX, COST_MAX) - record.offset
+    let found = search.add_bound(record.sum, bound, literal)
+    if found != literal { search.add_equality(found, literal) }
+    literal
+}

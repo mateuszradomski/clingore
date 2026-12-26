@@ -1,0 +1,199 @@
+/// The order in which predicates are computed: whatever a rule looks at comes first, as far as recursion allows.
+namespace clingore.grounder
+
+/// A directed graph, as lists of the nodes that each node points to.
+pub struct Graph {
+    priv starts: Vec<u32>
+    priv targets: Vec<u32>
+}
+
+@derive(Copy)
+pub struct Edge {
+    pub source: u32
+    pub target: u32
+}
+
+pub fn Graph.new(node_count: u64, edges: Vec<Edge>) -> Graph {
+    let starts = Vec.filled<u32>(node_count + 1, 0)
+    for edge in edges { starts[edge.source.to_u64() + 1] += 1 }
+    for node in 0..node_count { starts[node + 1] += starts[node] }
+    let free = starts.clone()
+    let targets = Vec.filled<u32>(edges.len(), 0)
+    for edge in edges {
+        let at = free[edge.source.to_u64()]
+        targets[at.to_u64()] = edge.target
+        free[edge.source.to_u64()] = at + 1
+    }
+    Graph { starts: move starts, targets: move targets }
+}
+
+@derive(Copy)
+priv struct Visit {
+    node: u32
+    /// Of `targets`: the next one to look at.
+    next: u32
+}
+
+/// The number of the component of each node. A component gets its number after all those that it points to. This is
+/// Tarjan's algorithm with a stack of its own.
+pub fn Graph.components(graph: Graph) -> Vec<u32> {
+    let node_count = graph.starts.len() - 1
+    let component = Vec.filled<u32>(node_count, NOTHING)
+    let order = Vec.filled<u32>(node_count, NOTHING)
+    let lowest = Vec.filled<u32>(node_count, NOTHING)
+    let open: Vec<u32> = []
+    let visits: Vec<Visit> = []
+    let seen_count: u32 = 0
+    let component_count: u32 = 0
+    for root in 0..node_count {
+        if order[root] != NOTHING { continue }
+        visits.push(Visit { node: root.to_u32(), next: graph.starts[root] })
+        while visits.len() > 0 {
+            let top = visits.len() - 1
+            let node = visits[top].node.to_u64()
+            if order[node] == NOTHING {
+                order[node] = seen_count
+                lowest[node] = seen_count
+                seen_count += 1
+                open.push(node.to_u32())
+            }
+            if visits[top].next < graph.starts[node + 1] {
+                let target = graph.targets[visits[top].next.to_u64()].to_u64()
+                visits[top].next += 1
+                if order[target] == NOTHING {
+                    visits.push(Visit { node: target.to_u32(), next: graph.starts[target] })
+                } else if component[target] == NOTHING {
+                    lowest[node] = std.num.min(lowest[node], order[target])
+                }
+                continue
+            }
+            visits.truncate(top)
+            if top > 0 {
+                let parent = visits[top - 1].node.to_u64()
+                lowest[parent] = std.num.min(lowest[parent], lowest[node])
+            }
+            if lowest[node] != order[node] { continue }
+            while component[node] == NOTHING {
+                let member = open[open.len() - 1]
+                open.truncate(open.len() - 1)
+                component[member.to_u64()] = component_count
+            }
+            component_count += 1
+        }
+    }
+    assert open.len() == 0
+    component
+}
+
+/// What a rule is about, by predicate.
+pub struct Dependencies {
+    pub heads: Vec<u32>
+    /// Atoms that have to be known before the rule can be used at all: they generate its instances.
+    pub positive: Vec<u32>
+    pub negative: Vec<u32>
+}
+
+pub fn Dependencies.of_rule(rule: NormalRule) -> Dependencies {
+    let found = Dependencies { heads: [], positive: [], negative: [] }
+    for goal in rule.goals { found.see_goal(rule, goal) }
+    match rule.head {
+        .Atom(atom) | .ChoiceAtom(atom) => found.heads.push(atom.predicate)
+        .External { atom, .. } => found.heads.push(atom.predicate)
+        .Disjunction(disjuncts) => found.see_head(disjunct_elements(disjuncts))
+        .Choice(aggregate) | .Bounds(aggregate) => found.see_head(aggregate.elements)
+        .Theory(theory) => found.see_theory(theory)
+        _ => ()
+    }
+    found
+}
+
+pub fn Dependencies.see_goal(mut found: Dependencies, rule: NormalRule, goal: Goal) {
+    match goal {
+        .Atom { negation, atom, .. } => found.see_atom(negation, atom.predicate)
+        .Aggregate(at) => {
+            for element in rule.aggregates[at.to_u64()].elements { found.see_goals(element.goals) }
+        }
+        .Conditional(at) => {
+            let conditional = rule.conditionals[at.to_u64()]
+            found.see_goals(conditional.condition)
+            for alternative in conditional.alternatives { found.see_goals(alternative) }
+        }
+        .Theory(at) => found.see_theory(rule.theories[at.to_u64()])
+        _ => ()
+    }
+}
+
+priv fn Dependencies.see_head(mut found: Dependencies, elements: Vec<NormalElement>) {
+    for element in elements {
+        if element.atom is .Some(atom) { found.heads.push(atom.predicate) }
+        found.see_goals(element.goals)
+    }
+}
+
+pub fn Dependencies.see_goals(mut found: Dependencies, goals: Vec<Goal>) {
+    for goal in goals {
+        if goal is .Atom { negation, atom, .. } { found.see_atom(negation, atom.predicate) }
+    }
+}
+
+priv fn Dependencies.see_atom(mut found: Dependencies, negation: Negation, predicate: u32) {
+    if negation is .None { found.positive.push(predicate) } else { found.negative.push(predicate) }
+}
+
+/// A rule together with the values of its part's parameters.
+@derive(Copy)
+pub struct ActiveRule {
+    /// Of the rules in normal form.
+    pub rule: u32
+    /// Of the parts that the step grounds.
+    pub instance: u32
+}
+
+/// Rules that are evaluated together, round by round, until nothing new comes out.
+pub struct Component {
+    pub predicates: Vec<u32>
+    pub rules: Vec<ActiveRule>
+    /// Components with the same group depend on each other through negation.
+    pub group: u32
+}
+
+/// Components in an order that lets each look at those before it. The last one holds the rules without a predicate in the
+/// head, such as constraints.
+pub fn order_components(rules: Vec<NormalRule>, active: Vec<ActiveRule>, predicate_count: u64) -> Vec<Component> {
+    let positive_edges: Vec<Edge> = []
+    let all_edges: Vec<Edge> = []
+    let first_heads: Vec<u32> = []
+    for one in active {
+        let found = Dependencies.of_rule(rules[one.rule.to_u64()])
+        first_heads.push(if found.heads.len() > 0 { found.heads[0] } else { NOTHING })
+        for at in 0..found.heads.len() {
+            // Atoms of one head belong together.
+            let next = found.heads[(at + 1) % found.heads.len()]
+            for target in found.positive { positive_edges.push(Edge { source: found.heads[at], target }) }
+            positive_edges.push(Edge { source: found.heads[at], target: next })
+            for target in found.negative { all_edges.push(Edge { source: found.heads[at], target }) }
+        }
+    }
+    for edge in positive_edges { all_edges.push(edge) }
+    let inner = Graph.new(predicate_count, positive_edges).components()
+    let outer = Graph.new(predicate_count, all_edges).components()
+    let order: Vec<(u32, u32, u32)> = []
+    for predicate in 0..predicate_count { order.push((outer[predicate], inner[predicate], predicate.to_u32())) }
+    order.sort_unstable()
+    let components: Vec<Component> = []
+    let component_of = Vec.filled<u32>(predicate_count, NOTHING)
+    for index in 0..order.len() {
+        let is_same = index > 0 && order[index].1 == order[index - 1].1
+        if !is_same { components.push(Component { predicates: [], rules: [], group: order[index].0 }) }
+        let last = components.len() - 1
+        components[last].predicates.push(order[index].2)
+        component_of[order[index].2.to_u64()] = last.to_u32()
+    }
+    components.push(Component { predicates: [], rules: [], group: NOTHING })
+    let last = components.len().to_u32() - 1
+    for index in 0..active.len() {
+        let at = if first_heads[index] == NOTHING { last } else { component_of[first_heads[index].to_u64()] }
+        components[at.to_u64()].rules.push(active[index])
+    }
+    components
+}

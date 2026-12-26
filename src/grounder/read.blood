@@ -1,0 +1,189 @@
+/// From source texts to a `Program`: files, `#include`, and the statements that say how to read others.
+namespace clingore.grounder
+
+/// A file that is being read. Those that it includes are read in between.
+priv struct OpenFile {
+    source: u64
+    parser: clingore.syntax.Parser
+}
+
+pub struct SourceReader {
+    /// What `SourceFiles` calls the files read so far, so that none is read twice.
+    priv known: Set<str>
+    priv open: Vec<OpenFile>
+    priv scope: Scope
+    pub is_incremental: bool = false
+}
+
+/// Releasing tokens takes time, so it waits until there are this many.
+priv const RELEASE_TOKENS_MIN: u64 = 512
+
+pub fn SourceReader.new() -> SourceReader { SourceReader { known: Set.new(), open: [], scope: Scope.new(0) } }
+
+/// Reads a source to its end, with everything that it includes.
+pub fn SourceReader.read_source(
+    mut reader: SourceReader, mut program: Program, mut sources: Vec<Source>, index: u64,
+) needs { SourceFiles } {
+    assert reader.open.len() == 0
+    reader.open_source(sources, index)
+    while reader.open.len() > 0 {
+        let top = reader.open.len() - 1
+        let source = reader.open[top].source
+        reader.scope.source = source.to_u32()
+        if reader.open[top].parser.next_statement(sources[source].text.view_of()) {
+            // A statement with a syntax error has no complete tree, and the program will not run anyway.
+            if reader.open[top].parser.diagnostics.len() == 0 {
+                let included = reader.read_statement(mut program, sources, top)
+                if included is .Some(path) { reader.include(mut program, mut sources, path, source, top) }
+            }
+            reader.clear_statement(top)
+        } else {
+            take_syntax_errors(mut program, mut reader.open[top].parser, source.to_u32())
+            reader.open.truncate(top)
+            // Whatever comes behind an included file stands in the base part again, as in clingo.
+            reader.scope.part = BASE_PART
+            reader.scope.parameters.clear()
+        }
+    }
+}
+
+priv fn SourceReader.open_source(mut reader: SourceReader, sources: Vec<Source>, index: u64) {
+    let parser = clingore.syntax.Parser.open(sources[index].text.view_of())
+    reader.open.push(OpenFile { source: index, parser: move parser })
+}
+
+priv fn SourceReader.clear_statement(mut reader: SourceReader, at: u64) {
+    reader.open[at].parser.tree.clear_nodes()
+    if reader.open[at].parser.next >= RELEASE_TOKENS_MIN {
+        reader.open[at].parser.release(reader.open[at].parser.previous().comment_end.to_u64())
+    }
+}
+
+priv fn take_syntax_errors(mut program: Program, mut parser: clingore.syntax.Parser, source: u32) {
+    let found = std.mem.replace(mut parser.diagnostics, [])
+    for diagnostic in move found { program.messages.push(Message { source: .Some(source), diagnostic: move diagnostic }) }
+}
+
+/// Adds a file, unless it was read before.
+pub fn SourceReader.add_file(
+    mut reader: SourceReader, mut program: Program, mut sources: Vec<Source>, path: str, including: str, place: Place,
+) -> Option<u64> needs { SourceFiles } {
+    try {
+        let file = SourceFiles.read(path, including)?
+        if reader.known.contains(file.path) {
+            program.warn_at(WARN_INCLUDED, place, "file was read already: $path")
+            return .None
+        }
+        reader.known.insert(file.path.clone())
+        // Offsets into it have 32 bits.
+        if file.text.len() >= NOTHING.to_u64() { fail Unreadable { path: path.clone() } }
+        sources.push(Source { name: file.path.clone(), text: file.text.clone() })
+        .Some(sources.len() - 1)
+    } catch {
+        Unreadable { path: missing } => {
+            program.fail_at(place, "file could not be opened: $missing")
+            .None
+        }
+    }
+}
+
+priv fn SourceReader.include(
+    mut reader: SourceReader, mut program: Program, mut sources: Vec<Source>, path: str, from: u64, top: u64,
+) needs { SourceFiles } {
+    let tree = reader.open[top].parser.tree
+    let place = Place { source: from.to_u32(), span: node_span(tree, tree.nodes.len().to_u32() - 1) }
+    let including = sources[from].name.clone()
+    let .Some(index) = reader.add_file(mut program, mut sources, path, including, place) else { return }
+    reader.open_source(sources, index)
+}
+
+/// Answers the path when the statement includes a file.
+priv fn SourceReader.read_statement(
+    mut reader: SourceReader, mut program: Program, sources: Vec<Source>, top: u64,
+) -> Option<str> {
+    let source = sources[reader.open[top].source].text.view_of()
+    reader.open[top].parser.tree.link()
+    let tree = reader.open[top].parser.tree
+    let root = tree.nodes.len().to_u32() - 1
+    let node = tree.node(root)
+    let place = Place { source: reader.scope.source, span: node_span(tree, root) }
+    match node.kind {
+        // Its error waits in the parser.
+        .InvalidStatement => ()
+        .DefinedStatement => program.defined.push(lower_signature(mut program, tree, source, node.first_child))
+        .ScriptStatement => program.fail_at(place, "scripts are not supported")
+        .ConstStatement => read_constant(mut program, reader.scope.source, tree, source, place)
+        .ProgramStatement => read_part(mut program, mut reader.scope, tree, source)
+        .TheoryStatement => program.lower_theory(tree, source, place)
+        .IncludeStatement => {
+            let argument = tree.token(node.token_start + 1)
+            if argument.kind is .String { return .Some(std.text.from_utf8_lossy(unquoted(clingore.syntax.text_of(source, argument.span)))) }
+            if token_text(tree, source, node.token_start + 2).eq("incmode") {
+                reader.start_incremental(mut program)
+            } else {
+                program.fail_at(place, "only <incmode> can be included like this")
+            }
+        }
+        _ => program.lower_statement(mut reader.scope, tree, source)
+    }
+    .None
+}
+
+/// `#include <incmode>.` stands for `#program check(t). #external query(t).`
+priv fn SourceReader.start_incremental(mut reader: SourceReader, mut program: Program) {
+    if reader.is_incremental { return }
+    reader.is_incremental = true
+    let parameter = program.symbols.texts.intern("t")
+    let part = program.part(program.symbols.texts.intern("check"), 1)
+    let start = program.codes.mark()
+    program.codes.codes.push(.Variable(0))
+    push_function(mut program, program.symbols.texts.intern("query"), 1)
+    let atom = program.codes.term_since(start)
+    let nothing: Vec<u32> = []
+    let value = program.codes.single(.Symbol(program.symbols.function(program.symbols.texts.intern("false"), false, nothing)))
+    program.rules.push(SourceRule {
+        head: .External { atom, value }, body: [], variables: [parameter], part, source: reader.scope.source
+        span: clingore.syntax.Span { start: 0, end: 0 }
+    })
+}
+
+/// `#program name(parameters).`
+priv fn read_part(mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8]) {
+    let node = tree.node(tree.nodes.len().to_u32() - 1)
+    let name = program.symbols.texts.intern(token_text(tree, source, node.token_start + 1))
+    scope.parameters.clear()
+    for candidate in tree.nodes {
+        if candidate.kind is .NameTerm {
+            scope.parameters.push(program.symbols.texts.intern(token_text(tree, source, candidate.token_start)))
+        }
+    }
+    scope.part = program.part(name, scope.parameters.len().to_u32())
+}
+
+/// `#const name=term.`
+priv fn read_constant(mut program: Program, source_index: u32, tree: clingore.syntax.Tree, source: [u8], place: Place) {
+    let node = tree.node(tree.nodes.len().to_u32() - 1)
+    let name = program.symbols.texts.intern(token_text(tree, source, node.token_start + 1))
+    // Parameters of a part mean nothing here.
+    let scope = Scope.new(source_index)
+    let term = program.lower_term(mut scope, tree, source, node.first_child)
+    let annotation = tree.node(node.first_child).next_sibling
+    let is_override = annotation != clingore.syntax.NONE
+        && token_text(tree, source, tree.node(annotation).token_start + 1).eq("override")
+    program.constants.push(ConstantDefinition { name, term, is_override, place })
+}
+
+/// `name=term` from the command line, which wins over any `#const` but one with `[override]`.
+pub fn read_command_line_constant(mut program: Program, definition: str) {
+    let text = "#const $definition."
+    let parser = clingore.syntax.Parser.open(text)
+    let place = Place { source: NOTHING, span: clingore.syntax.Span { start: 0, end: 0 } }
+    let is_read = parser.next_statement(text) && parser.diagnostics.len() == 0
+    let kind = parser.tree.extents[parser.tree.extents.len() - 1].kind
+    if !is_read || !(kind is .ConstStatement) || parser.next_statement(text) {
+        program.fail_at(place, "not a constant definition: $definition")
+        return
+    }
+    parser.tree.link()
+    read_constant(mut program, NOTHING, parser.tree, text, place)
+}

@@ -1,0 +1,252 @@
+/// The ground atoms of a predicate that may hold, as the rows of a table. Rows are only ever added, so "what is new" is a
+/// range of rows, and an index that was built stays right.
+namespace clingore.grounder
+
+/// The mark of a fact in the code of an atom: twice its number, plus this. A fact that nothing refers to has no number.
+pub const FACT: u32 = 1
+
+pub struct Relation {
+    pub signature: Signature
+    /// Made by the grounder: it is not shown, and forgotten after each step.
+    pub is_internal: bool
+    /// Row by row, because a join reads most columns of one row.
+    pub cells: Vec<u32>
+    /// The code of each row's atom.
+    pub atoms: Vec<u32>
+    /// Finds the row of an atom, by `hash_words(0, arguments)`.
+    pub slots: Slots
+    pub indices: Vec<Index>
+    /// While its component is evaluated: rows before `old_end` were joined with everything, those up to `new_end` are new,
+    /// and the rest is for the next round.
+    pub old_end: u32 = 0
+    pub new_end: u32 = 0
+    /// The first row of the current step.
+    pub step_start: u32 = 0
+    /// Whether it belongs to the component that is being evaluated.
+    pub is_current: bool = false
+    /// Whether rows may still come in this step.
+    pub is_open: bool = false
+    /// Atoms that a rule negates before it is known whether they may hold.
+    pub mentions: Option<Box<Mentions>> = .None
+    priv distinct: Vec<DistinctCount>
+}
+
+pub struct Mentions {
+    cells: Vec<u32>
+    atoms: Vec<u32>
+    slots: Slots
+}
+
+@derive(Copy)
+priv struct DistinctCount {
+    /// Of rows when it was counted.
+    rows: u32 = 0
+    values: u32 = 0
+}
+
+/// Finds the rows that have certain values in some columns.
+pub struct Index {
+    pub columns: Vec<u32>
+    /// From the hash of the values to one of `groups`.
+    priv slots: Slots
+    pub groups: Vec<Group>
+    /// For each row, the next one with the same values, or `NOTHING`. Rows rise along the chain.
+    pub next: Vec<u32>
+}
+
+@derive(Copy)
+pub struct Group {
+    pub first: u32
+    pub last: u32
+}
+
+pub fn Relation.new(signature: Signature, is_internal: bool) -> Relation {
+    let distinct: Vec<DistinctCount> = []
+    for _ in 0..signature.arity { distinct.push(DistinctCount {}) }
+    Relation { signature, is_internal, cells: [], atoms: [], slots: Slots.new(), indices: [], distinct: move distinct }
+}
+
+@inline(always)
+pub fn Relation.len(relation: Relation) -> u32 { relation.atoms.len().to_u32() }
+
+@inline(always)
+pub fn Relation.row(relation: Relation, row: u32) -> [u32] from { relation } {
+    let arity = relation.signature.arity.to_u64()
+    let start = row.to_u64() * arity
+    relation.cells.view_of()[start..start + arity]
+}
+
+@inline
+pub fn Relation.find(relation: Relation, arguments: [u32]) -> u32 {
+    let arity = arguments.len()
+    relation.slots.find(hash_words(0, arguments), { row => same_words(relation.cells, row.to_u64() * arity, arguments) })
+}
+
+/// Only for arguments that `find` does not find.
+@inline
+pub fn Relation.add(mut relation: Relation, arguments: [u32], atom: u32) -> u32 {
+    assert arguments.len() == relation.signature.arity.to_u64()
+    let row = relation.len()
+    assert row < NOTHING
+    for argument in arguments { relation.cells.push(argument) }
+    relation.atoms.push(atom)
+    relation.slots.insert(hash_words(0, arguments), row)
+    row
+}
+
+/// Takes over the facts of a program. The relation has to be empty.
+pub fn Relation.fill(mut relation: Relation, cells: Vec<u32>, count: u64) {
+    let arity = relation.signature.arity.to_u64()
+    assert relation.atoms.len() == 0
+    assert cells.len() == count * arity
+    relation.slots.grow(count)
+    relation.cells.reserve(cells.len())
+    relation.atoms.reserve(count)
+    for row in 0..count { relation.add_fact(cells.view_of()[row * arity..(row + 1) * arity]) }
+}
+
+pub fn Relation.add_fact(mut relation: Relation, arguments: [u32]) {
+    let row = relation.find(arguments)
+    if row == NOTHING {
+        let _ = relation.add(arguments, FACT)
+    } else {
+        relation.atoms[row.to_u64()] = relation.atoms[row.to_u64()] | FACT
+    }
+}
+
+/// No more rows in this step.
+pub fn Relation.close(mut relation: Relation) {
+    relation.old_end = 0
+    relation.new_end = relation.len()
+    relation.is_open = false
+    relation.is_current = false
+    relation.mentions = .None
+}
+
+/// Forgets all rows, for a predicate that each step defines anew.
+pub fn Relation.clear(mut relation: Relation) {
+    relation.cells.clear()
+    relation.atoms.clear()
+    relation.slots.clear()
+    relation.indices.clear()
+    relation.old_end = 0
+    relation.new_end = 0
+    relation.step_start = 0
+    for count in mut relation.distinct { count = DistinctCount {} }
+}
+
+/// The number of an atom that is negated before its predicate is complete, or 0 when it was not mentioned yet.
+pub fn Relation.mentioned(relation: Relation, arguments: [u32]) -> u32 {
+    let .Some(mentions) = relation.mentions else { return 0 }
+    let known = mentions.view()
+    let arity = arguments.len()
+    let at = known.slots.find(hash_words(0, arguments), { index => same_words(known.cells, index.to_u64() * arity, arguments) })
+    if at == NOTHING { 0 } else { known.atoms[at.to_u64()] }
+}
+
+/// Only for what is not `mentioned` yet.
+pub fn Relation.mention(mut relation: Relation, arguments: [u32], number: u32) {
+    let found = std.mem.replace(mut relation.mentions, .None)
+    let mentions = match move found {
+        .Some(known) => known.take()
+        .None => Mentions { cells: [], atoms: [], slots: Slots.new() }
+    }
+    for argument in arguments { mentions.cells.push(argument) }
+    mentions.slots.insert(hash_words(0, arguments), mentions.atoms.len().to_u32())
+    mentions.atoms.push(number)
+    relation.mentions = .Some(Box.new(move mentions))
+}
+
+/// The index on these columns, which rise. Makes it if there is none; `extend` fills it.
+pub fn Relation.index_on(mut relation: Relation, columns: [u32]) -> u32 {
+    for index in 0..relation.indices.len() {
+        let known = relation.indices[index].columns
+        if known.len() == columns.len() && same_words(known, 0, columns) { return index.to_u32() }
+    }
+    relation.indices.push(Index { columns: columns.to_vec(), slots: Slots.new(), groups: [], next: [] })
+    relation.indices.len().to_u32() - 1
+}
+
+/// Brings an index up to date with all rows.
+pub fn Relation.extend_index(mut relation: Relation, index: u32) {
+    let at = index.to_u64()
+    if relation.indices[at].next.len() == relation.atoms.len() { return }
+    extend(mut relation.indices[at], relation.cells, relation.signature.arity.to_u64(), relation.atoms.len())
+}
+
+priv fn extend(mut index: Index, cells: [u32], arity: u64, count: u64) {
+    index.next.reserve(count - index.next.len())
+    for row in index.next.len()..count {
+        let start = row * arity
+        let hash: u64 = index.columns.len()
+        for column in index.columns { hash = hash_step(hash, cells[start + column.to_u64()]) }
+        let code = hash_end(hash)
+        let columns = index.columns.view_of()
+        let groups = index.groups.view_of()
+        let known = index.slots.find(code, { group =>
+            same_columns(cells, groups[group.to_u64()].first.to_u64() * arity, start, columns)
+        })
+        index.next.push(NOTHING)
+        if known == NOTHING {
+            index.slots.insert(code, index.groups.len().to_u32())
+            index.groups.push(Group { first: row.to_u32(), last: row.to_u32() })
+        } else {
+            index.next[index.groups[known.to_u64()].last.to_u64()] = row.to_u32()
+            index.groups[known.to_u64()].last = row.to_u32()
+        }
+    }
+}
+
+@inline(always)
+priv fn same_columns(cells: [u32], first: u64, second: u64, columns: [u32]) -> bool {
+    for column in columns {
+        if cells[first + column.to_u64()] != cells[second + column.to_u64()] { return false }
+    }
+    true
+}
+
+/// The first row with these values, which lie in `registers` in the order of the columns.
+@inline(always)
+pub fn Relation.first_match(relation: Relation, index: u32, registers: [u32], keys: [u32]) -> u32 {
+    let hash: u64 = keys.len()
+    for key in keys { hash = hash_step(hash, registers[key.to_u64()]) }
+    let arity = relation.signature.arity.to_u64()
+    let found = relation.indices[index.to_u64()]
+    assert found.columns.len() == keys.len()
+    let group = found.slots.find(hash_end(hash), { group =>
+        let start = found.groups[group.to_u64()].first.to_u64() * arity
+        let is_same = true
+        for at in 0..keys.len() {
+            is_same = is_same && relation.cells[start + found.columns[at].to_u64()] == registers[keys[at].to_u64()]
+        }
+        is_same
+    })
+    if group == NOTHING { NOTHING } else { found.groups[group.to_u64()].first }
+}
+
+/// How many rows are looked at to guess the number of different values in a column.
+priv const SAMPLE_ROWS: u32 = 2048
+
+/// About how many different values a column has. Only the order of joins depends on it.
+pub fn Relation.distinct_values(mut relation: Relation, column: u32) -> u32 {
+    let rows = relation.len()
+    let known = relation.distinct[column.to_u64()]
+    if rows == 0 { return 1 }
+    if known.rows > 0 && known.rows >= rows / 2 { return known.values }
+    let seen = Slots.new()
+    let sample = std.num.min(rows, SAMPLE_ROWS)
+    let arity = relation.signature.arity.to_u64()
+    for index in 0..sample {
+        // Spread over all rows: neighbours tend to be alike.
+        let row = index.to_u64() * rows.to_u64() / sample.to_u64()
+        let value = relation.cells[row * arity + column.to_u64()]
+        let hash = hash_end(hash_step(0, value))
+        let known = seen.find(hash, { other => relation.cells[other.to_u64() * arity + column.to_u64()] == value })
+        if known == NOTHING { seen.insert(hash, row.to_u32()) }
+    }
+    let count = seen.len().to_u32()
+    // A column in which most of the sample differs goes on like that.
+    let values = if count > sample / 2 { (count.to_u64() * rows.to_u64() / sample.to_u64()).to_u32() } else { count }
+    relation.distinct[column.to_u64()] = DistinctCount { rows, values: std.num.max(values, 1) }
+    std.num.max(values, 1)
+}

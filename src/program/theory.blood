@@ -1,0 +1,66 @@
+/// Theory atoms of a step. Nothing here means anything to the solver but one thing: the `atom` of a `TheoryAtom` that no
+/// rule of its step has in the head is free, as if it stood in a choice.
+namespace clingore.program
+
+@derive(Copy)
+pub struct TheoryTerm {
+    /// Terms and elements have numbers of their own, which later steps may refer to.
+    pub id: u32
+    pub value: TheoryValue
+}
+
+@derive(Copy)
+pub enum TheoryValue {
+    Number(i32)
+    /// Of the step's `texts`.
+    Text(Range)
+    /// `function` is a term, or one of `THEORY_TUPLE`, `THEORY_SET` and `THEORY_LIST`. The arguments are `ids`.
+    Compound { function: i32, arguments: Range }
+}
+
+@derive(Copy)
+pub struct TheoryElement {
+    pub id: u32
+    /// Of `ids`.
+    pub terms: Range
+    /// Of the step's `literals`.
+    pub condition: Range
+}
+
+/// `>= 3` behind the elements, as two terms.
+@derive(Copy)
+pub struct TheoryGuard {
+    pub operator: u32
+    pub term: u32
+}
+
+@derive(Copy)
+pub struct TheoryAtom {
+    /// 0 for a directive, which has no truth value.
+    pub atom: u32
+    pub name: u32
+    /// Of `ids`.
+    pub elements: Range
+    pub guard: Option<TheoryGuard>
+}
+
+pub struct Theory {
+    pub terms: Vec<TheoryTerm>
+    pub elements: Vec<TheoryElement>
+    pub atoms: Vec<TheoryAtom>
+    pub ids: Vec<u32>
+}
+
+pub fn Theory.new() -> Theory { Theory { terms: [], elements: [], atoms: [], ids: [] } }
+
+pub fn Theory.clear(mut theory: Theory) {
+    theory.terms.clear()
+    theory.elements.clear()
+    theory.atoms.clear()
+    theory.ids.clear()
+}
+
+@inline
+pub fn Theory.ids_of(theory: Theory, range: Range) -> [u32] from { theory } {
+    theory.ids.view_of()[range.start.to_u64()..range.end.to_u64()]
+}

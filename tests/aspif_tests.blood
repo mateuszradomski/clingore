@@ -1,0 +1,199 @@
+/// The `aspif` reader and writer against each other: on programs that clingo has ground, on random steps, on mistakes.
+namespace clingore.aspif
+
+/// All of a step. Its symbols are written as numbers.
+pub fn push_whole_step(mut out: std.bytes.Bytes, step: clingore.program.Step) {
+    let writer = StepWriter.new()
+    while !writer.push_piece(mut out, step, { symbol, mut name => name.push_u64(symbol.to_u64()) }) { }
+}
+
+/// What the writer makes of a text, for all its steps.
+priv fn copied(source: [u8]) -> std.bytes.Bytes fails { AspifError } {
+    let reader = Reader.open(source)?
+    let step = clingore.program.Step.new()
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, reader.is_incremental)
+    while reader.next_step(source, mut step)? {
+        push_whole_step(mut out, step)
+        step.clear()
+    }
+    out
+}
+
+/// "" for a program that is read without a mistake.
+priv fn mistake_in(source: str) -> str {
+    try {
+        let out = copied(source)?
+        assert out.len() > 0
+        ""
+    } catch { AspifError { line, message } => "$line: $message" }
+}
+
+/// The writer orders statements by kind, so only the sorted lines can be compared.
+priv fn sorted_lines(source: [u8]) -> Vec<str> {
+    let lines = std.text.from_utf8_lossy(source).lines()
+    lines.sort()
+    lines
+}
+
+/// Every kind of statement, as clingo 5.8 writes it. The order is that of the writer.
+priv const EVERYTHING: str = """
+    asp 1 0 0 incremental
+    1 0 1 1 0 0
+    1 0 0 0 2 1 -2
+    1 1 2 3 4 1 2 2 3 1 -4 2
+    1 0 2 5 6 1 -3 0
+    2 -3 1 -1 -5
+    2 1 2 1 2147483647 2 -2147483648
+    3 2 1 2
+    4 1 x 1 5
+    4 8 f(1,"s") 0
+    5 1 0
+    5 2 1
+    5 3 2
+    5 4 3
+    6 2 1 -3
+    7 5 2 1 0 0
+    7 1 2 -3 7 1 1
+    8 0 -1 1 3
+    9 0 6 -1
+    9 1 0 3 foo
+    9 2 9 8 1 6
+    9 2 10 -1 0
+    9 4 0 2 6 9 1 -1
+    9 5 0 0 1 0
+    9 6 7 0 0 0 6
+    0
+    3 0
+    0
+
+    """
+
+test "every kind of statement is written as it was read" {
+    let out = copied(EVERYTHING)?
+    assert out.to_str()? == EVERYTHING
+}
+
+test "a comment is skipped and a text may hold anything" {
+    assert copied("asp 1 0 0\n10 a comment\n4 3 a\nb 0\n0\n")?.to_str()? == "asp 1 0 0\n4 3 a\nb 0\n0\n"
+    // Two bytes, not one, and lines may end as they do on Windows.
+    assert mistake_in("asp 1 0 0\r\n4 2 ä 0\r\n0\r\n") == ""
+    assert mistake_in("asp 1 0 0\r\n4 1 ä 0\r\n0\r\n") == "2: expected a space"
+}
+
+test "a mistake is found, with its line" {
+    assert mistake_in("") == "1: not a program in aspif format, version 1.0.0"
+    assert mistake_in("asp 1 0 0\n") == ""
+    assert mistake_in("asp 1 0 0\n1 0 1 0 0 0\n0\n") == "2: atom out of range"
+    assert mistake_in("asp 1 0 0\n1 0 1 1073741824 0 0\n0\n") == "2: atom out of range"
+    assert mistake_in("asp 1 0 0\n1 2 1 1 0 0\n0\n") == "2: unknown kind of head"
+    assert mistake_in("asp 1 0 0\n1 0 1 1 2 0\n0\n") == "2: unknown kind of body"
+    assert mistake_in("asp 1 0 0\n0\n0\n") == "3: more than one step"
+    assert mistake_in("asp 1 0 0\n1 0 1 1 1 1 1 2 -3\n0\n") == "2: negative weight in a rule"
+    assert mistake_in("asp 1 0 0\n1 0 1 1 0 1\n0\n") == "2: expected a space"
+    assert mistake_in("asp 1 0 0\n1 0 1 1 0 0 7\n0\n") == "2: expected the end of the line"
+    assert mistake_in("asp 1 0 0\n4 9 abc 0\n0\n") == "2: text longer than the file"
+    assert mistake_in("asp 1 0 0\n2 99999999999999999999 0\n0\n") == "2: number out of range"
+    assert mistake_in("asp 1 0 0\n11 1\n0\n") == "2: unknown statement 11"
+    assert mistake_in("asp 1 0 0\n1 0 1 1 0 0\n") == "3: expected a number"
+}
+
+test "names outlive their steps" {
+    let source = "asp 1 0 0 incremental\n4 2 ab 0\n4 0  0\n0\n4 3 cde 0\n0\n"
+    let reader = Reader.open(source)?
+    let step = clingore.program.Step.new()
+    let names = clingore.program.Names.new()
+    while reader.next_step(source, mut step)? {
+        names.extend(step)
+        step.clear()
+    }
+    step.add_output(.Symbol(7), [])
+    names.extend(step)
+    let out = std.bytes.Bytes.new()
+    for output in 0..4 {
+        names.push(output.to_u32(), mut out) { symbol, mut text => text.push_u64(symbol.to_u64()) }
+        out.push_byte('|')
+    }
+    assert out.to_str()? == "ab||cde|7|"
+}
+
+priv fn random_literals(mut t: std.Tape) -> Vec<clingore.program.Literal> {
+    let literals: Vec<clingore.program.Literal> = []
+    for _ in 0..t.pick(4) {
+        let positive = clingore.program.Literal.positive(t.pick(9).to_u32() + 1)
+        literals.push(if t.pick(2) == 0 { positive } else { positive.negated() })
+    }
+    literals
+}
+
+priv fn random_statement(mut t: std.Tape, mut step: clingore.program.Step) {
+    let literals = random_literals(mut t)
+    let atoms: Vec<u32> = []
+    let weighted: Vec<clingore.program.WeightedLiteral> = []
+    for literal in literals {
+        atoms.push(literal.atom())
+        weighted.push(clingore.program.WeightedLiteral { literal, weight: t.pick(1 << 31).to_i32() })
+    }
+    let number = t.draw<i32>()
+    match t.pick(9) {
+        0 => step.add_rule(.Disjunction, atoms, literals)
+        1 => step.add_sum_rule(.Choice, atoms, number.to_i64(), weighted)
+        2 => step.add_objective(number, weighted)
+        3 => step.add_projection(atoms)
+        4 => {
+            let text = step.add_text("a $number\n")
+            step.add_output(.Text(text), literals)
+        }
+        5 => step.add_edge(number, 1, literals)
+        6 => step.add_theory_element(3, atoms, literals)
+        7 => step.add_assumptions(literals)
+        _ => step.add_heuristic(5, .Factor, number, 2, literals)
+    }
+}
+
+/// Written, read and written again, it has to be the same text. That needs no second description of the format.
+priv fn is_changed_by_a_round_trip(mut t: std.Tape) -> str {
+    let step = clingore.program.Step.new()
+    let once = std.bytes.Bytes.new()
+    push_header(mut once, true)
+    for _ in 0..=t.pick(2) {
+        for _ in 0..t.pick(6) { random_statement(mut t, mut step) }
+        push_whole_step(mut once, step)
+        step.clear()
+    }
+    let text = std.text.from_utf8_lossy(once)
+    let twice = try { std.text.from_utf8_lossy(copied(once)?) } catch { AspifError { line, message } => "$line: $message" }
+    if text == twice { "" } else { "--- once\n$text\n--- twice\n$twice" }
+}
+
+test "random steps survive a round trip" (seed: u64) {
+    clingore.testing.assert_holds("changed", seed, 400, is_changed_by_a_round_trip)
+}
+
+priv fn assert_same_program(path: str) needs { std.sys.Fs, std.test.Asserts } {
+    let source = std.sys.Fs.read(path) ?? []
+    let out = copied(source) catch {
+        AspifError { line, message } => {
+            assert "$path:$line: $message" == ""
+            return
+        }
+    }
+    assert sorted_lines(source) == sorted_lines(out)
+}
+
+/// `tests/corpus/ground.py` fills the directory with real programs that clingo has ground.
+test "real programs are written as they were read" {
+    provide { std.sys.Host } {
+        let .Some(directory) = std.sys.Env.var("CLINGORE_ASPIF") else {
+            assert std.sys.Fs.exists("tests/corpus/ground.py")?
+            return
+        }
+        let count: u64 = 0
+        for entry in std.sys.Fs.list(directory)? {
+            assert_same_program(std.path.join(directory, entry.name))
+            count += 1
+        }
+        std.sys.Stdio.eprintln("$count programs")
+        assert count > 0
+    }
+}

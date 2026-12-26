@@ -1,0 +1,58 @@
+/// What goes to standard error.
+namespace clingore.run
+
+/// Of each kind. A mistake in one rule can be reported for each of its million instances.
+priv const MESSAGES_MAX: u64 = 20
+
+pub struct Messenger {
+    priv palette: clingore.diagnostic.Palette
+    /// Categories nobody wants to hear of.
+    priv hidden: Vec<str>
+    priv error_count: u64 = 0
+    priv warning_count: u64 = 0
+}
+
+pub fn Messenger.new(palette: clingore.diagnostic.Palette, hidden: Vec<str>) -> Messenger {
+    Messenger { palette, hidden: hidden.clone() }
+}
+
+/// Takes the messages out. Errors are never hidden.
+fn Messenger.report(
+    mut messenger: Messenger, mut messages: Vec<clingore.grounder.Message>, sources: Vec<clingore.grounder.Source>,
+) needs { std.sys.Stdio } {
+    let out = std.bytes.Bytes.new()
+    for message in messages {
+        let diagnostic: view clingore.diagnostic.Diagnostic = message.diagnostic
+        let is_error = diagnostic.severity is .Error
+        if !is_error && messenger.is_hidden(diagnostic.category) { continue }
+        if is_error { messenger.error_count += 1 } else { messenger.warning_count += 1 }
+        let count = if is_error { messenger.error_count } else { messenger.warning_count }
+        if count > MESSAGES_MAX { continue }
+        if message.source is .Some(index) {
+            let source: view clingore.grounder.Source = sources[index.to_u64()]
+            let locator = clingore.diagnostic.Locator.new(source.text)
+            clingore.diagnostic.render(mut out, messenger.palette, source.name, source.text, mut locator, diagnostic)
+        } else {
+            out.push_str("clingore run: ${if is_error { "" } else { "warning: " }}${diagnostic.message}\n")
+        }
+    }
+    messages.clear()
+    // `eprintln` adds the last end of the line again.
+    if out.len() > 0 { std.sys.Stdio.eprintln(std.text.from_utf8_lossy(out.view_of()[0..out.len() - 1])) }
+}
+
+/// The category is the name of `--warn`, maybe behind the part of the program that found it: `ground/other`.
+fn Messenger.is_hidden(messenger: Messenger, category: str) -> bool {
+    for name in messenger.hidden { if category == name || category.ends_with("/$name") { return true } }
+    false
+}
+
+/// At the end: how many messages `report` kept back.
+fn Messenger.finish(messenger: Messenger) needs { std.sys.Stdio } {
+    let errors_left = messenger.error_count.saturating_sub(MESSAGES_MAX)
+    let warnings_left = messenger.warning_count.saturating_sub(MESSAGES_MAX)
+    if errors_left > 0 { std.sys.Stdio.eprintln("clingore run: $errors_left more errors") }
+    if warnings_left > 0 { std.sys.Stdio.eprintln("clingore run: $warnings_left more warnings") }
+}
+
+priv fn warn(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("clingore run: $text") }

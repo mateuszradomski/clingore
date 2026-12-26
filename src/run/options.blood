@@ -1,224 +1,340 @@
-/// What the command line of `clingore run` asks for.
+/// The command line, parsed into one trusted `Request`.
 namespace clingore.run
 
-pub const MODE_CLINGO: u32 = 0
-/// Reads a ground program instead of grounding one.
-pub const MODE_CLASP: u32 = 1
-/// Only grounds.
-pub const MODE_GRINGO: u32 = 2
-
-pub struct RunOptions {
-    pub mode: u32 = MODE_CLINGO
-    pub report: ReportOptions = ReportOptions {}
-    pub ground: clingore.ground.GroundOptions
-    /// `--text` or `--output` was given, which only grounds.
-    is_text_given: bool = false
-    is_output_given: bool = false
-    pub solve: clingore.solve.Options
-    /// Files to read, `-` is the standard input, as is no file at all.
-    pub inputs: Vec<str>
-    /// 0 is no limit.
-    pub time_limit_seconds: u32 = 0
-    /// A literal of the ground program that has to hold. 0 if there is none.
-    pub computed_literal: i32 = 0
-    /// Not 0 if help is wanted instead of an answer.
-    pub help_level: u32 = 0
-    pub shows_version: bool = false
-    pub shows_presets: bool = false
-    only_simplifies: bool = false
-    /// These are the options of `--tester`.
-    is_tester: bool = false
-    pub warnings: Vec<str>
-    /// Names of options that were given but have no effect.
-    ignored: Vec<str>
-    /// `--legacy`: every step like clasp.
-    pub is_legacy: bool = false
-    /// How many searches may run at once. 0 leaves it to clingore.
-    pub threads: u32 = 0
-    /// Whether other strategies may join, and the command line for them.
-    can_race: bool = false
-    work_before_race: u64 = WORK_BEFORE_RACE
-    arguments: Vec<str>
+@derive(Copy, Eq)
+pub enum Format {
+    Text
+    /// `--outf=1`: the answer in the format of the ASP competitions, everything else as a comment.
+    Competition
+    Json
+    Nothing
 }
 
-fn RunOptions.new() -> RunOptions {
-    RunOptions {
-        ground: clingore.ground.GroundOptions {}, solve: clingore.solve.Options.new(), inputs: [], warnings: [], ignored: [], arguments: []
+@derive(Copy, Eq)
+pub enum Selection { All, Last, None }
+
+/// What `--quiet` leaves.
+@derive(Copy, Eq)
+pub struct Quiet {
+    pub answers: Selection
+    /// Of an answer's costs and the size of its consequences.
+    pub costs: Selection
+    pub calls: Selection
+}
+
+@derive(Copy, Eq)
+pub enum ProjectionChoice {
+    None
+    /// On `#project`, if the program has it, else on what is shown.
+    Automatic
+    Shown
+    Directives
+}
+
+@derive(Copy, Eq)
+pub enum Goal {
+    Solve
+    /// `--mode=gringo`: the ground program in `aspif`.
+    WriteGround
+    /// `--text`: the ground program for humans.
+    WriteText
+}
+
+pub struct Request {
+    /// "-" for standard input. Empty for standard input, too.
+    pub paths: Vec<str>
+    /// `name=term`.
+    pub constants: Vec<str>
+    pub goal: Goal = .Solve
+    /// `--mode=clasp`: the input has to be `aspif`.
+    pub is_ground_input: bool = false
+    /// `None` for the default, which depends on the program. 0 for all.
+    pub answers_max: Option<u64> = .None
+    pub optimization: clingore.solver.OptimizationMode = .Optimum
+    /// By falling priority.
+    pub cost_bounds: Vec<i64>
+    pub enumeration: clingore.solver.EnumerationMode = .Answers
+    pub projection: ProjectionChoice = .None
+    pub seed: u64 = 0
+    /// 0 for none.
+    pub time_limit_s: u64 = 0
+    pub format: Format = .Text
+    pub quiet: Quiet
+    /// 0: only answers and verdict. 1: a summary, too. 2: also what is going on.
+    pub verbosity: u64 = 1
+    pub has_statistics: bool = false
+    /// Categories of messages that `--warn` turned off.
+    pub hidden_warnings: Vec<str>
+    /// As they were written, to be mentioned once.
+    pub ignored_options: Vec<str>
+}
+
+pub enum Command {
+    Run { request: Request }
+    /// `--help` or `--version`.
+    Tell { text: str }
+}
+
+pub struct UsageError {
+    pub message: str
+}
+
+priv const TIME_LIMIT_S_MAX: u64 = 1_000_000_000
+priv const WARNINGS: [str; 5] = ["atom-undefined", "file-included", "operation-undefined", "global-variable", "other"]
+
+/// What stands on the command line, with the names resolved but the values as they are.
+priv struct Reader {
+    request: Request
+    /// `None` until it is given, because the default depends on the format.
+    quiet: Option<Quiet> = .None
+    seen: Vec<str>
+    message: Option<str> = .None
+}
+
+/// `words` begin behind `run`.
+pub fn parse_command(words: [str]) -> Command fails { UsageError } {
+    let all = Quiet { answers: .All, costs: .All, calls: .None }
+    let request = Request { paths: [], constants: [], cost_bounds: [], quiet: all, hidden_warnings: [], ignored_options: [] }
+    let reader = Reader { request: move request, seen: [] }
+    let index: u64 = 0
+    while index < words.len() {
+        let word = words[index]
+        index += 1
+        if word == "--" { break }
+        if word.starts_with("--") {
+            index += read_long(mut reader, word, words[index..])?
+        } else if word.starts_with("-") && word != "-" {
+            index += read_short(mut reader, word, words[index..])?
+        } else if is_number(word) {
+            read_value(mut reader, KnownOption { name: "models", role: .Answers }, word)?
+        } else {
+            reader.request.paths.push(word.clone())
+        }
+    }
+    for word in words[index..] { reader.request.paths.push(word.clone()) }
+    if reader.message is .Some(text) { return .Tell(text.clone()) }
+    let default_answers: Selection = if reader.request.format is .Competition { .Last } else { .All }
+    let default_quiet = Quiet { answers: default_answers, costs: default_answers, calls: .None }
+    reader.request.quiet = reader.quiet ?? default_quiet
+    if reader.request.format is .Nothing { reader.request.quiet = parse_quiet("")? }
+    .Run(move reader.request)
+}
+
+priv fn is_number(word: str) -> bool {
+    for index in 0..word.len() { if word.byte(index) < '0' || word.byte(index) > '9' { return false } }
+    word.len() > 0
+}
+
+/// Returns how many of the words behind it belong to it: 0 or 1.
+priv fn read_long(mut reader: Reader, word: str, rest: [str]) -> u64 fails { UsageError } {
+    assert word.starts_with("--")
+    let name_end = word.find("=") catch { std.NotFound { .. } => word.len() }
+    let found = find_long_option(word[2..name_end])?
+    let has_value = name_end < word.len()
+    let option = found.option
+    if found.is_negated {
+        if has_value { fail UsageError { message: "option '${word[0..name_end]}' takes no value" } }
+        read_value(mut reader, option, "no")?
+        return 0
+    }
+    if has_value {
+        if option.argument is .None { fail UsageError { message: "option '--${option.name}' takes no value" } }
+        read_value(mut reader, option, word[name_end + 1..].clone())?
+        return 0
+    }
+    if !(option.argument is .Required) {
+        read_value(mut reader, option, "")?
+        return 0
+    }
+    if rest.len() == 0 { fail UsageError { message: "option '--${option.name}' needs a value" } }
+    read_value(mut reader, option, rest[0])?
+    1
+}
+
+/// Returns how many of the words behind it belong to it: 0 or 1.
+priv fn read_short(mut reader: Reader, word: str, rest: [str]) -> u64 fails { UsageError } {
+    assert word.len() >= 2
+    let .Some(option) = find_short_option(word.byte(1)) else { fail UsageError { message: "unknown option '$word'" } }
+    if word.len() > 2 {
+        if option.argument is .None { fail UsageError { message: "option '${word[0..2]}' takes no value" } }
+        read_value(mut reader, option, word[2..].clone())?
+        return 0
+    }
+    if !(option.argument is .Required) {
+        read_value(mut reader, option, "")?
+        return 0
+    }
+    if rest.len() == 0 { fail UsageError { message: "option '$word' needs a value" } }
+    read_value(mut reader, option, rest[0])?
+    1
+}
+
+/// `value` is "" if there is none, and "no" for `--no-name`.
+priv fn read_value(mut reader: Reader, option: KnownOption, value: str) fails { UsageError } {
+    let can_repeat = option.role is .Constant | .Warnings
+    if !can_repeat && reader.seen.contains(option.name) {
+        fail UsageError { message: "option '--${option.name}' is given more than once" }
+    }
+    reader.seen.push(option.name.clone())
+    match option.role {
+        .Answers => reader.request.answers_max = parse_answers_max(value)?
+        .Constant => reader.request.constants.push(value.clone())
+        .OutputFormat => reader.request.format = parse_format(value)?
+        .Quiet => reader.quiet = .Some(parse_quiet(value)?)
+        .Verbose => reader.request.verbosity = if value.is_empty() { 2 } else { parse_count("verbose", value)? }
+        .Statistics => reader.request.has_statistics = parse_statistics(value)?
+        .TimeLimit => reader.request.time_limit_s = parse_time_limit(value)?
+        .OptimizationMode => read_optimization(mut reader.request, value)?
+        .EnumerationMode => reader.request.enumeration = parse_enumeration(value)?
+        .Projection => reader.request.projection = parse_projection(value)?
+        .Seed => reader.request.seed = parse_count("seed", value)?
+        .Warnings => read_warnings(mut reader.request, value)?
+        .Text => reader.request.goal = .WriteText
+        .Output => read_output(mut reader.request, value)?
+        .Mode => read_mode(mut reader.request, value)?
+        .Help => reader.message = .Some(help_text())
+        .Version => reader.message = .Some("${clingore.cli.VERSION}\n")
+        .Tuning => reader.request.ignored_options.push("--${option.name}")
+        .Unsupported => fail UsageError { message: "option '--${option.name}' of clingo is not supported" }
     }
 }
 
-pub fn RunOptions.parse(arguments: Vec<str>) -> RunOptions fails { UsageError } {
-    let given = parse_command_line(arguments)?
-    let options = RunOptions.new()
-    options.apply_given(given)?
-    if options.is_informing() { return options }
-    options.finish(given)?
-    options.can_race = !options.is_legacy && options.threads != 1 && leaves_strategy_open(given)
-    if options.threads > 1 && !options.can_race { options.ignored.push("parallel-mode") }
-    options.warn_of_ignored(given)
-    if options.can_race { options.arguments = arguments.clone() }
-    options
+priv fn invalid(name: str, value: str, expected: str) -> UsageError {
+    UsageError { message: "'$value' is not a value for '--$name', which needs $expected" }
 }
 
-/// Whether help is wanted instead of an answer.
-fn RunOptions.is_informing(options: RunOptions) -> bool {
-    options.help_level > 0 || options.shows_version || options.shows_presets
-}
-
-fn RunOptions.apply_given(mut options: RunOptions, given: Vec<GivenOption>) fails { UsageError } {
-    options.solve.settings = unset_settings()
-    options.solve.program = unset_program_options()
-    let preset = PRESET_AUTO
-    for item in given {
-        let name = OPTIONS[item.option].name
-        if name == "configuration" { preset = preset_named(item.value)? }
-        if name == "tester" { options.parse_tester_options(item.value)? }
-        if !options.apply(item.option, item.value) {
-            let context = if options.is_tester { "<tester>" } else { "<clingo>" }
-            fail UsageError { message: "In context '$context': '${item.value}' invalid value for: '$name'" }
-        }
-    }
-    if options.is_informing() { return }
-    options.refuse_unsupported(given)?
-    options.apply_preset(preset, given)?
-}
-
-fn RunOptions.refuse_unsupported(options: RunOptions, given: Vec<GivenOption>) fails { UsageError } {
-    for item in given {
-        if OPTIONS[item.option].group == GROUP_UNSUPPORTED {
-            fail UsageError { message: "option '${OPTIONS[item.option].name}' is not supported", exit: EXIT_NO_RUN }
-        }
-    }
-    if options.only_simplifies { fail UsageError { message: "option 'pre' is not supported", exit: EXIT_NO_RUN } }
-}
-
-fn has_option(given: Vec<GivenOption>, name: str) -> bool {
-    for item in given { if OPTIONS[item.option].name == name { return true } }
-    false
-}
-
-fn RunOptions.finish(mut options: RunOptions, given: Vec<GivenOption>) fails { UsageError } {
-    if options.is_text_given && options.is_output_given {
-        fail UsageError { message: "'--text' and '--output' are mutually exclusive!", exit: EXIT_NO_RUN, has_hint: false }
-    }
-    if options.is_text_given || options.is_output_given {
-        if has_option(given, "mode") && options.mode != MODE_GRINGO {
-            let name = if options.is_text_given { "text" } else { "output" }
-            let message = "'--$name' can only be used with '--mode=gringo'!"
-            fail UsageError { message, exit: EXIT_NO_RUN, has_hint: false }
-        }
-        options.mode = MODE_GRINGO
-    }
-    options.ground.paths = options.inputs.clone()
-    if options.report.format == FORMAT_COMPETITION && !has_option(given, "quiet") {
-        options.report.models = PRINT_LAST
-        options.report.costs = PRINT_LAST
+priv fn parse_count(name: str, value: str) -> u64 fails { UsageError } {
+    std.num.parse_u64(value) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail invalid(name, value, "a number")
     }
 }
 
-fn RunOptions.apply_application_option(mut options: RunOptions, name: str, value: str) -> bool {
-    let cursor = cursor_of(value)
-    match name {
-        "stats" => {
-            if cursor.is_off() { return true }
-            options.report.statistics = cursor.next_u32()
-            let _ = cursor.next_u32_or(0)
-            if options.report.statistics == 0 { return false }
-        }
-        "help" => {
-            options.help_level = cursor.next_u32_up_to(3)
-            if options.help_level == 0 { return false }
-        }
-        "version" => return apply_flag(value, mut options.shows_version)
-        "print-portfolio" => return apply_flag(value, mut options.shows_presets)
-        "verbose" => { options.report.verbosity = cursor.next_u32() }
-        "time-limit" => { options.time_limit_seconds = cursor.next_u32() }
-        "quiet" => return apply_quiet(value, mut options.report)
-        "outf" => {
-            let format = cursor.next_u32()
-            options.report.format = if format <= FORMAT_NONE { format } else { FORMAT_TEXT }
-        }
-        "out-atomf" => return apply_atom_format(value, mut options.report)
-        "out-ifs" => return apply_separator(value, mut options.report)
-        "out-hide-aux" => return apply_flag(value, mut options.solve.program.hides_auxiliary)
-        "file" => {
-            options.inputs.push(value.clone())
-            return true
-        }
-        "compute" => {
-            let literal = std.num.parse_i64(value) ?? clingore.solve.I64_MIN
-            if literal <= std.i32.MIN.to_i64() || literal > std.i32.MAX.to_i64() { return false }
-            options.computed_literal = literal.to_i32()
-            return true
-        }
-        "mode" => { options.mode = cursor.next_name("clingo,clasp,gringo") }
-        "legacy" => return apply_flag(value, mut options.is_legacy)
-        "race-after" => {
-            let work = std.num.parse_u64(value) ?? clingore.solve.U64_MAX
-            if work > WORK_BEFORE_RACE_MAX { return false }
-            options.work_before_race = work
-            return true
-        }
-        "pre" => {
-            options.only_simplifies = true
-            let _ = cursor.next_name("aspif,smodels")
-        }
-        _ => { assert false }
-    }
-    cursor.is_done()
+/// -1 is the default, as in clingo.
+priv fn parse_answers_max(value: str) -> Option<u64> fails { UsageError } {
+    if value == "-1" { return .None }
+    .Some(parse_count("models", value)?)
 }
 
-/// `<models>[,<costs>][,<calls>]`, each 0, 1 or 2.
-fn apply_quiet(value: str, mut report: ReportOptions) -> bool {
-    let cursor = cursor_of(value)
-    report.models = std.num.min(cursor.next_u32(), PRINT_NONE)
-    report.costs = std.num.min(cursor.next_u32_or(report.models), PRINT_NONE)
-    report.calls = std.num.min(cursor.next_u32_or(PRINT_NONE), PRINT_NONE)
-    cursor.is_done()
+/// `<n>[,<t>]`. More than 0 is all the same.
+priv fn parse_statistics(value: str) -> bool fails { UsageError } {
+    if value.is_empty() { return true }
+    if value == "no" { return false }
+    let level = value.split(",")[0]
+    if !is_number(level) { fail invalid("stats", value, "a number") }
+    level != "0"
 }
 
-fn apply_separator(value: str, mut report: ReportOptions) -> bool {
-    if value.len() == 1 {
-        report.separator = value.byte(0)
-        return true
-    }
-    if value.len() != 2 { return false }
-    match value.byte(1) {
-        't' => { report.separator = '\t' }
-        'n' => { report.separator = '\n' }
-        'v' => { report.separator = 11 }
-        '\\' => { report.separator = '\\' }
-        _ => return false
-    }
-    true
+/// Anything below 0 means no limit, as in clingo.
+priv fn parse_time_limit(value: str) -> u64 fails { UsageError } {
+    if value.starts_with("-") && is_number(value[1..]) { return 0 }
+    let limit_s = parse_count("time-limit", value)?
+    std.num.min(limit_s, TIME_LIMIT_S_MAX)
 }
 
-/// `<prefix>%0<suffix>` or with `%s`; `%%` is a percent sign.
-fn apply_atom_format(value: str, mut report: ReportOptions) -> bool {
-    let prefix = ""
-    let part = ""
-    let is_after_atom = false
-    let at: u64 = 0
-    while at < value.len() {
-        let byte = value.byte(at)
-        if byte == '\n' { return false }
-        if byte == '%' {
-            at += 1
-            if at == value.len() { return false }
-            if value.byte(at) != '%' {
-                if is_after_atom || (value.byte(at) != '0' && value.byte(at) != 's') { return false }
-                is_after_atom = true
-                prefix = std.mem.take(mut part)
-                at += 1
-                continue
-            }
+priv fn parse_format(value: str) -> Format fails { UsageError } {
+    match value {
+        "0" => .Text
+        "1" => .Competition
+        "2" => .Json
+        "3" => .Nothing
+        _ => fail invalid("outf", value, "a number from 0 to 3")
+    }
+}
+
+/// `<answers>[,<costs>][,<calls>]`.
+priv fn parse_quiet(value: str) -> Quiet fails { UsageError } {
+    if value.is_empty() { return Quiet { answers: .None, costs: .None, calls: .None } }
+    let levels: Vec<Selection> = []
+    for part in value.split(",") {
+        if !is_number(part) { fail invalid("quiet", value, "up to three numbers from 0 to 2") }
+        levels.push(match part {
+            "0" => .All
+            "1" => .Last
+            _ => .None
+        })
+    }
+    if levels.len() > 3 { fail invalid("quiet", value, "up to three numbers from 0 to 2") }
+    let answers = levels[0]
+    Quiet { answers, costs: levels.get_cloned(1) ?? answers, calls: levels.get_cloned(2) ?? .None }
+}
+
+/// `<mode>[,<bound>...]`.
+priv fn read_optimization(mut request: Request, value: str) fails { UsageError } {
+    let parts = value.split(",")
+    request.optimization = match std.text.ascii_lower_str(parts[0]) {
+        "opt" => .Optimum
+        "enum" => .WithinBounds
+        "optn" => .AllOptimal
+        "ignore" => .Ignore
+        _ => fail invalid("opt-mode", value, "opt, enum, optN or ignore")
+    }
+    for part in parts[1..] {
+        let bound = std.num.parse_i64(part) catch {
+            std.Malformed { .. } | std.Overflow { .. } => fail invalid("opt-mode", value, "numbers behind the mode")
         }
-        let start = at
-        at += 1
-        while at < value.len() && !value.is_char_boundary(at) { at += 1 }
-        part.push(value[start..at].clone())
+        request.cost_bounds.push(bound)
     }
-    report.atom_prefix = move prefix
-    report.atom_suffix = move part
-    is_after_atom
+}
+
+/// How answers are enumerated is up to the solver, so the names for that all mean the same.
+priv fn parse_enumeration(value: str) -> clingore.solver.EnumerationMode fails { UsageError } {
+    match std.text.ascii_lower_str(value) {
+        "auto" | "bt" | "record" | "domrec" => .Answers
+        "brave" => .Brave
+        "cautious" => .Cautious
+        _ => fail invalid("enum-mode", value, "brave, cautious or auto")
+    }
+}
+
+/// `<what>[,<n>]`. The number tunes clasp.
+priv fn parse_projection(value: str) -> ProjectionChoice fails { UsageError } {
+    let parts = std.text.ascii_lower_str(value).split(",")
+    let is_tuning_valid = parts.len() == 1 || (parts.len() == 2 && parts[1].len() == 1 && "0123".contains(parts[1]))
+    if !is_tuning_valid { fail invalid("project", value, "show, project or auto") }
+    match parts[0] {
+        "" | "auto" => .Automatic
+        "show" => .Shown
+        "project" => .Directives
+        "no" => .None
+        _ => fail invalid("project", value, "show, project or auto")
+    }
+}
+
+/// `none`, `all`, `<category>` or `no-<category>`. Later ones count.
+priv fn read_warnings(mut request: Request, value: str) fails { UsageError } {
+    if value == "all" {
+        request.hidden_warnings.clear()
+        return
+    }
+    if value == "none" {
+        request.hidden_warnings.clear()
+        for name in WARNINGS { request.hidden_warnings.push(name.clone()) }
+        return
+    }
+    let is_hidden = value.starts_with("no-")
+    let name = if is_hidden { value[3..].clone() } else { value.clone() }
+    let is_known = false
+    for known in WARNINGS { is_known = is_known || known == name }
+    if !is_known { fail invalid("warn", value, "none, all or a category, which --help lists") }
+    request.hidden_warnings.retain { hidden => hidden != name }
+    if is_hidden { request.hidden_warnings.push(move name) }
+}
+
+priv fn read_output(mut request: Request, value: str) fails { UsageError } {
+    match value {
+        "text" => request.goal = .WriteText
+        // `--text` is the more special wish.
+        "intermediate" => if request.goal is .Solve { request.goal = .WriteGround }
+        "reify" | "smodels" => fail UsageError { message: "'--output=$value' of clingo is not supported" }
+        _ => fail invalid("output", value, "text or intermediate")
+    }
+}
+
+priv fn read_mode(mut request: Request, value: str) fails { UsageError } {
+    match value {
+        "clingo" => {}
+        "clasp" => request.is_ground_input = true
+        "gringo" => if request.goal is .Solve { request.goal = .WriteGround }
+        _ => fail invalid("mode", value, "clingo, gringo or clasp")
+    }
 }

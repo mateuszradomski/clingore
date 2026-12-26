@@ -1,0 +1,118 @@
+/// Rules in normal form: no pools, no intervals within terms, no `_`, no chains of comparisons, and signs only where they
+/// belong. What planning and execution work with.
+namespace clingore.grounder
+
+pub enum Goal {
+    /// An atom that has to be possible, or not to be a fact. A `silent` one binds variables, but is no part of the ground rule.
+    Atom { negation: Negation, atom: NormalAtom, is_silent: bool }
+    Compare { comparator: Comparator, left: Term, right: Term }
+    /// The variable takes every integer from `low` to `high`.
+    Interval { variable: u32, low: Term, high: Term }
+    /// Never holds.
+    False
+    /// Has a term that never has a value, like `f(X)+1`. What it stands in goes away before anything else is checked.
+    Undefined
+    /// Of the rule's `aggregates`.
+    Aggregate(u32)
+    /// Of the rule's `conditionals`.
+    Conditional(u32)
+    /// Of the rule's `theories`.
+    Theory(u32)
+}
+
+pub struct NormalAtom {
+    pub predicate: u32
+    pub arguments: Vec<Term>
+}
+
+pub struct NormalElement {
+    pub tuple: Vec<Term>
+    pub goals: Vec<Goal>
+    /// What an element of a head derives.
+    pub atom: Option<NormalAtom> = .None
+}
+
+pub struct NormalAggregate {
+    pub negation: Negation
+    pub function: AggregateFunction
+    pub is_set: bool
+    /// The term of an `=` that may get its value from here is a single variable.
+    pub guards: Vec<Guard>
+    pub elements: Vec<NormalElement>
+    /// `{ a : c }`, which is `{ a } :- c`.
+    pub is_single_choice: bool = false
+}
+
+/// `literal : condition` in a body. `alternatives` are what the literal stands for: one of them has to hold.
+pub struct NormalConditional {
+    pub condition: Vec<Goal>
+    pub alternatives: Vec<Vec<Goal>>
+}
+
+/// `atoms : condition` in a head, which holds when all atoms do for some instance of the condition.
+pub struct Disjunct {
+    pub atoms: Vec<DerivedAtom>
+    pub condition: Vec<Goal>
+}
+
+pub struct DerivedAtom {
+    pub atom: NormalAtom
+    /// Intervals and calculations in its arguments.
+    pub goals: Vec<Goal>
+}
+
+pub fn NormalRule.never_applies(rule: NormalRule) -> bool {
+    for goal in rule.goals {
+        if goal is .False { return true }
+    }
+    false
+}
+
+pub fn has_undefined(goals: Vec<Goal>) -> bool {
+    for goal in goals {
+        if goal is .Undefined { return true }
+    }
+    false
+}
+
+pub enum NormalHead {
+    Constraint
+    Atom(NormalAtom)
+    Disjunction(Vec<Disjunct>)
+    /// The elements of `{ .. }` and other aggregates in heads, without their bounds.
+    Choice(NormalAggregate)
+    /// One element of a choice, its condition being part of the body.
+    ChoiceAtom(NormalAtom)
+    /// No answer may have the body without the aggregate. Its elements include the atoms that the choice derives.
+    Bounds(NormalAggregate)
+    Theory(NormalTheory)
+    Show(Term)
+    External { atom: NormalAtom, value: Term }
+    Minimize { weight: Term, priority: Term, tuple: Vec<Term> }
+    Edge { source: Term, target: Term }
+    Heuristic { atom: NormalAtom, value: Term, priority: Term, modifier: Term }
+    Project(NormalAtom)
+}
+
+pub struct NormalRule {
+    pub head: NormalHead
+    pub goals: Vec<Goal>
+    pub aggregates: Vec<NormalAggregate>
+    pub conditionals: Vec<NormalConditional>
+    pub theories: Vec<NormalTheory>
+    /// Names for messages, `NOTHING` for those that were not written. The part's parameters stand first.
+    pub variables: Vec<u32>
+    pub parameter_count: u32
+    /// Variables that belong to all of the rule although they do not occur outside of sets and conditions here: another
+    /// alternative of a pool has them there.
+    pub shared: Vec<u32>
+    /// The condition of `{ a : c }`, which has moved into the body, with the variables that it had.
+    pub moved: Vec<Goal>
+    /// `NOTHING` for rules that define a projection: they are used with whatever rule needs them.
+    pub part: u32
+    pub place: Place
+}
+
+pub fn NormalAtom.duplicate(atom: NormalAtom) -> NormalAtom {
+    NormalAtom { predicate: atom.predicate, arguments: atom.arguments.clone() }
+}

@@ -1,0 +1,190 @@
+/// From one answer to the next: what the options ask for, on top of the search.
+namespace clingore.solver
+
+@derive(Copy, Eq)
+pub enum Stage {
+    /// Each answer has to be better than the one before.
+    Improving
+    /// All answers that the limit on the costs allows.
+    Collecting
+}
+
+pub fn Solver.start(mut solver: Solver, assumptions: [clingore.program.Literal]) {
+    solver.search.backtrack(0)
+    solver.floor = .None
+    solver.has_answer = false
+    solver.is_enough = false
+    solver.check_index = 0
+    solver.given = solver.step_assumptions.clone()
+    solver.program.push_external_values(mut solver.given)
+    for literal in assumptions {
+        let place = literal.atom().to_u64()
+        // An atom that no step knows is false.
+        let known = if place < solver.program.literals.len() { solver.program.literals[place] } else { NO_LITERAL }
+        let positive = if known == NO_LITERAL { FALSE_LITERAL } else { known }
+        solver.given.push(if literal.is_negative() { positive ^ 1 } else { positive })
+    }
+    let uses_costs = solver.program.priorities.len() > 0 && !(solver.options.optimization is .Ignore)
+    if !uses_costs { solver.options.optimization = .Ignore }
+    solver.stage = if solver.options.optimization is .Optimum | .AllOptimal { .Improving } else { .Collecting }
+    solver.cores.reset(solver.search.work, solver.options.seed)
+    if uses_costs {
+        solver.objective.prepare(mut solver.search, solver.program)
+        solver.objective.prefer_cheap(mut solver.search)
+        solver.objective.restrict(mut solver.search, solver.options.cost_bounds, false)
+    }
+    if !(solver.options.enumeration is .Answers) || solver.options.projection is .Outputs {
+        solver.program.add_output_literals(mut solver.search)
+    }
+    let seed = solver.options.seed
+    solver.pace.start(seed >= SEED_HURRIED)
+    if seed != 0 { solver.search.order.scatter(seed) }
+    solver.settle()
+}
+
+/// Takes over new constraints and collects what is assumed. The search begins at the top again.
+pub fn Solver.settle(mut solver: Solver) {
+    solver.search.settle()
+    solver.assumptions.clear()
+    // Its level takes the decisions that enumeration turns over last. On level 0 they would be true for good.
+    solver.assumptions.push(TRUE_LITERAL)
+    push_all(mut solver.assumptions, solver.given)
+    if solver.objective.limit is .Some(limit) { solver.assumptions.push(limit) }
+    push_all(mut solver.assumptions, solver.cores.proven)
+    if solver.consequences.demand is .Some(demand) { solver.assumptions.push(demand) }
+}
+
+/// Forgets what the search has assumed for itself.
+priv fn Solver.release(mut solver: Solver) {
+    solver.search.backtrack(0)
+    for unit in solver.units { solver.search.add_clause([unit]) }
+    solver.units.clear()
+    solver.cores.reset(solver.search.work, solver.options.seed)
+    solver.objective.release(mut solver.search)
+    solver.consequences.release(mut solver.search)
+}
+
+pub fn Solver.accept_answer(mut solver: Solver) -> Event {
+    solver.has_answer = true
+    solver.summary.answer_count += 1
+    if solver.stage is .Collecting && solver.options.optimization is .AllOptimal { solver.summary.optimal_count += 1 }
+    if solver.collects_consequences() {
+        let outputs = solver.program.output_literals
+        if solver.summary.answer_count == 1 {
+            solver.consequences.start(outputs.len(), solver.options.enumeration is .Brave)
+        }
+        solver.consequences.update(solver.search, outputs)
+    }
+    .Answer
+}
+
+/// Before the optimum is known, `AllOptimal` answers are plain ones.
+pub fn Solver.collects_consequences(solver: Solver) -> bool {
+    if solver.options.enumeration is .Answers { return false }
+    solver.stage is .Collecting || solver.options.optimization is .Optimum
+}
+
+pub fn Solver.consequence_changes(solver: Solver) -> Vec<u32> {
+    solver.consequences.changes(solver.search, solver.program.output_literals, solver.assumptions.len().to_u32())
+}
+
+/// There is nothing left under the current assumptions. Goes on with the optimal answers if they are asked for.
+pub fn Solver.exhaust(mut solver: Solver) -> Option<Event> {
+    let has_found = solver.summary.answer_count > 0
+    if solver.stage is .Improving && has_found && solver.options.optimization is .AllOptimal {
+        solver.stage = .Collecting
+        solver.summary.answer_count = 0
+        solver.summary.is_optimum = true
+        solver.release()
+        solver.objective.restrict(mut solver.search, solver.best_costs, false)
+        solver.settle()
+        return .None
+    }
+    solver.summary.reason = .Exhausted
+    solver.summary.is_optimum = has_found && !(solver.options.optimization is .Ignore)
+    solver.finish()
+    .Some(.Finished)
+}
+
+/// Leaves the solver ready for another step or search.
+pub fn Solver.finish(mut solver: Solver) {
+    solver.release()
+    solver.floor = .None
+    solver.has_answer = false
+    solver.search.settle()
+}
+
+/// Looks for the next answer after the current one. False if there cannot be one.
+pub fn Solver.leave_answer(mut solver: Solver) -> bool {
+    solver.has_answer = false
+    let is_counted = !(solver.stage is .Improving && solver.options.optimization is .AllOptimal)
+    solver.is_enough = is_counted && solver.summary.answer_count == solver.options.answers_max
+    if solver.is_enough && solver.search.level().to_u64() == solver.assumptions.len() { return false }
+    if solver.stage is .Improving {
+        if solver.is_enough { return true }
+        solver.collect_best()
+        if !solver.note_costs() { return false }
+        solver.search.backtrack(0)
+        solver.objective.restrict(mut solver.search, solver.best_costs, true)
+        solver.prepare_cores()
+        return !solver.search.is_contradictory
+    }
+    if !(solver.options.enumeration is .Answers) {
+        let changes = solver.consequence_changes()
+        // For brave ones clingo does not notice, and the exit code tells.
+        if changes.is_empty() && !(solver.is_enough && solver.options.enumeration is .Brave) { return false }
+        if solver.is_enough { return true }
+        solver.search.backtrack(0)
+        solver.consequences.ask(mut solver.search, changes)
+        solver.settle()
+        return !solver.search.is_contradictory
+    }
+    if !(solver.options.projection is .None) { solver.stand_on_projection() }
+    solver.floor = .Some(solver.search.level())
+    solver.retreat()
+}
+
+priv fn Solver.collect_best(mut solver: Solver) {
+    solver.best_costs.clear()
+    for priority in solver.program.priorities { solver.best_costs.push(priority.cost_in(solver.search)) }
+}
+
+/// Decides the projected atoms as in the current answer, and nothing else. Turning over the last decision then excludes all
+/// answers that look like this one.
+priv fn Solver.stand_on_projection(mut solver: Solver) {
+    let is_outputs = solver.options.projection is .Outputs
+    let wanted: Vec<u32> = []
+    for literal in if is_outputs { solver.program.output_literals.view_of() } else { solver.program.projected.view_of() } {
+        wanted.push(if solver.search.is_true(literal) { literal } else { literal ^ 1 })
+    }
+    solver.search.backtrack(std.num.max(solver.lowest_level(), solver.assumptions.len().to_u32()))
+    for literal in wanted {
+        if solver.search.is_open(literal) { solver.search.decide(literal) }
+        assert solver.search.is_true(literal)
+        // The answer satisfies all that was learnt, so there is no conflict on the way to it.
+        let is_consistent = solver.propagate()
+        assert is_consistent
+    }
+}
+
+/// Turns the last decision of the floor over, or that of the next lower level if that contradicts what was learnt. The
+/// assumptions are never turned over. False if they are all that is left.
+pub fn Solver.retreat(mut solver: Solver) -> bool {
+    let floor = solver.lowest_level()
+    while floor.to_u64() > solver.assumptions.len() {
+        let decision = solver.search.decision_of(floor)
+        floor -= 1
+        solver.search.backtrack(floor)
+        let is_consistent = true
+        for unit in solver.units {
+            if solver.search.is_open(unit) { solver.search.imply(unit, NO_REASON) }
+            is_consistent = is_consistent && solver.search.is_true(unit)
+        }
+        let .Some(literal) = decision else { continue }
+        if !is_consistent || solver.search.is_true(literal) { continue }
+        if solver.search.is_open(literal) { solver.search.imply(literal ^ 1, NO_REASON) }
+        solver.floor = .Some(floor)
+        return true
+    }
+    false
+}

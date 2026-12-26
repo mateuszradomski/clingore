@@ -1,241 +1,164 @@
-/// `--outf=2`.
+/// `--outf=2`. Keys and nesting are those of clingo. It is written as it happens, so that a long list of answers
+/// does not have to wait in memory.
 namespace clingore.run
 
-struct JsonState {
-    /// What has to come before the next value.
-    needs_comma: bool = false
-    /// `{` or `[`.
-    open: Vec<u8> = []
-    /// A call has begun and has no `Stop` yet.
-    is_in_call: bool = false
+priv const INDENT: str = "                "
+
+/// Keeps track of commas and indentation.
+@derive(Copy)
+struct JsonWriter {
+    depth: u64 = 0
+    is_first: bool = true
 }
 
-fn Reporter.json_indent(mut reporter: Reporter) {
-    if reporter.json.needs_comma { reporter.out.push_str(",\n") }
-    // clasp always writes at least one space here, except for the outermost object.
-    for _ in 0..reporter.json.open.len() * 2 { reporter.out.push_byte(' ') }
+fn JsonWriter.begin_item(mut json: JsonWriter, mut out: std.bytes.Bytes) {
+    if json.depth == 0 { return }
+    out.push_str(if json.is_first { "\n" } else { ",\n" })
+    json.is_first = false
+    json.push_indent(mut out)
 }
 
-fn Reporter.push_json_key(mut reporter: Reporter, key: str) {
-    reporter.json_indent()
-    if key.is_empty() { return }
-    reporter.out.push_str("\"$key\": ")
+fn JsonWriter.push_indent(json: JsonWriter, mut out: std.bytes.Bytes) {
+    assert json.depth * 2 <= INDENT.len()
+    out.push_str(INDENT[0..json.depth * 2])
 }
 
-fn Reporter.open_json(mut reporter: Reporter, key: str, bracket: u8, starts_line: bool) {
-    reporter.push_json_key(key)
-    reporter.json.open.push(bracket)
-    reporter.out.push_byte(bracket)
-    reporter.out.push_byte('\n')
-    reporter.json.needs_comma = false
-    if starts_line { reporter.json_indent() }
+fn JsonWriter.name(mut json: JsonWriter, mut out: std.bytes.Bytes, name: str) {
+    assert json.depth > 0
+    json.begin_item(mut out)
+    out.push_byte('"')
+    out.push_str(name)
+    out.push_str("\": ")
 }
 
-fn Reporter.close_json(mut reporter: Reporter) {
-    let last = reporter.json.open.len() - 1
-    let bracket = reporter.json.open[last]
-    reporter.json.open.truncate(last)
-    reporter.json.needs_comma = false
-    reporter.out.push_byte('\n')
-    reporter.json_indent()
-    reporter.out.push_byte(if bracket == '{' { '}' } else { ']' })
-    reporter.json.needs_comma = true
+/// Behind a name, or as an item of a list after `begin_item`.
+fn JsonWriter.open(mut json: JsonWriter, mut out: std.bytes.Bytes, bracket: u8) {
+    assert bracket == '{' || bracket == '['
+    out.push_byte(bracket)
+    json.depth += 1
+    json.is_first = true
 }
 
-fn Reporter.close_json_until(mut reporter: Reporter, depth: u64) {
-    while reporter.json.open.len() > depth { reporter.close_json() }
+fn JsonWriter.close(mut json: JsonWriter, mut out: std.bytes.Bytes, bracket: u8) {
+    assert bracket == '}' || bracket == ']'
+    assert json.depth > 0
+    json.depth -= 1
+    json.is_first = false
+    out.push_byte('\n')
+    json.push_indent(mut out)
+    out.push_byte(bracket)
 }
 
-fn Reporter.push_json_text(mut reporter: Reporter, text: [u8]) {
-    reporter.out.push_byte('"')
-    for byte in text {
-        let escape: u8 = match byte {
-            8 => 'b'
-            12 => 'f'
-            '\n' => 'n'
-            '\r' => 'r'
-            '\t' => 't'
-            '"' => '"'
-            '\\' => '\\'
-            _ => 0
+fn JsonWriter.count(mut json: JsonWriter, mut out: std.bytes.Bytes, name: str, count: u64) {
+    json.name(mut out, name)
+    out.push_u64(count)
+}
+
+/// `text` needs no escapes.
+fn JsonWriter.word(mut json: JsonWriter, mut out: std.bytes.Bytes, name: str, text: str) {
+    json.name(mut out, name)
+    out.push_byte('"')
+    out.push_str(text)
+    out.push_byte('"')
+}
+
+fn JsonWriter.seconds(mut json: JsonWriter, mut out: std.bytes.Bytes, name: str, time_ns: u64) {
+    json.name(mut out, name)
+    push_seconds(mut out, time_ns, 3)
+}
+
+fn JsonWriter.costs(mut json: JsonWriter, mut out: std.bytes.Bytes, costs: [i64]) {
+    json.name(mut out, "Costs")
+    json.open(mut out, '[')
+    json.begin_item(mut out)
+    push_costs(mut out, costs, ", ")
+    json.close(mut out, ']')
+}
+
+fn JsonWriter.header(mut json: JsonWriter, mut out: std.bytes.Bytes, inputs: [str]) {
+    assert json.depth == 0
+    json.open(mut out, '{')
+    json.word(mut out, "Solver", solver_name())
+    json.name(mut out, "Input")
+    json.open(mut out, '[')
+    json.begin_item(mut out)
+    for index in 0..inputs.len() {
+        if index > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, inputs[index])
+    }
+    json.close(mut out, ']')
+    json.name(mut out, "Call")
+    json.open(mut out, '[')
+}
+
+fn JsonWriter.answer(mut json: JsonWriter, mut out: std.bytes.Bytes, answer: Answer, shown: Shown) {
+    json.begin_item(mut out)
+    json.open(mut out, '{')
+    json.seconds(mut out, "Time", answer.time_ns)
+    if shown.has_values {
+        json.name(mut out, "Value")
+        json.open(mut out, '[')
+        json.begin_item(mut out)
+        for index in 0..answer.values.len() {
+            if index > 0 { out.push_str(", ") }
+            std.json.push_str_bytes(mut out, answer.values.text(index))
         }
-        if escape != 0 { reporter.out.push_byte('\\') }
-        reporter.out.push_byte(if escape != 0 { escape } else { byte })
+        json.close(mut out, ']')
     }
-    reporter.out.push_byte('"')
-}
-
-fn Reporter.json_text(mut reporter: Reporter, key: str, text: str) {
-    reporter.push_json_key(key)
-    let bytes = std.bytes.of_str(text)
-    reporter.push_json_text(bytes)
-    reporter.json.needs_comma = true
-}
-
-fn Reporter.json_count(mut reporter: Reporter, key: str, value: u64) {
-    reporter.push_json_key(key)
-    reporter.out.push_u64(value)
-    reporter.json.needs_comma = true
-}
-
-fn Reporter.json_number(mut reporter: Reporter, key: str, value: f64) {
-    reporter.push_json_key(key)
-    push_fixed(mut reporter.out, value, 3)
-    reporter.json.needs_comma = true
-}
-
-fn Reporter.begin_json(mut reporter: Reporter, solver_name: str, version: str, inputs: Vec<str>) {
-    reporter.open_json("", '{', false)
-    reporter.json_text("Solver", "$solver_name version $version")
-    reporter.open_json("Input", '[', true)
-    for i in 0..inputs.len() {
-        if i > 0 { reporter.out.push_byte(',') }
-        let bytes = std.bytes.of_str(inputs[i])
-        reporter.push_json_text(bytes)
+    if shown.has_costs {
+        if answer.consequences is .Some(consequences) { json.consequences(mut out, consequences) }
+        if answer.costs.len() > 0 { json.costs(mut out, answer.costs) }
     }
-    reporter.close_json()
-    reporter.open_json("Call", '[', false)
+    json.close(mut out, '}')
 }
 
-fn Reporter.begin_json_call(mut reporter: Reporter) {
-    reporter.close_json_until(2)
-    reporter.open_json("", '{', false)
-    reporter.json_number("Start", seconds(reporter.now_ns))
-    reporter.json.is_in_call = true
+fn JsonWriter.consequences(mut json: JsonWriter, mut out: std.bytes.Bytes, consequences: Consequences) {
+    json.name(mut out, "Consequences")
+    json.open(mut out, '{')
+    json.count(mut out, "True", consequences.sure_count)
+    json.count(mut out, "Open", consequences.open_count)
+    json.close(mut out, '}')
 }
 
-fn Reporter.end_json_call(mut reporter: Reporter) {
-    reporter.close_json_until(3)
-    reporter.json_number("Stop", seconds(reporter.now_ns))
-    reporter.json.is_in_call = false
-    if reporter.options.calls != PRINT_LAST { reporter.close_json() }
+fn JsonWriter.verdict(mut json: JsonWriter, mut out: std.bytes.Bytes, outcome: Outcome) {
+    json.word(mut out, "Result", outcome.verdict().name())
 }
 
-fn Reporter.end_json(mut reporter: Reporter) {
-    reporter.close_json_until(0)
-    reporter.out.push_byte('\n')
-    reporter.json.needs_comma = false
-}
-
-fn Reporter.open_witness(mut reporter: Reporter, time_ns: u64) {
-    let depth = reporter.json.open.len()
-    if reporter.json.open[depth - 1] != '[' { reporter.open_json("Witnesses", '[', false) }
-    reporter.open_json("", '{', false)
-    reporter.json_number("Time", seconds(time_ns))
-}
-
-fn Reporter.push_json_model(
-    mut reporter: Reporter, solving: clingore.solve.Solving, ground: clingore.program.Program, shows_atoms: bool
-    shows_costs: bool
-) {
-    let has_consequences = solving.has_consequences()
-    let has_quality = shows_costs && (has_consequences || solving.has_costs())
-    if !shows_atoms && !has_quality { return }
-    reporter.open_witness(reporter.model_ns)
-    if shows_atoms { reporter.push_json_atoms(solving, ground) }
-    if has_quality && has_consequences { reporter.json_consequences(solving) }
-    if has_quality && solving.has_costs() { reporter.json_sums("Costs", solving.solver.enumeration.costs) }
-    reporter.close_json()
-}
-
-fn Reporter.push_json_atoms(mut reporter: Reporter, solving: clingore.solve.Solving, ground: clingore.program.Program) {
-    reporter.open_json("Value", '[', true)
-    let is_first = true
-    for output in solving.problem.facts { reporter.push_json_atom(ground, output, mut is_first) }
-    let is_split = solving.is_split()
-    for pass in 0..2u32 {
-        if pass == 1 && !is_split { break }
-        for shown in solving.problem.shown {
-            if !solving.is_answered(shown.literal) { continue }
-            if is_split && solving.is_certain(shown.literal) != (pass == 0) { continue }
-            reporter.push_json_atom(ground, shown.output, mut is_first)
-        }
+/// `call_count` is `None` for a single call among others.
+fn JsonWriter.summary(mut json: JsonWriter, mut out: std.bytes.Bytes, outcome: Outcome, call_count: Option<u64>) {
+    if outcome.interruption is .Some(interruption) { json.count(mut out, interruption.name(), 1) }
+    json.name(mut out, "Models")
+    json.open(mut out, '{')
+    json.count(mut out, "Number", outcome.answer_count)
+    json.word(mut out, "More", if outcome.is_exhausted { "no" } else { "yes" })
+    if outcome.conclusions is .Some(conclusions) && outcome.is_satisfiable {
+        json.word(mut out, consequence_name(conclusions.enumeration), certainty_of(outcome.is_exhausted).name())
+        json.consequences(mut out, conclusions.consequences)
     }
-    reporter.close_json()
+    if outcome.is_optimization && outcome.costs.len() > 0 {
+        json.word(mut out, "Optimum", certainty_of(outcome.is_optimum).name())
+        json.count(mut out, "Optimal", outcome.optimal_count)
+        json.costs(mut out, outcome.costs)
+    }
+    json.close(mut out, '}')
+    if call_count is .Some(count) { json.count(mut out, "Calls", count) }
+    json.times(mut out, outcome.times)
 }
 
-fn Reporter.push_json_atom(mut reporter: Reporter, ground: clingore.program.Program, output: u32, mut is_first: bool) {
-    if !is_first { reporter.out.push_str(", ") }
-    is_first = false
-    match ground.outputs[output].name {
-        .Text(range) => reporter.push_json_text(ground.text_of(range))
-        .Symbol { bits, .. } => {
-            let name = std.bytes.Bytes.new()
-            reporter.symbols.push_symbol(mut name, clingore.ground.Symbol { bits })
-            reporter.push_json_text(name.view_of())
-        }
-    }
+fn JsonWriter.times(mut json: JsonWriter, mut out: std.bytes.Bytes, times: Times) {
+    json.name(mut out, "Time")
+    json.open(mut out, '{')
+    json.seconds(mut out, "Total", times.total_ns)
+    json.seconds(mut out, "Solve", times.solving_ns)
+    json.seconds(mut out, "Model", times.first_answer_ns)
+    json.seconds(mut out, "Unsat", times.proof_ns)
+    json.seconds(mut out, "CPU", times.cpu_ns)
+    json.close(mut out, '}')
 }
 
-fn Reporter.json_consequences(mut reporter: Reporter, solving: clingore.solve.Solving) {
-    let count = count_consequences(solving)
-    reporter.open_json("Consequences", '{', false)
-    reporter.json_count("True", count.certain)
-    reporter.json_count("Open", count.open)
-    reporter.close_json()
-}
-
-fn Reporter.json_sums(mut reporter: Reporter, key: str, sums: Vec<i64>) {
-    reporter.open_json(key, '[', true)
-    for i in 0..sums.len() {
-        if i > 0 { reporter.out.push_str(", ") }
-        reporter.out.push_i64(sums[i])
-    }
-    reporter.close_json()
-}
-
-fn Reporter.push_json_bound(mut reporter: Reporter, solving: clingore.solve.Solving) {
-    reporter.open_witness(reporter.now_ns)
-    let sums: Vec<i64> = []
-    if solving.models_len > 0 {
-        for i in 0..solving.solver.lower_level { sums.push(solving.solver.enumeration.costs[i]) }
-    }
-    sums.push(solving.solver.lower_bound)
-    reporter.json_sums("Lower", sums)
-    reporter.close_json()
-}
-
-fn Reporter.push_json_summary(
-    mut reporter: Reporter, solving: clingore.solve.Solving, summary: CallSummary, is_final: bool
-) {
-    // After an error, nothing else ends the call.
-    if is_final && reporter.json.is_in_call { reporter.end_json_call() }
-    reporter.close_json_until(if is_final { 1 } else { 3 })
-    reporter.json_text("Result", result_text(FORMAT_TEXT, solving, summary))
-    if reporter.options.verbosity == 0 { return }
-    if summary.stopped != STOPPED_NOT {
-        reporter.json_count(if summary.stopped == STOPPED_BY_TIME { "TIME LIMIT" } else { "INTERRUPTED" }, 1)
-    }
-    reporter.open_json("Models", '{', false)
-    reporter.json_count("Number", summary.models_len)
-    reporter.json_text("More", if summary.is_exhausted { "no" } else { "yes" })
-    if summary.result == clingore.solve.RESULT_SATISFIABLE { reporter.push_json_answer_summary(solving, summary) }
-    reporter.close_json()
-    if solving.has_lower_bound() && !solving.is_optimum() {
-        reporter.open_json("Bounds", '{', false)
-        reporter.json_sums("Lower", solving.lower_bounds())
-        reporter.json_sums("Upper", if solving.has_costs() { solving.solver.enumeration.costs.clone() } else { [] })
-        reporter.close_json()
-    }
-    if is_final { reporter.json_count("Calls", summary.call.to_u64() + 1) }
-    reporter.open_json("Time", '{', false)
-    reporter.json_number("Total", seconds(summary.total_ns))
-    reporter.json_number("Solve", seconds(summary.solve_ns))
-    reporter.json_number("Model", seconds(summary.first_model_ns))
-    reporter.json_number("Unsat", seconds(summary.proof_ns))
-    reporter.json_number("CPU", seconds(summary.processor_ns))
-    reporter.close_json()
-}
-
-fn Reporter.push_json_answer_summary(mut reporter: Reporter, solving: clingore.solve.Solving, summary: CallSummary) {
-    if solving.has_consequences() {
-        let is_brave = solving.solver.enumeration.options.mode == clingore.solve.ENUMERATE_BRAVE
-        let key = if is_brave { "Brave" } else { "Cautious" }
-        reporter.json_text(key, if summary.is_exhausted { "yes" } else { "unknown" })
-        reporter.json_consequences(solving)
-    }
-    if !solving.has_optimization() { return }
-    reporter.json_text("Optimum", if solving.is_optimum() { "yes" } else { "unknown" })
-    reporter.json_count("Optimal", summary.optimal_len)
-    reporter.json_sums("Costs", solving.solver.enumeration.costs)
+fn JsonWriter.work(mut json: JsonWriter, mut out: std.bytes.Bytes, work: Work) {
+    json.name(mut out, "Stats")
+    json.open(mut out, '{')
+    for field in work.fields() { json.count(mut out, field.name, field.count) }
+    json.close(mut out, '}')
 }

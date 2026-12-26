@@ -1,0 +1,52 @@
+/// Counts so small that clauses say them better: propagation finds more in a watch list than in a counter, and learnt clauses
+/// can go through single clauses instead of the whole count.
+namespace clingore.solver
+
+/// More clauses than this, for one count, and the counter is better.
+priv const COUNT_CLAUSES_MAX: u64 = 60
+
+/// How many subsets of `size` out of `total`, or a number beyond `COUNT_CLAUSES_MAX`.
+priv fn subset_count(total: u64, size: u64) -> u64 {
+    assert size <= total
+    let count: u64 = 1
+    for index in 0..std.num.min(size, total - size) {
+        count = count * (total - index) / (index + 1)
+        if count > COUNT_CLAUSES_MAX { return count }
+    }
+    count
+}
+
+/// Whether a literal for "at least `bound` of `total`" takes few clauses.
+pub fn is_small_count(total: u64, bound: u64) -> bool {
+    assert bound >= 1
+    if bound > total { return false }
+    subset_count(total, bound) + subset_count(total, total - bound + 1) <= COUNT_CLAUSES_MAX
+}
+
+/// Makes `literal` equal to: at least `bound` of `literals` are true.
+pub fn Search.define_count(mut search: Search, literal: u32, literals: [u32], bound: u64) {
+    assert bound >= 1
+    assert bound <= literals.len()
+    // Any `bound` true ones make it true; if so many are false that the others are too few, it is false.
+    search.add_subsets(literal, literals, bound, 1)
+    search.add_subsets(literal ^ 1, literals, literals.len() - bound + 1, 0)
+}
+
+/// For each subset of the size the clause: `first`, or one of the subset, with `sign` 1 for its negation.
+priv fn Search.add_subsets(mut search: Search, first: u32, literals: [u32], size: u64, sign: u32) {
+    let chosen: Vec<u64> = []
+    for index in 0..size { chosen.push(index) }
+    let clause: Vec<u32> = []
+    while true {
+        clause.clear()
+        clause.push(first)
+        for index in chosen { clause.push(literals[index] ^ sign) }
+        search.add_clause(clause)
+        // The next subset in lexicographic order: the last member that can move does, and those behind it follow closely.
+        let place = size
+        while place > 0 && chosen[place - 1] == literals.len() - size + place - 1 { place -= 1 }
+        if place == 0 { return }
+        let next = chosen[place - 1] + 1
+        for index in place - 1..size { chosen[index] = next + index + 1 - place }
+    }
+}

@@ -18,11 +18,6 @@ priv fn some_numbers(mut t: std.Tape) -> Vec<u64> {
 
 priv fn sorts_otherwise(mut t: std.Tape) -> str {
     let numbers = some_numbers(mut t)
-    let expected = numbers.clone()
-    expected.sort()
-    let sorted = numbers.clone()
-    sort_numbers(mut sorted)
-    if sorted != expected { return "numbers of ${numbers.len()}" }
     let texts: Vec<str> = numbers.map { number => "$number" }
     let expected_texts = texts.clone()
     expected_texts.sort()
@@ -41,16 +36,10 @@ priv fn moves_equal_items(mut t: std.Tape) -> str {
     if sorted == expected { "" } else { "items of ${items.len()}" }
 }
 
-test "numbers and texts are sorted like std does" (seed: u64) {
+test "texts are sorted like std does" (seed: u64) {
     clingore.testing.assert_holds("sorts otherwise", seed, 1_000, sorts_otherwise)
 }
 
 test "equal items keep their order" (seed: u64) {
     clingore.testing.assert_holds("moves equal items", seed, 1_000, moves_equal_items)
-}
-
-test "indices are sorted" {
-    let indices: Vec<u32> = [7, 0, std.u32.MAX, 7, 1]
-    sort_indices(mut indices)
-    assert indices == [0, 1, 7, 7, std.u32.MAX]
 }

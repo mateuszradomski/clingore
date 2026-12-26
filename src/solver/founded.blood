@@ -1,0 +1,275 @@
+/// Keeps the atoms of positive cycles founded: each one that is not false has a source, a body that can hold and whose own
+/// atoms have sources, without a cycle. Atoms that lose theirs and find no other form an unfounded set, and are false.
+///
+/// Sources stay valid when the search goes back, so only atoms without one need another look then.
+namespace clingore.solver
+
+pub const NO_SOURCE: u32 = std.u32.MAX
+/// In place of an atom: the literal of a sum does not depend on the component.
+pub const OUTSIDE: u32 = std.u32.MAX
+
+@derive(Copy)
+pub struct FoundedAtom {
+    pub literal: u32
+    pub source: u32
+    /// Of `links`: bodies that support it, and bodies that need it.
+    pub supports: Span
+    pub uses: Span
+}
+
+/// A body as seen from one component.
+@derive(Copy)
+pub struct FoundedBody {
+    pub literal: u32
+    /// Of `links`: atoms it supports, and atoms it needs. Those of a sum are in `terms`.
+    pub heads: Span
+    pub needs: Span
+    /// 0 when all needs count.
+    pub bound: i64
+    /// Needs without a source, unless it is a sum.
+    pub missing: u32
+    /// How many atoms have it as their source.
+    pub source_count: u32
+}
+
+@derive(Copy)
+pub struct Term {
+    pub atom: u32
+    pub literal: u32
+    pub weight: u32
+    /// The sum relies on it, as long as it is a source. An atom that finds its source later must not count, because that
+    /// may depend on this sum.
+    pub is_relied_on: bool
+}
+
+/// A body to look at when a literal becomes true.
+@derive(Copy)
+priv struct Alarm {
+    body: u32
+    next: u32
+}
+
+priv const NO_ALARM: u32 = std.u32.MAX
+
+pub struct Founded {
+    pub atoms: Vec<FoundedAtom>
+    pub bodies: Vec<FoundedBody>
+    pub links: Vec<u32>
+    pub terms: Vec<Term>
+    /// By literal, the first of a chain in `alarms`.
+    priv first_alarms: Vec<u32>
+    priv alarms: Vec<Alarm>
+    /// How much of the trail was seen.
+    priv head: u64
+    /// Atoms without a source. Up to `hopeless` they were false when last looked at, and are until the search goes back.
+    priv lost: Vec<u32>
+    priv hopeless: u64
+    /// Those of `lost` whose bodies do not know yet.
+    priv fresh_loss: Vec<u32>
+    priv gained: Vec<u32>
+    /// By atom, for the set being built.
+    pub is_member: Vec<bool>
+    pub members: Vec<u32>
+    pub reason: Vec<u32>
+}
+
+pub fn Founded.new() -> Founded {
+    Founded {
+        atoms: [], bodies: [], links: [], terms: [], first_alarms: [], alarms: [], head: 0, lost: [], hopeless: 0
+        fresh_loss: [], gained: [], is_member: [], members: [], reason: []
+    }
+}
+
+/// The bodies and atoms from these numbers on are new and complete.
+pub fn Founded.start(mut founded: Founded, first_atom: u64, first_body: u64) {
+    for body in first_body..founded.bodies.len() {
+        let record = founded.bodies[body]
+        founded.add_alarm(record.literal ^ 1, body.to_u32())
+        if record.bound == 0 { continue }
+        for index in record.needs.start..record.needs.end {
+            founded.add_alarm(founded.terms[index.to_u64()].literal ^ 1, body.to_u32())
+        }
+    }
+    for atom in first_atom..founded.atoms.len() {
+        founded.lost.push(atom.to_u32())
+        founded.is_member.push(false)
+    }
+    founded.hopeless = 0
+}
+
+priv fn Founded.add_alarm(mut founded: Founded, trigger: u32, body: u32) {
+    while founded.first_alarms.len() <= trigger.to_u64() { founded.first_alarms.push(NO_ALARM) }
+    founded.alarms.push(Alarm { body, next: founded.first_alarms[trigger.to_u64()] })
+    founded.first_alarms[trigger.to_u64()] = founded.alarms.len().to_u32() - 1
+}
+
+/// The search went back to a shorter trail, or a longer one that begins like it.
+@inline
+pub fn Founded.rewind(mut founded: Founded, trail_length: u64) {
+    founded.head = std.num.min(founded.head, trail_length)
+    founded.hopeless = 0
+}
+
+/// Makes atoms false that nothing founds. The search has to propagate them. False on a conflict, which is in
+/// `search.conflict` then.
+pub fn Founded.propagate(mut founded: Founded, mut search: Search) -> bool {
+    assert search.is_settled()
+    while founded.head < search.trail_length {
+        let literal = search.trail[founded.head].to_u64()
+        founded.head += 1
+        if literal >= founded.first_alarms.len() { continue }
+        let alarm = founded.first_alarms[literal]
+        while alarm != NO_ALARM {
+            let record = founded.alarms[alarm.to_u64()]
+            let body = founded.bodies[record.body.to_u64()]
+            search.work += 1
+            if body.source_count > 0 && !founded.is_reliable(search, body) { founded.drop_source(record.body) }
+            alarm = record.next
+        }
+    }
+    if founded.hopeless == founded.lost.len() { return true }
+    founded.spread_loss(mut search)
+    founded.find_sources(mut search)
+    founded.falsify(mut search)
+}
+
+/// Whether a body that is a source can stay one.
+priv fn Founded.is_reliable(founded: Founded, search: Search, body: FoundedBody) -> bool {
+    if search.is_false(body.literal) { return false }
+    if body.bound == 0 { return body.missing == 0 }
+    let weight: i64 = 0
+    for index in body.needs.start..body.needs.end {
+        let term = founded.terms[index.to_u64()]
+        if term.is_relied_on && !search.is_false(term.literal) { weight += term.weight.to_i64() }
+    }
+    weight >= body.bound
+}
+
+priv fn Founded.drop_source(mut founded: Founded, body: u32) {
+    let record = founded.bodies[body.to_u64()]
+    for index in record.heads.start..record.heads.end {
+        let atom = founded.links[index.to_u64()]
+        if founded.atoms[atom.to_u64()].source != body { continue }
+        founded.atoms[atom.to_u64()].source = NO_SOURCE
+        founded.lost.push(atom)
+        founded.fresh_loss.push(atom)
+    }
+    founded.bodies[body.to_u64()].source_count = 0
+}
+
+/// Bodies that need an atom without a source are none themselves.
+priv fn Founded.spread_loss(mut founded: Founded, mut search: Search) {
+    while founded.fresh_loss.try_pop() is .Some(atom) {
+        let uses = founded.atoms[atom.to_u64()].uses
+        search.work += (uses.end - uses.start).to_u64()
+        for index in uses.start..uses.end {
+            let body = founded.links[index.to_u64()]
+            let place = body.to_u64()
+            if founded.bodies[place].bound == 0 {
+                founded.bodies[place].missing += 1
+            } else {
+                founded.forget_term(founded.bodies[place], atom)
+            }
+            if founded.bodies[place].source_count == 0 { continue }
+            if !founded.is_reliable(search, founded.bodies[place]) { founded.drop_source(body) }
+        }
+    }
+}
+
+priv fn Founded.forget_term(mut founded: Founded, body: FoundedBody, atom: u32) {
+    for index in body.needs.start..body.needs.end {
+        if founded.terms[index.to_u64()].atom == atom { founded.terms[index.to_u64()].is_relied_on = false }
+    }
+}
+
+/// Looks for new sources of the atoms that may still hold.
+priv fn Founded.find_sources(mut founded: Founded, mut search: Search) {
+    for index in founded.hopeless..founded.lost.len() {
+        let atom = founded.lost[index]
+        let record = founded.atoms[atom.to_u64()]
+        if record.source != NO_SOURCE || search.is_false(record.literal) { continue }
+        for link in record.supports.start..record.supports.end {
+            search.work += 1
+            if founded.try_source(search, atom, founded.links[link.to_u64()]) { break }
+        }
+        founded.spread_gain(mut search)
+    }
+    let write: u64 = 0
+    for read in 0..founded.lost.len() {
+        let atom = founded.lost[read]
+        if founded.atoms[atom.to_u64()].source != NO_SOURCE { continue }
+        founded.lost[write] = atom
+        write += 1
+    }
+    founded.lost.truncate(write)
+}
+
+priv fn Founded.try_source(mut founded: Founded, search: Search, atom: u32, body: u32) -> bool {
+    let record = founded.bodies[body.to_u64()]
+    if search.is_false(record.literal) { return false }
+    if record.bound == 0 {
+        if record.missing > 0 { return false }
+    } else if record.source_count == 0 {
+        if !founded.rely_on_terms(search, record) { return false }
+    }
+    founded.atoms[atom.to_u64()].source = body
+    founded.bodies[body.to_u64()].source_count += 1
+    founded.gained.push(atom)
+    true
+}
+
+/// Whether the terms that are founded now reach the bound. The sum relies on exactly those then.
+priv fn Founded.rely_on_terms(mut founded: Founded, search: Search, body: FoundedBody) -> bool {
+    let weight: i64 = 0
+    for index in body.needs.start..body.needs.end {
+        let term = founded.terms[index.to_u64()]
+        let is_founded = term.atom == OUTSIDE || founded.atoms[term.atom.to_u64()].source != NO_SOURCE
+        founded.terms[index.to_u64()].is_relied_on = is_founded
+        if is_founded && !search.is_false(term.literal) { weight += term.weight.to_i64() }
+    }
+    weight >= body.bound
+}
+
+priv fn Founded.spread_gain(mut founded: Founded, mut search: Search) {
+    while founded.gained.try_pop() is .Some(atom) {
+        let uses = founded.atoms[atom.to_u64()].uses
+        search.work += (uses.end - uses.start).to_u64()
+        for index in uses.start..uses.end {
+            let body = founded.links[index.to_u64()]
+            if founded.bodies[body.to_u64()].bound == 0 { founded.bodies[body.to_u64()].missing -= 1 }
+            let heads = founded.bodies[body.to_u64()].heads
+            for link in heads.start..heads.end {
+                let head = founded.links[link.to_u64()]
+                if founded.atoms[head.to_u64()].source != NO_SOURCE { continue }
+                if !founded.try_source(search, head, body) { break }
+            }
+        }
+    }
+}
+
+/// Atoms that have no source now can have none.
+priv fn Founded.falsify(mut founded: Founded, mut search: Search) -> bool {
+    for wanted in [TRUE, OPEN] {
+        for index in 0..founded.lost.len() {
+            let atom = founded.lost[index]
+            let literal = founded.atoms[atom.to_u64()].literal
+            if search.values[literal.to_u64()] != wanted { continue }
+            founded.collect_unfounded(mut search, atom)
+            search.statistics.loop_count += 1
+            if wanted == TRUE {
+                search.conflict.clear()
+                push_all(mut search.conflict, founded.reason)
+                search.conflict.push(literal ^ 1)
+                return false
+            }
+            let reason = if search.level() == 0 { NO_REASON } else { search.add_shared_reason(founded.reason) }
+            for member in founded.members {
+                let negated = founded.atoms[member.to_u64()].literal ^ 1
+                assert !search.is_false(negated)
+                if search.is_open(negated) { search.imply(negated, reason) }
+            }
+        }
+    }
+    founded.hopeless = founded.lost.len()
+    true
+}

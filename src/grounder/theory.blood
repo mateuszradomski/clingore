@@ -1,0 +1,282 @@
+/// `#theory` definitions and theory atoms as they are written.
+namespace clingore.grounder
+
+pub struct TheoryDefinition {
+    pub name: u32
+    pub terms: Vec<TheoryTermDefinition>
+    pub atoms: Vec<TheoryAtomDefinition>
+}
+
+pub struct TheoryTermDefinition {
+    pub name: u32
+    pub operators: Vec<TheoryOperator>
+}
+
+@derive(Copy)
+pub struct TheoryOperator {
+    pub name: u32
+    pub is_unary: bool
+    /// A higher one binds tighter.
+    pub priority: i32
+    pub is_right: bool
+}
+
+@derive(Copy, Eq)
+pub enum TheoryPlace { Head, Body, Any, Directive }
+
+pub struct TheoryAtomDefinition {
+    pub name: u32
+    pub arity: u32
+    /// Of the theory's `terms`, by name.
+    pub term: u32
+    pub guard_operators: Vec<u32>
+    /// `NOTHING` when it takes no guard.
+    pub guard_term: u32
+    pub place: TheoryPlace
+}
+
+/// `&name(arguments) { elements } guard`
+pub struct TheoryUse {
+    pub negation: Negation
+    pub atom: Term
+    pub elements: Vec<TheoryUseElement>
+    pub guard: Option<TheoryUseGuard>
+    pub span: clingore.syntax.Span
+}
+
+pub struct TheoryUseElement {
+    pub terms: Vec<TheoryTree>
+    pub condition: Vec<Literal>
+}
+
+pub struct TheoryUseGuard {
+    pub operator: u32
+    pub term: TheoryTree
+}
+
+/// Operands first, like `Code`.
+pub struct TheoryTree {
+    pub codes: Vec<TheoryCode>
+    /// Of all `Run`s: the names of operators, and `NOTHING` where an operand stands.
+    pub layout: Vec<u32>
+}
+
+@derive(Copy)
+pub enum TheoryCode {
+    Symbol(u32)
+    Variable(u32)
+    Function { name: u32, arity: u32 }
+    /// `kind` is one of `THEORY_TUPLE`, `THEORY_SET` and `THEORY_LIST`.
+    Bracket { kind: i32, arity: u32 }
+    /// Operators and operands as they were written, from `start` to `end` in the layout. Which operator binds tighter is
+    /// not known before all definitions are read.
+    Run { start: u32, end: u32, arity: u32 }
+    /// What becomes of a `Run`.
+    Operation { name: u32, arity: u32 }
+}
+
+pub fn TheoryCode.arity(code: TheoryCode) -> u32 {
+    match code {
+        .Symbol(_) | .Variable(_) => 0
+        .Function { arity, .. } => arity
+        .Bracket { arity, .. } => arity
+        .Run { arity, .. } => arity
+        .Operation { arity, .. } => arity
+    }
+}
+
+pub fn Program.lower_theory(mut program: Program, tree: clingore.syntax.Tree, source: [u8], place: Place) {
+    let root = tree.nodes.len().to_u32() - 1
+    let name = program.name_at(tree, source, tree.node(root).token_start + 1)
+    let theory = TheoryDefinition { name, terms: [], atoms: [] }
+    let definitions = Children.of(tree, tree.node(root).first_child)
+    while definitions.next != clingore.syntax.NONE {
+        let node = definitions.take(tree)
+        let at = Place { source: place.source, span: node_span(tree, node) }
+        if tree.node(node).kind is .TheoryTermDefinition {
+            let term = lower_term_definition(mut program, tree, source, node, at)
+            for known in theory.terms {
+                if known.name == term.name { program.fail_at(at, "this kind of theory term is defined twice") }
+            }
+            theory.terms.push(move term)
+        } else {
+            theory.atoms.push(lower_atom_definition(mut program, tree, source, node))
+        }
+    }
+    for known in program.theories {
+        if known.name == name { program.fail_at(place, "this theory is defined twice") }
+    }
+    program.theories.push(move theory)
+    program.check_theory_atoms(place)
+}
+
+/// Each theory atom has one definition over all theories.
+priv fn Program.check_theory_atoms(mut program: Program, place: Place) {
+    let last = program.theories.len() - 1
+    let is_double = false
+    for index in 0..program.theories[last].atoms.len() {
+        let atom = program.theories[last].atoms[index]
+        for theory in 0..=last {
+            for other in 0..program.theories[theory].atoms.len() {
+                if theory == last && other >= index { continue }
+                let known = program.theories[theory].atoms[other]
+                is_double = is_double || known.name == atom.name && known.arity == atom.arity
+            }
+        }
+    }
+    if is_double { program.fail_at(place, "a theory atom is defined twice") }
+}
+
+priv fn Program.name_at(mut program: Program, tree: clingore.syntax.Tree, source: [u8], token: u32) -> u32 {
+    program.symbols.texts.intern(token_text(tree, source, token))
+}
+
+priv fn lower_term_definition(
+    mut program: Program, tree: clingore.syntax.Tree, source: [u8], node: u32, place: Place,
+) -> TheoryTermDefinition {
+    let definition = TheoryTermDefinition { name: program.name_at(tree, source, tree.node(node).token_start), operators: [] }
+    let operators = Children.of(tree, tree.node(node).first_child)
+    while operators.next != clingore.syntax.NONE {
+        let found = tree.node(operators.take(tree))
+        // `op : priority, unary` or `op : priority, binary, left`
+        let is_unary = token_text(tree, source, found.token_start + 4).eq("unary")
+        let operator = TheoryOperator {
+            name: program.name_at(tree, source, found.token_start), is_unary
+            priority: number_of_text(token_text(tree, source, found.token_start + 2))
+            is_right: !is_unary && token_text(tree, source, found.token_end - 1).eq("right")
+        }
+        for known in definition.operators {
+            if known.name == operator.name && known.is_unary == is_unary {
+                program.fail_at(place, "a theory operator is defined twice")
+            }
+        }
+        definition.operators.push(operator)
+    }
+    definition
+}
+
+/// `&name/arity : term, { operators }, guard_term, place`
+priv fn lower_atom_definition(
+    mut program: Program, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> TheoryAtomDefinition {
+    let children = Children.of(tree, node)
+    let signature = lower_signature(mut program, tree, source, children.take(tree))
+    let list = children.take_if(tree, .TheoryOperatorList)
+    let end = tree.node(node).token_end
+    let guard_operators: Vec<u32> = []
+    let guard_term = NOTHING
+    if list != NOTHING {
+        for token in tree.node(list).token_start + 1..tree.node(list).token_end - 1 {
+            if tree.token(token).kind is .Comma { continue }
+            guard_operators.push(program.name_at(tree, source, token))
+        }
+        guard_term = program.name_at(tree, source, end - 3)
+    }
+    let term_token = if list == NOTHING { end - 3 } else { tree.node(list).token_start - 2 }
+    let word = token_text(tree, source, end - 1)
+    let place: TheoryPlace = if word.eq("head") { .Head } else if word.eq("body") { .Body } else if word.eq("any") { .Any } else { .Directive }
+    TheoryAtomDefinition {
+        name: signature.name, arity: signature.arity, term: program.name_at(tree, source, term_token)
+        guard_operators: move guard_operators, guard_term, place
+    }
+}
+
+pub fn Program.lower_theory_atom(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> TheoryUse {
+    let children = Children.of(tree, node)
+    let atom = program.lower_atom(mut scope, tree, source, children.take(tree))
+    let elements: Vec<TheoryUseElement> = []
+    let guard: Option<TheoryUseGuard> = .None
+    let set = children.take(tree)
+    if set != NOTHING {
+        let parts = Children.of(tree, set)
+        while parts.next != clingore.syntax.NONE {
+            elements.push(lower_theory_element(mut program, mut scope, tree, source, parts.take(tree)))
+        }
+        let term = children.take(tree)
+        if term != NOTHING {
+            let operator = program.name_at(tree, source, tree.node(set).token_end)
+            guard = .Some(TheoryUseGuard { operator, term: lower_theory_term(mut program, mut scope, tree, source, term) })
+        }
+    }
+    TheoryUse { negation: negation_of(tree, node), atom, elements: move elements, guard: move guard, span: node_span(tree, node) }
+}
+
+priv fn lower_theory_element(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> TheoryUseElement {
+    let children = Children.of(tree, node)
+    let terms: Vec<TheoryTree> = []
+    let list = children.take_if(tree, .TermList)
+    if list != NOTHING {
+        let written = Children.of(tree, list)
+        while written.next != clingore.syntax.NONE {
+            terms.push(lower_theory_term(mut program, mut scope, tree, source, written.take(tree)))
+        }
+    }
+    let condition = lower_condition(mut program, mut scope, tree, source, children.take_if(tree, .Condition))
+    TheoryUseElement { terms: move terms, condition: move condition }
+}
+
+priv fn lower_theory_term(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> TheoryTree {
+    let result = TheoryTree { codes: [], layout: [] }
+    for index in tree.extents[node.to_u64()].first_descendant..=node {
+        lower_theory_node(mut program, mut scope, tree, source, index, mut result)
+    }
+    result
+}
+
+priv fn lower_theory_node(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], index: u32, mut result: TheoryTree,
+) {
+    let node = tree.node(index)
+    match node.kind {
+        .NameTerm | .VariableTerm | .ConstantTerm => {
+            let term = program.lower_term(mut scope, tree, source, index)
+            match program.codes.top(term) {
+                .Variable(variable) => result.codes.push(.Variable(variable))
+                .Symbol(symbol) => result.codes.push(.Symbol(symbol))
+                _ => assert false
+            }
+        }
+        .FunctionTerm => {
+            let list = tree.node(node.first_child).first_child
+            let arity = if list == clingore.syntax.NONE { 0 } else { tree.child_count(list).to_u32() }
+            result.codes.push(.Function { name: program.name_at(tree, source, node.token_start), arity })
+        }
+        .TupleTerm => {
+            let list = node.first_child
+            let count = if list == clingore.syntax.NONE { 0 } else { tree.child_count(list).to_u32() }
+            // `(a)` is `a`, `(a,)` is a tuple.
+            let has_comma = tree.token(node.token_end - 2).kind is .Comma
+            if count != 1 || has_comma { result.codes.push(.Bracket { kind: clingore.program.THEORY_TUPLE, arity: count }) }
+        }
+        .TheoryList | .TheorySet => {
+            let list = node.first_child
+            let arity = if list == clingore.syntax.NONE { 0 } else { tree.child_count(list).to_u32() }
+            let kind = if node.kind is .TheoryList { clingore.program.THEORY_LIST } else { clingore.program.THEORY_SET }
+            result.codes.push(.Bracket { kind, arity })
+        }
+        .TheoryOperation => {
+            let start = result.layout.len().to_u32()
+            let arity: u32 = 0
+            let children = Children.of(tree, index)
+            let token = node.token_start
+            while token < node.token_end {
+                if children.next != clingore.syntax.NONE && tree.node(children.next).token_start == token {
+                    token = tree.node(children.take(tree)).token_end
+                    result.layout.push(NOTHING)
+                    arity += 1
+                    continue
+                }
+                result.layout.push(program.name_at(tree, source, token))
+                token += 1
+            }
+            result.codes.push(.Run { start, end: result.layout.len().to_u32(), arity })
+        }
+        _ => assert node.kind is .TermList | .ArgumentList
+    }
+}

@@ -1,0 +1,205 @@
+/// Writes ground programs in the documented `aspif` format. Statements come out by kind, in their order within a kind.
+namespace clingore.aspif
+
+pub fn push_header(mut out: std.bytes.Bytes, is_incremental: bool) {
+    out.push_str(HEADER)
+    if is_incremental { out.push_str(HEADER_TAG) }
+    out.push_byte('\n')
+}
+
+/// More than this is not kept for the caller to write: a step can take hundreds of megabytes.
+priv const PIECE_BYTES_MIN: u64 = 1 << 16
+
+/// Writes a step piece by piece.
+@derive(Copy)
+pub struct StepWriter {
+    priv rule: u64 = 0
+    priv output: u64 = 0
+    /// What stands between the rules and the outputs is written.
+    priv is_past_objectives: bool = false
+}
+
+pub fn StepWriter.new() -> StepWriter { StepWriter {} }
+
+/// Adds the next piece, and is true once nothing is left. `push_symbol` writes the name of a symbol; a step that `Reader`
+/// has filled has none.
+pub fn StepWriter.push_piece(
+    mut writer: StepWriter, mut out: std.bytes.Bytes, step: clingore.program.Step,
+    push_symbol: (u32, mut std.bytes.Bytes) -> (),
+) -> bool {
+    let end = out.len() + PIECE_BYTES_MIN
+    while writer.rule < step.rules.len() {
+        if out.len() >= end { return false }
+        push_rule(mut out, step, step.rules[writer.rule])
+        writer.rule += 1
+    }
+    if !writer.is_past_objectives { push_objectives(mut out, step) }
+    writer.is_past_objectives = true
+    // The length of a name stands before it, so it is written aside first.
+    let name = std.bytes.Bytes.new()
+    while writer.output < step.outputs.len() {
+        if out.len() >= end { return false }
+        let output = step.outputs[writer.output]
+        name.clear()
+        match output.name {
+            .Symbol(symbol) => push_symbol(symbol, mut name)
+            .Text(range) => name.push_bytes(step.text_of(range))
+        }
+        out.push_byte('4')
+        push_text(mut out, name)
+        push_literals(mut out, step.literals_of(output.condition))
+        out.push_byte('\n')
+        writer.output += 1
+    }
+    push_controls(mut out, step)
+    push_theory(mut out, step)
+    out.push_str("0\n")
+    true
+}
+
+/// What to minimize, and what to project to.
+priv fn push_objectives(mut out: std.bytes.Bytes, step: clingore.program.Step) {
+    for objective in step.objectives {
+        out.push_str("2 ")
+        out.push_i64(objective.priority.to_i64())
+        push_weighted(mut out, step.weighted_of(objective.weighted))
+        out.push_byte('\n')
+    }
+    if step.has_projection {
+        out.push_byte('3')
+        push_ids(mut out, step.projected)
+        out.push_byte('\n')
+    }
+}
+
+priv fn push_rule(mut out: std.bytes.Bytes, step: clingore.program.Step, rule: clingore.program.Rule) {
+    out.push_str(if rule.kind is .Choice { "1 1" } else { "1 0" })
+    push_ids(mut out, step.atoms_of(rule.head))
+    match rule.body {
+        .Every(range) => {
+            out.push_str(" 0")
+            push_literals(mut out, step.literals_of(range))
+        }
+        .AtLeast { bound, weighted } => {
+            out.push_str(" 1 ")
+            out.push_i64(bound)
+            push_weighted(mut out, step.weighted_of(weighted))
+        }
+    }
+    out.push_byte('\n')
+}
+
+/// Statements that steer the search, and edges.
+priv fn push_controls(mut out: std.bytes.Bytes, step: clingore.program.Step) {
+    for external in step.externals {
+        out.push_byte('5')
+        push_count(mut out, external.atom.to_u64())
+        push_count(mut out, external.value.code())
+        out.push_byte('\n')
+    }
+    if step.assumptions.len() > 0 {
+        out.push_byte('6')
+        push_literals(mut out, step.assumptions)
+        out.push_byte('\n')
+    }
+    for heuristic in step.heuristics {
+        out.push_byte('7')
+        push_count(mut out, heuristic.modifier.code())
+        push_count(mut out, heuristic.atom.to_u64())
+        push_integer(mut out, heuristic.value)
+        push_count(mut out, heuristic.priority.to_u64())
+        push_literals(mut out, step.literals_of(heuristic.condition))
+        out.push_byte('\n')
+    }
+    for edge in step.edges {
+        out.push_byte('8')
+        push_integer(mut out, edge.source)
+        push_integer(mut out, edge.target)
+        push_literals(mut out, step.literals_of(edge.condition))
+        out.push_byte('\n')
+    }
+}
+
+priv fn push_theory(mut out: std.bytes.Bytes, step: clingore.program.Step) {
+    for term in step.theory.terms {
+        match term.value {
+            .Number(number) => {
+                out.push_str("9 0")
+                push_count(mut out, term.id.to_u64())
+                push_integer(mut out, number)
+            }
+            .Text(range) => {
+                out.push_str("9 1")
+                push_count(mut out, term.id.to_u64())
+                push_text(mut out, step.text_of(range))
+            }
+            .Compound { function, arguments } => {
+                out.push_str("9 2")
+                push_count(mut out, term.id.to_u64())
+                push_integer(mut out, function)
+                push_ids(mut out, step.theory.ids_of(arguments))
+            }
+        }
+        out.push_byte('\n')
+    }
+    for element in step.theory.elements {
+        out.push_str("9 4")
+        push_count(mut out, element.id.to_u64())
+        push_ids(mut out, step.theory.ids_of(element.terms))
+        push_literals(mut out, step.literals_of(element.condition))
+        out.push_byte('\n')
+    }
+    for atom in step.theory.atoms {
+        out.push_str(if atom.guard.is_some() { "9 6" } else { "9 5" })
+        push_count(mut out, atom.atom.to_u64())
+        push_count(mut out, atom.name.to_u64())
+        push_ids(mut out, step.theory.ids_of(atom.elements))
+        if atom.guard is .Some(guard) {
+            push_count(mut out, guard.operator.to_u64())
+            push_count(mut out, guard.term.to_u64())
+        }
+        out.push_byte('\n')
+    }
+}
+
+@inline
+priv fn push_count(mut out: std.bytes.Bytes, count: u64) {
+    out.push_byte(' ')
+    out.push_u64(count)
+}
+
+@inline
+priv fn push_integer(mut out: std.bytes.Bytes, number: i32) {
+    out.push_byte(' ')
+    out.push_i64(number.to_i64())
+}
+
+priv fn push_ids(mut out: std.bytes.Bytes, ids: [u32]) {
+    push_count(mut out, ids.len())
+    for id in ids { push_count(mut out, id.to_u64()) }
+}
+
+@inline
+priv fn push_literal(mut out: std.bytes.Bytes, literal: clingore.program.Literal) {
+    out.push_str(if literal.is_negative() { " -" } else { " " })
+    out.push_u64(literal.atom().to_u64())
+}
+
+priv fn push_literals(mut out: std.bytes.Bytes, literals: [clingore.program.Literal]) {
+    push_count(mut out, literals.len())
+    for literal in literals { push_literal(mut out, literal) }
+}
+
+priv fn push_weighted(mut out: std.bytes.Bytes, weighted: [clingore.program.WeightedLiteral]) {
+    push_count(mut out, weighted.len())
+    for item in weighted {
+        push_literal(mut out, item.literal)
+        push_integer(mut out, item.weight)
+    }
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, text: [u8]) {
+    push_count(mut out, text.len())
+    out.push_byte(' ')
+    out.push_bytes(text)
+}

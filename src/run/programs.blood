@@ -1,0 +1,140 @@
+/// Takes programs apart into steps, and gives each to where it belongs: the solver, or the output.
+namespace clingore.run
+
+@derive(Copy, Eq)
+priv enum StepEnd { Complete, Failed, Interrupted }
+
+/// A program in `aspif`. Every step is solved once it is there. False if there was a mistake.
+fn Session.run_ground<S: Search>(mut session: Session<S>, source: [u8]) -> bool
+    needs { std.sys.Stdio, std.sys.Clock, Machine } fails { std.sys.IoError } {
+    try {
+        if session.request.paths.len() > 1 { fail clingore.aspif.AspifError { line: 1, message: "a ground program has to be alone" } }
+        if session.request.goal is .WriteText {
+            fail clingore.aspif.AspifError { line: 1, message: "--text needs a program that is not ground" }
+        }
+        let reader = clingore.aspif.Reader.open(source)?
+        let step = clingore.program.Step.new()
+        if session.request.goal is .WriteGround { clingore.aspif.push_header(mut session.printer.out, reader.is_incremental) }
+        // clingo keeps equal texts apart in incremental programs, and in all with --mode=clasp.
+        let has_equal_texts = reader.is_incremental || session.request.is_ground_input
+        while reader.next_step(source, mut step)? && session.can_go_on() {
+            if !has_equal_texts && !step.merge_outputs() {
+                fail clingore.aspif.AspifError { line: 0, message: "no atom is left to merge outputs of one text" }
+            }
+            if session.search.first_redefined(step) is .Some(atom) {
+                fail clingore.aspif.AspifError { line: 0, message: "atom $atom is defined again in a later step" }
+            }
+            session.deliver(step) { symbol, mut out => push_no_symbol(symbol, mut out) }?
+            step.clear()
+        }
+        true
+    } catch {
+        clingore.aspif.AspifError { line, message } => {
+            let place = if line > 0 { "line $line: " } else { "" }
+            warn("$place$message")
+            false
+        }
+        _ => ?
+    }
+}
+
+/// A program in `aspif` has no symbols, only texts.
+priv fn push_no_symbol(symbol: u32, mut out: std.bytes.Bytes) {
+    assert symbol == std.u32.MAX
+    assert out.len() == 0
+}
+
+/// A step is complete: solve it, or write it.
+fn Session.deliver<S: Search>(
+    mut session: Session<S>, step: clingore.program.Step, push_symbol: (u32, mut std.bytes.Bytes) -> (),
+) needs { std.sys.Stdio, std.sys.Clock, Machine } fails { std.sys.IoError } {
+    match session.request.goal {
+        .Solve => session.solve(step, push_symbol)?
+        .WriteGround => {
+            let writer = clingore.aspif.StepWriter.new()
+            loop {
+                let is_last = writer.push_piece(mut session.printer.out, step) { symbol, mut out => push_symbol(symbol, mut out) }
+                session.flush()?
+                if is_last || !session.can_go_on() { break }
+            }
+        }
+        // The grounder has written it itself.
+        .WriteText => assert step.rules.len() == 0
+    }
+}
+
+/// Programs that have to be grounded. False if there was a mistake.
+fn Session.run_sources<S: Search>(mut session: Session<S>, mut messenger: Messenger, move input: Option<std.bytes.Bytes>) -> bool
+    needs { clingore.grounder.SourceFiles, std.sys.Stdio, std.sys.Clock, Machine } fails { std.sys.IoError } {
+    let grounder = clingore.grounder.Grounder.new(if session.request.goal is .WriteText { .Text } else { .Solver })
+    for definition in session.request.constants { grounder.set_constant(definition) }
+    if input.take() is .Some(text) { grounder.add_text("<stdin>", text.clone()) }
+    for path in session.request.paths { if path != STDIN { grounder.add_file(path) } }
+    let is_ready = grounder.prepare()
+    messenger.report(mut grounder.messages, grounder.sources)
+    if !is_ready { return false }
+    if session.request.goal is .WriteGround { clingore.aspif.push_header(mut session.printer.out, grounder.is_incremental) }
+    if grounder.is_incremental { return session.run_steps(mut messenger, mut grounder)? }
+
+    let step = clingore.program.Step.new()
+    let parts: Vec<clingore.grounder.Part> = [clingore.grounder.Part { name: "base", arguments: [] }]
+    let end = session.ground(mut messenger, mut grounder, parts, mut step)?
+    if end is .Complete { session.deliver(step) { symbol, mut out => push_symbol_of(grounder, symbol, mut out) }? }
+    !(end is .Failed)
+}
+
+priv fn push_symbol_of(grounder: clingore.grounder.Grounder, symbol: u32, mut out: std.bytes.Bytes) {
+    grounder.push_symbol(clingore.grounder.Symbol { index: symbol }, mut out)
+}
+
+/// The loop of `#include <incmode>`.
+fn Session.run_steps<S: Search>(
+    mut session: Session<S>, mut messenger: Messenger, mut grounder: clingore.grounder.Grounder,
+) -> bool needs { std.sys.Stdio, std.sys.Clock, Machine } fails { std.sys.IoError } {
+    let horizon = Horizon.of(grounder)
+    let step = clingore.program.Step.new()
+    let assignment = clingore.program.Step.new()
+    let step_count: u64 = 0
+    let verdict: Option<Verdict> = .None
+    while horizon.has_next(step_count, verdict) && session.can_go_on() {
+        step.clear()
+        if step_count > 0 { grounder.assign_external(query_symbol(mut grounder, step_count - 1), .Released) }
+        let parts = parts_of(mut grounder, step_count)
+        let end = session.ground(mut messenger, mut grounder, parts, mut step)?
+        if !(end is .Complete) { return !(end is .Failed) }
+
+        // `query(t)` can only get its value once `check(t)` has made it external, and the grounder tells values with
+        // the next step. So a step without any part follows, and what it says is added to this one.
+        grounder.assign_external(query_symbol(mut grounder, step_count), .True)
+        let nothing: Vec<clingore.grounder.Part> = [clingore.grounder.Part { name: "#none", arguments: [] }]
+        assignment.clear()
+        let assignment_end = session.ground(mut messenger, mut grounder, nothing, mut assignment)?
+        if !(assignment_end is .Complete) { return !(assignment_end is .Failed) }
+        assert assignment.rules.len() == 0
+        for external in assignment.externals { step.add_external(external.atom, external.value) }
+
+        session.deliver(step) { symbol, mut out => push_symbol_of(grounder, symbol, mut out) }?
+        verdict = if session.request.goal is .Solve { .Some(session.total.verdict()) } else { .None }
+        step_count += 1
+    }
+    true
+}
+
+fn Session.ground<S: Search>(
+    mut session: Session<S>, mut messenger: Messenger, mut grounder: clingore.grounder.Grounder,
+    parts: Vec<clingore.grounder.Part>, mut step: clingore.program.Step,
+) -> StepEnd needs { std.sys.Stdio, std.sys.Clock, Machine } fails { std.sys.IoError } {
+    grounder.begin(parts)
+    loop {
+        let progress = grounder.advance(WORK_PER_PORTION, mut step)
+        messenger.report(mut grounder.messages, grounder.sources)
+        if session.request.goal is .WriteText {
+            session.printer.out.push_bytes(grounder.text)
+            grounder.text.clear()
+        }
+        session.flush()?
+        if progress is .Grounded { return .Complete }
+        if progress is .Failed { return .Failed }
+        if !session.can_go_on() { return .Interrupted }
+    }
+}

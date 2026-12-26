@@ -1,0 +1,66 @@
+/// The loop of `#include <incmode>`, as the Potassco guide describes it: step 0 is `base` and `check(0)`, step t is
+/// `step(t)` and `check(t)`, and `query(t)` holds in step t only.
+namespace clingore.run
+
+/// When to stop, from the constants `imin`, `imax` and `istop` of the program.
+struct Horizon {
+    steps_min: u64 = 0
+    steps_max: Option<u64> = .None
+    /// Of these verdicts, as the program writes it: `"SAT"`, `"UNSAT"` or `"UNKNOWN"`.
+    stop: str
+}
+
+fn Horizon.of(grounder: clingore.grounder.Grounder) -> Horizon {
+    Horizon.parse(constant_text(grounder, "imin"), constant_text(grounder, "imax"), constant_text(grounder, "istop"))
+}
+
+priv fn constant_text(grounder: clingore.grounder.Grounder, name: str) -> Option<str> {
+    let .Some(symbol) = grounder.constant(name) else { return .None }
+    let text = std.bytes.Bytes.new()
+    grounder.push_symbol(symbol, mut text)
+    .Some(std.text.from_utf8_lossy(text))
+}
+
+/// What is no number does not limit anything, as in clingo.
+fn Horizon.parse(steps_min: Option<str>, steps_max: Option<str>, stop: Option<str>) -> Horizon {
+    Horizon {
+        steps_min: step_count_of(steps_min) ?? 0
+        steps_max: step_count_of(steps_max)
+        stop: stop.clone() ?? "\"SAT\""
+    }
+}
+
+priv fn step_count_of(text: Option<str>) -> Option<u64> {
+    let .Some(digits) = text else { return .None }
+    let .Some(number) = (try std.num.parse_i64(digits)).ok() else { return .None }
+    .Some(std.num.max(number, 0).to_u64())
+}
+
+/// `verdict` is that of the last step, `None` if it was not solved.
+fn Horizon.has_next(horizon: Horizon, step_count: u64, verdict: Option<Verdict>) -> bool {
+    // Terms have no larger numbers.
+    if step_count >= std.i32.MAX.to_u64() { return false }
+    if horizon.steps_max is .Some(steps_max) && step_count >= steps_max { return false }
+    if step_count == 0 || step_count < horizon.steps_min { return true }
+    let .Some(reached) = verdict else { return true }
+    horizon.stop != (match reached {
+        .Unsatisfiable => "\"UNSAT\""
+        .Satisfiable | .Optimum => "\"SAT\""
+        .Unknown => "\"UNKNOWN\""
+    })
+}
+
+priv fn query_symbol(mut grounder: clingore.grounder.Grounder, step: u64) -> clingore.grounder.Symbol {
+    let number = grounder.number(step.to_i32())
+    grounder.function("query", [number])
+}
+
+priv fn parts_of(mut grounder: clingore.grounder.Grounder, step: u64) -> Vec<clingore.grounder.Part> {
+    let number = grounder.number(step.to_i32())
+    let first = if step == 0 {
+        clingore.grounder.Part { name: "base", arguments: [] }
+    } else {
+        clingore.grounder.Part { name: "step", arguments: [number] }
+    }
+    [move first, clingore.grounder.Part { name: "check", arguments: [number] }]
+}

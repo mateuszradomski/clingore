@@ -1,0 +1,49 @@
+/// A hash table from the content of bodies to their numbers. `Map` would need a key of its own for every body.
+namespace clingore.solver
+
+priv const EMPTY: u32 = std.u32.MAX
+
+pub struct BodyTable {
+    priv hashes: Vec<u32>
+    priv bodies: Vec<u32>
+    priv mask: u64
+}
+
+/// For at most `count` bodies: it never grows and is at most half full.
+pub fn BodyTable.new(count: u64) -> BodyTable {
+    let size: u64 = 16
+    while size < count * 2 { size *= 2 }
+    BodyTable { hashes: Vec.filled(size, 0u32), bodies: Vec.filled(size, EMPTY), mask: size - 1 }
+}
+
+@inline
+pub fn BodyTable.first_slot(table: BodyTable, hash: u32) -> u64 { hash.to_u64() & table.mask }
+
+@inline
+pub fn BodyTable.next_slot(table: BodyTable, slot: u64) -> u64 { (slot + 1) & table.mask }
+
+@inline
+pub fn BodyTable.body_at(table: BodyTable, slot: u64) -> Option<u32> {
+    let body = table.bodies[slot]
+    if body == EMPTY { .None } else { .Some(body) }
+}
+
+@inline
+pub fn BodyTable.hash_at(table: BodyTable, slot: u64) -> u32 { table.hashes[slot] }
+
+pub fn BodyTable.put(mut table: BodyTable, slot: u64, hash: u32, body: u32) {
+    assert table.bodies[slot] == EMPTY
+    table.hashes[slot] = hash
+    table.bodies[slot] = body
+}
+
+/// Multiplies by the golden ratio and folds the high half in, for each literal.
+@overflow(wrap)
+pub fn hash_literals(literals: [clingore.program.Literal], bound: i64) -> u32 {
+    let hash: u64 = 0x9E37_79B9_7F4A_7C15 ^ bound.to_u64()
+    for literal in literals {
+        hash = (hash ^ literal.index()) * 0x9E37_79B9_7F4A_7C15
+        hash = hash ^ hash >> 32
+    }
+    (hash & 0xFFFF_FFFF).to_u32()
+}

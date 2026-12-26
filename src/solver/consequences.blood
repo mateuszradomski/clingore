@@ -1,0 +1,59 @@
+/// What some or all answers have, from few answers: each one has to change the set that was found so far.
+namespace clingore.solver
+
+pub struct Consequences {
+    /// What some answer has, not what all have.
+    pub is_brave: bool
+    /// By output: it is in the set.
+    pub is_in: Vec<bool>
+    /// Assumed: some output changes.
+    pub demand: Option<u32>
+}
+
+pub fn Consequences.new() -> Consequences { Consequences { is_brave: false, is_in: [], demand: .None } }
+
+/// Before the first answer.
+pub fn Consequences.start(mut consequences: Consequences, output_count: u64, is_brave: bool) {
+    consequences.is_brave = is_brave
+    consequences.is_in = Vec.filled(output_count, !is_brave)
+}
+
+/// Takes in the answer on which the search stands.
+pub fn Consequences.update(mut consequences: Consequences, search: Search, outputs: [u32]) {
+    assert consequences.is_in.len() == outputs.len()
+    for output in 0..outputs.len() {
+        let is_shown = search.is_true(outputs[output])
+        let is_in = consequences.is_in[output]
+        consequences.is_in[output] = if consequences.is_brave { is_in || is_shown } else { is_in && is_shown }
+    }
+}
+
+/// Literals of which one has to hold in an answer that changes the set. Those with a value up to `level` cannot.
+pub fn Consequences.changes(consequences: Consequences, search: Search, outputs: [u32], level: u32) -> Vec<u32> {
+    let changes: Vec<u32> = []
+    for output in 0..outputs.len() {
+        if consequences.is_in[output] == consequences.is_brave { continue }
+        let change = if consequences.is_brave { outputs[output] } else { outputs[output] ^ 1 }
+        if search.is_false(change) && search.level_of(change) <= level { continue }
+        changes.push(change)
+    }
+    changes
+}
+
+/// On level 0, before `settle`.
+pub fn Consequences.ask(mut consequences: Consequences, mut search: Search, changes: [u32]) {
+    consequences.release(mut search)
+    let demand = search.add_variable()
+    let clause: Vec<u32> = [demand ^ 1]
+    for change in changes {
+        clause.push(change)
+        search.phases[(change >> 1).to_u64()] = change
+    }
+    search.add_clause(clause)
+    consequences.demand = .Some(demand)
+}
+
+pub fn Consequences.release(mut consequences: Consequences, mut search: Search) {
+    if consequences.demand is .Some(demand) { search.add_clause([demand ^ 1]) }
+    consequences.demand = .None
+}

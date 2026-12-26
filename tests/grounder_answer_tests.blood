@@ -1,0 +1,326 @@
+/// Whole programs through the grounder and the solver. What clingo answers is in `tests/grounder/answers.txt`, and
+/// `tests/grounder/cases.py` asks it again. Random programs are compared with themselves, written out by hand: a rule with
+/// variables means all rules without them, so the grounder has to say the same about both. No test looks at an order.
+namespace clingore.grounder
+
+/// More answers than this are not compared.
+priv const ANSWERS_MAX: u64 = 400
+
+/// How a program is asked for its answers.
+priv struct Question {
+    source: str
+    /// The parts of each step. The solver runs after the last one.
+    steps: Vec<Vec<Part>>
+    work_max: u64 = 1_000_000
+}
+
+pub fn base_part() -> Part { Part { name: "base", arguments: [] } }
+
+priv fn Question.new(source: str) -> Question { Question { source: source.clone(), steps: [[base_part()]] } }
+
+pub fn grounder_of(source: str, target: Target) -> Option<Grounder> {
+    let grounder = Grounder.new(target)
+    grounder.add_text("test", std.bytes.Bytes.from_vec(std.bytes.of_str(source)))
+    let files: Map<str, str> = Map.new()
+    let is_ready = provide { SourceFiles.Memory(files) } { grounder.prepare() }
+    if is_ready { .Some(move grounder) } else { .None }
+}
+
+pub fn ground_step(mut grounder: Grounder, parts: Vec<Part>, work_max: u64, mut step: clingore.program.Step) {
+    grounder.begin(parts)
+    while grounder.advance(work_max, mut step) is .Working { }
+}
+
+/// Sorted, each with its sorted terms and its costs, tabs between. "error" alone if the program has one.
+priv fn answers_of(question: Question) -> Vec<str> {
+    let .Some(grounder) = grounder_of(question.source, .Solver) else { return ["error"] }
+    let solver = clingore.solver.Solver.new()
+    let names = clingore.program.Names.new()
+    let has_costs = false
+    for parts in question.steps {
+        let step = clingore.program.Step.new()
+        ground_step(mut grounder, parts, question.work_max, mut step)
+        names.extend(step)
+        solver.extend(step)
+        has_costs = has_costs || step.objectives.len() > 0
+    }
+    let options = clingore.solver.Options.new()
+    options.answers_max = ANSWERS_MAX
+    options.optimization = .WithinBounds
+    solver.begin(move options, [])
+    let answers: Vec<str> = []
+    loop {
+        match solver.advance(1_000_000) {
+            .Working => ()
+            .Finished => break
+            .Answer => answers.push(text_of_answer(solver, names, grounder, has_costs))
+        }
+    }
+    answers.sort()
+    answers
+}
+
+priv fn text_of_answer(
+    solver: clingore.solver.Solver, names: clingore.program.Names, grounder: Grounder, has_costs: bool,
+) -> str {
+    let outputs: Vec<u32> = []
+    solver.collect_outputs(mut outputs)
+    let terms: Vec<str> = []
+    for output in outputs {
+        let name = std.bytes.Bytes.new()
+        names.push(output, mut name) { symbol, mut out => grounder.push_symbol(Symbol { index: symbol }, mut out) }
+        terms.push(std.text.from_utf8_lossy(name))
+    }
+    terms.sort()
+    if has_costs {
+        let costs: Vec<i64> = []
+        solver.collect_costs(mut costs)
+        let numbers: Vec<str> = costs.map { cost => "$cost" }
+        terms.push("costs ${std.text.join(numbers, " ")}")
+    }
+    std.text.join(terms, "\t")
+}
+
+priv fn mismatch(name: str, source: str, found: Vec<str>, expected: Vec<str>) -> str {
+    if found == expected { return "" }
+    if found.len() >= ANSWERS_MAX && expected.len() >= ANSWERS_MAX { return "" }
+    "$name: ${found.len()} answers, not ${expected.len()}, for\n$source\nfound:\n${std.text.join(found, "\n")}\nexpected:\n${std.text.join(expected, "\n")}\n"
+}
+
+test "small programs have the answers that clingo gives them" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("tests/grounder/answers.txt")?
+        let source = ""
+        let expected: Vec<str> = []
+        let count: u64 = 0
+        let differences = ""
+        for line in text.split("\n") {
+            if !line.starts_with("?") {
+                if line == "error" { expected.push("error") } else if line.starts_with("=") { expected.push(line[1..].clone()) }
+                continue
+            }
+            if !source.is_empty() {
+                differences.push(mismatch("clingo", source, answers_of(Question.new(source)), expected))
+                count += 1
+            }
+            source = line[1..].clone()
+            expected.clear()
+        }
+        assert differences == ""
+        assert count > 300
+    }
+}
+
+/// Part of a random rule. A set has one element for each value of `Z`, or of `W` in the head: clingo moves the condition of
+/// a choice into the body, where its variables would meet those of the sets there.
+priv enum RulePiece {
+    Plain(str)
+    Set { opening: str, element: str, closing: str }
+}
+
+/// Variables of random rules and their values. A sum of those in `Z` is from -1 to 6, and an empty set has the last two.
+priv fn domains() -> Vec<(str, Vec<str>)> {
+    [
+        ("X", ["1", "2", "3"])
+        ("Y", ["1", "2", "3"])
+        ("S", ["-1", "0", "1", "2", "3", "4", "5", "6", "#inf", "#sup"])
+    ]
+}
+
+priv fn atom(mut t: std.Tape, variables: [str]) -> str {
+    let first = clingore.testing.one_of(mut t, variables)
+    let second = clingore.testing.one_of(mut t, variables)
+    match t.pick(5) {
+        0 => "p($first)"
+        1 => "q($first,$second)"
+        2 => "r($first)"
+        3 => "e($first,$second)"
+        _ => "q($first,$second+1)"
+    }
+}
+
+priv fn literal(mut t: std.Tape, variables: [str]) -> str {
+    let sign = clingore.testing.one_of(mut t, ["", "", "", "not ", "not ", "not not "])
+    if t.pick(5) == 0 {
+        let first = clingore.testing.one_of(mut t, variables)
+        let second = clingore.testing.one_of(mut t, variables)
+        let comparator = clingore.testing.one_of(mut t, ["<", "<=", "!=", "=", ">"])
+        return "$sign$first$comparator$second+1"
+    }
+    "$sign${atom(mut t, variables)}"
+}
+
+/// The condition of an element, which binds `Z`.
+priv fn condition(mut t: std.Tape) -> str {
+    let text = "d(Z)"
+    for _ in 0..t.pick(3) { text.push(",${literal(mut t, ["X", "Y", "Z"])}") }
+    text
+}
+
+priv fn body_set(mut t: std.Tape) -> RulePiece {
+    if t.pick(3) == 0 { return .Set { opening: "", element: "${literal(mut t, ["X", "Z"])}:${condition(mut t)}", closing: "" } }
+    let function = clingore.testing.one_of(mut t, ["#count", "#sum", "#sum+", "#min", "#max"])
+    let sign = clingore.testing.one_of(mut t, ["", "", "not ", "not not "])
+    let weight = clingore.testing.one_of(mut t, ["Z", "Z-2,Z", "1,Z", "Z,X"])
+    let element = "$weight:${condition(mut t)}"
+    if sign.is_empty() && t.pick(3) == 0 { return .Set { opening: "S=$function{", element, closing: "}" } }
+    let comparator = clingore.testing.one_of(mut t, ["<", "<=", "!=", "=", ">", ">="])
+    .Set { opening: "$sign$function{", element, closing: "}$comparator${t.pick(5)}" }
+}
+
+priv fn head(mut t: std.Tape) -> RulePiece {
+    let element = "${atom(mut t, ["X", "Z"])}:${condition(mut t)}".replace("Z", "W")
+    match t.pick(6) {
+        0 => .Plain("")
+        1 => .Set { opening: "{", element, closing: "}" }
+        2 => .Set { opening: "1{", element, closing: "}2" }
+        3 => .Plain("${atom(mut t, ["X", "Y"])};${atom(mut t, ["X", "Y"])}")
+        _ => .Plain(atom(mut t, ["X", "Y"]))
+    }
+}
+
+/// The head, then the body. `d` binds X and Y, a sum may bind S.
+priv fn random_rule(mut t: std.Tape) -> Vec<RulePiece> {
+    let pieces: Vec<RulePiece> = [head(mut t), .Plain("d(X)"), .Plain("d(Y)")]
+    for _ in 0..1 + t.pick(3) {
+        pieces.push(if t.pick(3) == 0 { body_set(mut t) } else { .Plain(literal(mut t, ["X", "Y"])) })
+    }
+    pieces
+}
+
+priv fn as_written(pieces: Vec<RulePiece>) -> str {
+    let texts: Vec<str> = []
+    for piece in pieces {
+        texts.push(match piece {
+            .Plain(text) => text.clone()
+            .Set { opening, element, closing } => "$opening$element$closing"
+        })
+    }
+    joined(texts)
+}
+
+priv fn joined(texts: Vec<str>) -> str {
+    let body: Vec<str> = []
+    for index in 1..texts.len() { body.push(texts[index].clone()) }
+    "${texts[0]} :- ${std.text.join(body, "; ")}."
+}
+
+/// The rule for all values of its variables, each written out.
+priv fn written_out(pieces: Vec<RulePiece>) -> str {
+    let texts: Vec<str> = []
+    for piece in pieces {
+        match piece {
+            .Plain(text) => texts.push(text.clone())
+            .Set { opening, element, closing } => {
+                let elements: Vec<str> = []
+                for value in 1..4 { elements.push(element.replace("Z", "$value").replace("W", "$value")) }
+                texts.push("$opening${std.text.join(elements, ";")}$closing")
+            }
+        }
+    }
+    let rules: Vec<str> = [joined(texts)]
+    for (variable, values) in domains() {
+        let instances: Vec<str> = []
+        for rule in rules {
+            if !rule.contains(variable) {
+                instances.push(rule.clone())
+                continue
+            }
+            for value in values { instances.push(rule.replace(variable, value)) }
+        }
+        rules = move instances
+    }
+    std.text.join(rules, "\n")
+}
+
+/// Things that no rule derives, and some choices to begin with.
+priv fn random_ground(mut t: std.Tape) -> str {
+    let text = "d(1..3). {p(1);p(2)}. {q(1,2);r(3)}. "
+    for first in 1..4 {
+        for second in 1..4 { if t.pick(3) == 0 { text.push("e($first,$second). ") } }
+    }
+    text
+}
+
+priv fn mistake_in_instances(mut t: std.Tape) -> str {
+    let written = random_ground(mut t)
+    let expanded = written.clone()
+    let reversed = written.clone()
+    let rules: Vec<Vec<RulePiece>> = []
+    for _ in 0..1 + t.pick(4) { rules.push(random_rule(mut t)) }
+    for index in 0..rules.len() {
+        written.push("\n${as_written(rules[index])}")
+        reversed.push("\n${as_written(rules[rules.len() - 1 - index])}")
+        expanded.push("\n${written_out(rules[index])}")
+    }
+    let expected = answers_of(Question.new(expanded))
+    let mistakes = mismatch("written out", written, answers_of(Question.new(written)), expected)
+    mistakes.push(mismatch("other order", written, answers_of(Question.new(reversed)), expected))
+    let pieces = Question.new(written)
+    pieces.work_max = 1 + t.pick(30)
+    mistakes.push(mismatch("small portions", written, answers_of(pieces), expected))
+    let .Some(grounder) = grounder_of(written, .Text) else { return "error in\n$written" }
+    let step = clingore.program.Step.new()
+    ground_step(mut grounder, [base_part()], 1_000, mut step)
+    let text = std.text.from_utf8_lossy(grounder.text)
+    mistakes.push(mismatch("--text\n$text", written, answers_of(Question.new(text)), expected))
+    mistakes
+}
+
+test "a rule means all its instances" (seed: u64) {
+    clingore.testing.assert_holds("instances", seed, 1_000, mistake_in_instances)
+}
+
+/// An atom about the time `t`, or the one before.
+priv fn timed_atom(mut t: std.Tape) -> str {
+    let name = clingore.testing.one_of(mut t, ["a", "b"])
+    let time = clingore.testing.one_of(mut t, ["t", "t", "t-1"])
+    "$name(${clingore.testing.one_of(mut t, ["X", "Y", "_"])},$time)"
+}
+
+priv fn timed_rule(mut t: std.Tape) -> str {
+    let name = clingore.testing.one_of(mut t, ["a", "b"])
+    let head = clingore.testing.one_of(mut t, ["$name(X,t)", "$name(X,t)", "{$name(X,t)}", "{$name(Z,t):d(Z),a(Z,t-1)}", ""])
+    let text = "$head :- d(X); d(Y)"
+    for _ in 0..1 + t.pick(3) {
+        let sign = clingore.testing.one_of(mut t, ["", "not ", "not not "])
+        text.push(match t.pick(4) {
+            0 => "; #count{Z:a(Z,t-1),X!=Z}${clingore.testing.one_of(mut t, ["<", ">="])}${t.pick(3)}"
+            1 => "; X${clingore.testing.one_of(mut t, ["<", "!="])}Y"
+            _ => "; $sign${timed_atom(mut t)}"
+        })
+    }
+    "$text.\n"
+}
+
+priv fn mistake_in_steps(mut t: std.Tape) -> str {
+    let source = "d(1..2). {a(1..2,0)}. b(X,0) :- d(X), not a(X,0).\n#program step(t).\n"
+    for _ in 0..1 + t.pick(4) { source.push(timed_rule(mut t)) }
+    // The same terms in each step, for conditions that may hold in several.
+    for _ in 0..t.pick(4) {
+        let term = clingore.testing.one_of(mut t, ["x", "f(X)", "a(X,0)"])
+        source.push("#show $term : d(X), d(Y), ${timed_atom(mut t)}, not ${timed_atom(mut t)}.\n".replace("_", "Y"))
+    }
+    let one = Part { name: "step", arguments: [Symbol { index: symbol_of_number(1) }] }
+    let two = Part { name: "step", arguments: [Symbol { index: symbol_of_number(2) }] }
+    let stepwise = Question { source: source.clone(), steps: [[base_part()], [one.clone()], [two.clone()]], work_max: 1 + t.pick(100) }
+    let at_once = Question { source: source.clone(), steps: [[base_part(), move one, move two]] }
+    mismatch("steps", source, answers_of(stepwise), answers_of(at_once))
+}
+
+priv fn symbol_of_number(number: i32) -> u32 {
+    let symbols = Symbols.new()
+    symbols.number(number)
+}
+
+test "a term that several steps show is shown once" {
+    let source = "{a}. {b}. #show. #show x : a. #program step(t). #show x : b. #show x : not a, t = 2."
+    let steps: Vec<Vec<Part>> = [[base_part()]]
+    for number in [1i32, 2, 3] { steps.push([Part { name: "step", arguments: [Symbol { index: symbol_of_number(number) }] }]) }
+    assert answers_of(Question { source: source.clone(), steps: [steps[0].clone(), steps[1].clone()] }) == ["", "x", "x", "x"]
+    assert answers_of(Question { source: source.clone(), steps }) == ["x", "x", "x", "x"]
+}
+
+test "grounding in steps gives the answers of the whole" (seed: u64) {
+    clingore.testing.assert_holds("steps", seed, 1_000, mistake_in_steps)
+}

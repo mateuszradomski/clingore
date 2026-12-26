@@ -1,0 +1,468 @@
+/// The solver against the definition of an answer (section 1 of DESIGN.md) on random ground programs of a few atoms, where
+/// one can look at all sets of atoms. No test here says anything about an order.
+namespace clingore.solver
+
+/// After `.Answer`: whether the literal holds in it.
+priv fn Solver.holds(solver: Solver, literal: clingore.program.Literal) -> bool {
+    assert solver.phase is .Searching
+    assert solver.has_answer
+    let place = literal.atom().to_u64()
+    let is_known = place < solver.program.literals.len() && solver.program.literals[place] != NO_LITERAL
+    let is_true = is_known && solver.search.is_true(solver.program.literals[place])
+    is_true != literal.is_negative()
+}
+
+/// An atom `a` of a set is the bit `1 << a`.
+priv fn has_atom(set: u64, atom: u32) -> bool { set >> atom.to_u64() & 1 == 1 }
+
+/// At the pair (here, there): negation looks at `there` only.
+priv fn literal_holds(literal: clingore.program.Literal, here: u64, there: u64) -> bool {
+    if literal.is_negative() { !has_atom(there, literal.atom()) } else { has_atom(here, literal.atom()) }
+}
+
+pub fn body_holds(step: clingore.program.Step, body: clingore.program.Body, here: u64, there: u64) -> bool {
+    match body {
+        .Every(range) => {
+            for literal in step.literals_of(range) {
+                if !literal_holds(literal, here, there) { return false }
+            }
+            true
+        }
+        .AtLeast { bound, weighted } => {
+            let sum: i64 = 0
+            for item in step.weighted_of(weighted) {
+                if literal_holds(item.literal, here, there) { sum += item.weight.to_i64() }
+            }
+            sum >= bound
+        }
+    }
+}
+
+priv fn head_holds(step: clingore.program.Step, rule: clingore.program.Rule, here: u64, there: u64) -> bool {
+    let is_choice = rule.kind is .Choice
+    for atom in step.atoms_of(rule.head) {
+        if is_choice && !has_atom(here, atom) && has_atom(there, atom) { return false }
+        if !is_choice && has_atom(here, atom) { return true }
+    }
+    is_choice
+}
+
+priv fn rules_hold(step: clingore.program.Step, here: u64, there: u64) -> bool {
+    for rule in step.rules {
+        if body_holds(step, rule.body, here, there) && !head_holds(step, rule, here, there) { return false }
+    }
+    true
+}
+
+priv fn is_answer(step: clingore.program.Step, there: u64) -> bool {
+    if !rules_hold(step, there, there) { return false }
+    let here = there
+    while here > 0 {
+        here = here - 1 & there
+        if rules_hold(step, here, there) { return false }
+    }
+    true
+}
+
+pub fn answers_by_definition(step: clingore.program.Step, atom_max: u32) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for half in 0..1 << atom_max.to_u64() {
+        if is_answer(step, half * 2) { found.push(half * 2) }
+    }
+    found
+}
+
+/// What a random program may contain.
+@derive(Copy)
+pub struct Features {
+    pub atom_max: u32 = 6
+    pub rules_max: u64 = 9
+    pub sums: bool = false
+    /// Positive literals may refer to any atom, not only to smaller ones.
+    pub cycles: bool = false
+    pub disjunctions: bool = false
+}
+
+pub fn random_literal(mut t: std.Tape, atom_max: u32, positive_max: u32) -> clingore.program.Literal {
+    let sign = t.pick(2)
+    let atom = t.pick(if sign == 0 && positive_max > 0 { positive_max.to_u64() } else { atom_max.to_u64() }).to_u32() + 1
+    let positive = clingore.program.Literal.positive(atom)
+    if sign == 0 && positive_max > 0 { positive } else { positive.negated() }
+}
+
+pub fn random_step(mut t: std.Tape, features: Features) -> clingore.program.Step {
+    let step = clingore.program.Step.new()
+    for _ in 0..1 + t.pick(features.rules_max) {
+        let head: Vec<u32> = []
+        let kind: clingore.program.HeadKind = if t.pick(4) == 0 { .Choice } else { .Disjunction }
+        let count = if kind is .Choice { 1 + t.pick(3) } else if t.pick(6) == 0 { 0 } else if features.disjunctions { 1 + t.pick(3) } else { 1 }
+        for _ in 0..count { head.push(t.pick(features.atom_max.to_u64()).to_u32() + 1) }
+        let positive_max = features.atom_max
+        if !features.cycles {
+            for atom in head { positive_max = std.num.min(positive_max, atom - 1) }
+        }
+        if features.sums && t.pick(3) == 0 {
+            let body: Vec<clingore.program.WeightedLiteral> = []
+            for _ in 0..t.pick(5) {
+                let literal = random_literal(mut t, features.atom_max, positive_max)
+                body.push(clingore.program.WeightedLiteral { literal, weight: t.pick(4).to_i32() })
+            }
+            step.add_sum_rule(kind, head, t.pick(7).to_i64() - 1, body)
+        } else {
+            let body: Vec<clingore.program.Literal> = []
+            for _ in 0..t.pick(4) { body.push(random_literal(mut t, features.atom_max, positive_max)) }
+            step.add_rule(kind, head, body)
+        }
+    }
+    // So that all atoms are known to the solver.
+    let atoms: Vec<u32> = []
+    for atom in 1..features.atom_max + 1 { atoms.push(atom) }
+    step.add_projection(atoms)
+    step.has_projection = false
+    step
+}
+
+/// All answers, sorted, in portions of `work_max`.
+pub fn answers_of(mut solver: Solver, move options: Options, atom_max: u32, work_max: u64) -> Vec<u64> {
+    solver.begin(move options, [])
+    collect_answers(mut solver, atom_max, work_max)
+}
+
+pub fn answers_under(
+    mut solver: Solver, assumptions: [clingore.program.Literal], atom_max: u32, work_max: u64,
+) -> Vec<u64> {
+    let options = Options.new()
+    options.answers_max = 0
+    solver.begin(move options, assumptions)
+    collect_answers(mut solver, atom_max, work_max)
+}
+
+priv fn collect_answers(mut solver: Solver, atom_max: u32, work_max: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    while true {
+        match solver.advance(work_max) {
+            .Working => {}
+            .Finished => break
+            .Answer => {
+                let set: u64 = 0
+                for atom in 1..atom_max + 1 {
+                    if solver.holds(clingore.program.Literal.positive(atom)) { set |= 1 << atom.to_u64() }
+                }
+                found.push(set)
+            }
+        }
+    }
+    assert solver.summary().reason is .Exhausted
+    found.sort()
+    found
+}
+
+priv fn mistake_in_answers(mut t: std.Tape, features: Features) -> str {
+    let step = random_step(mut t, features)
+    let solver = Solver.new()
+    solver.extend(step)
+    let options = Options.new()
+    options.answers_max = 0
+    let found = answers_of(mut solver, move options, features.atom_max, 1 + t.pick(200))
+    let wanted = answers_by_definition(step, features.atom_max)
+    if found == wanted { "" } else { "${found.len()} answers, not ${wanted.len()}\n${text_of(step)}" }
+}
+
+/// To try it by hand.
+pub fn text_of(step: clingore.program.Step) -> str {
+    let out = std.bytes.Bytes.new()
+    clingore.aspif.push_header(mut out, false)
+    clingore.aspif.push_whole_step(mut out, step)
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn mistake_in_tight(mut t: std.Tape) -> str { mistake_in_answers(mut t, Features {}) }
+
+priv fn mistake_in_tight_sums(mut t: std.Tape) -> str { mistake_in_answers(mut t, Features { sums: true }) }
+
+priv fn mistake_in_cycles(mut t: std.Tape) -> str { mistake_in_answers(mut t, Features { sums: true, cycles: true }) }
+
+test "programs without positive cycles have the answers of the definition" (seed: u64) {
+    clingore.testing.assert_holds("tight", seed, 500, mistake_in_tight)
+}
+
+test "programs with sums have the answers of the definition" (seed: u64) {
+    clingore.testing.assert_holds("sums", seed, 500, mistake_in_tight_sums)
+}
+
+test "programs with positive cycles have the answers of the definition" (seed: u64) {
+    clingore.testing.assert_holds("cycles", seed, 1000, mistake_in_cycles)
+}
+
+priv fn mistake_in_disjunctions(mut t: std.Tape) -> str {
+    mistake_in_answers(mut t, Features { sums: true, cycles: true, disjunctions: true })
+}
+
+priv fn mistake_in_disjunctions_without_sums(mut t: std.Tape) -> str {
+    mistake_in_answers(mut t, Features { cycles: true, disjunctions: true, rules_max: 14, atom_max: 7 })
+}
+
+test "disjunctive programs have the answers of the definition" (seed: u64) {
+    clingore.testing.assert_holds("disjunctions with sums", seed, 1000, mistake_in_disjunctions)
+    clingore.testing.assert_holds("disjunctions", seed, 1000, mistake_in_disjunctions_without_sums)
+}
+
+/// Costs of an answer, one for each priority from the highest.
+priv fn costs_of(step: clingore.program.Step, answer: u64, priorities: [i32]) -> Vec<i64> {
+    let costs: Vec<i64> = []
+    for priority in priorities {
+        let sum: i64 = 0
+        for objective in step.objectives {
+            if objective.priority != priority { continue }
+            for item in step.weighted_of(objective.weighted) {
+                if literal_holds(item.literal, answer, answer) { sum += item.weight.to_i64() }
+            }
+        }
+        costs.push(sum)
+    }
+    costs
+}
+
+/// -1, 0 or 1. The shorter list decides how far to look.
+priv fn compare_costs(left: [i64], right: [i64]) -> i64 {
+    for index in 0..std.num.min(left.len(), right.len()) {
+        if left[index] < right[index] { return -1 }
+        if left[index] > right[index] { return 1 }
+    }
+    0
+}
+
+/// Everything that one search reports.
+priv struct Report {
+    answers: Vec<u64>
+    outputs: Vec<Vec<u32>>
+    costs: Vec<Vec<i64>>
+    are_optimal: Vec<bool>
+    open_counts: Vec<u64>
+    summary: Summary
+}
+
+priv fn report_of(mut solver: Solver, options: Options, atom_max: u32, work_max: u64) -> Report {
+    let report = Report {
+        answers: [], outputs: [], costs: [], are_optimal: [], open_counts: []
+        summary: Summary { reason: .Stopped, answer_count: 0, optimal_count: 0, is_optimum: false }
+    }
+    solver.begin(options.clone(), [])
+    while true {
+        let event = solver.advance(work_max)
+        if event is .Working { continue }
+        if event is .Finished { break }
+        let set: u64 = 0
+        for atom in 1..atom_max + 1 {
+            if solver.holds(clingore.program.Literal.positive(atom)) { set |= 1 << atom.to_u64() }
+        }
+        report.answers.push(set)
+        let outputs: Vec<u32> = []
+        solver.collect_outputs(mut outputs)
+        report.outputs.push(move outputs)
+        let costs: Vec<i64> = []
+        solver.collect_costs(mut costs)
+        report.costs.push(move costs)
+        report.are_optimal.push(solver.is_optimal_answer())
+        report.open_counts.push(if options.enumeration is .Answers { 0 } else { solver.open_consequence_count() })
+    }
+    report.summary = solver.summary()
+    report
+}
+
+/// The projection of a set to what the options look at.
+priv fn projected(step: clingore.program.Step, projection: Projection, answer: u64) -> u64 {
+    match projection {
+        .None => answer
+        .Projected => {
+            let mask: u64 = 0
+            for atom in step.projected { mask |= 1 << atom.to_u64() }
+            answer & mask
+        }
+        .Outputs => shown_in(step, answer)
+    }
+}
+
+/// The outputs of an answer as bits.
+priv fn shown_in(step: clingore.program.Step, answer: u64) -> u64 {
+    let shown: u64 = 0
+    for output in 0..step.outputs.len() {
+        let is_shown = body_holds(step, .Every(step.outputs[output].condition), answer, answer)
+        if is_shown { shown |= 1 << output }
+    }
+    shown
+}
+
+priv fn add_extras(mut t: std.Tape, mut step: clingore.program.Step, features: Features) {
+    let objective_count = t.pick(4)
+    for _ in 0..objective_count {
+        let costs: Vec<clingore.program.WeightedLiteral> = []
+        for _ in 0..t.pick(6) {
+            let literal = random_literal(mut t, features.atom_max, features.atom_max)
+            costs.push(clingore.program.WeightedLiteral { literal, weight: t.pick(9).to_i32() - 3 })
+        }
+        step.add_objective(t.pick(3).to_i32(), costs)
+    }
+    for output in 0..t.pick(6) {
+        let condition: Vec<clingore.program.Literal> = []
+        for _ in 0..t.pick(3) { condition.push(random_literal(mut t, features.atom_max, features.atom_max)) }
+        step.add_output(.Symbol(output.to_u32()), condition)
+    }
+    step.projected.clear()
+    let atoms: Vec<u32> = []
+    for atom in 1..features.atom_max + 1 {
+        if t.pick(2) == 0 { atoms.push(atom) }
+    }
+    step.add_projection(atoms)
+}
+
+priv fn random_options(mut t: std.Tape, priority_count: u64) -> Options {
+    let options = Options.new()
+    options.answers_max = if t.pick(3) == 0 { 1 + t.pick(3) } else { 0 }
+    options.optimization = match t.pick(4) {
+        0 => .Optimum
+        1 => .AllOptimal
+        2 => .WithinBounds
+        _ => .Ignore
+    }
+    options.enumeration = match t.pick(4) {
+        0 => .Brave
+        1 => .Cautious
+        _ => .Answers
+    }
+    options.projection = match t.pick(3) {
+        0 => .Outputs
+        1 => .Projected
+        _ => .None
+    }
+    for _ in 0..t.pick(priority_count + 1) { options.cost_bounds.push(t.pick(16).to_i64() - 4) }
+    options.seed = if t.pick(4) == 0 { t.pick(100) } else { SEED_HURRIED + t.pick(100) }
+    options
+}
+
+priv fn priorities_of(step: clingore.program.Step) -> Vec<i32> {
+    let priorities: Vec<i32> = []
+    for priority in [2i32, 1, 0] {
+        for objective in step.objectives {
+            if objective.priority == priority && !priorities.contains(priority) { priorities.push(priority) }
+        }
+    }
+    priorities
+}
+
+/// "" if the report is what the options ask for, computed from the list of all answers.
+priv fn mistake_of(step: clingore.program.Step, options: Options, report: Report, all: [u64]) -> str {
+    let priorities = priorities_of(step)
+    let uses_costs = priorities.len() > 0 && !(options.optimization is .Ignore)
+    let allowed: Vec<u64> = []
+    for answer in all {
+        if !uses_costs || compare_costs(costs_of(step, answer, priorities), options.cost_bounds) <= 0 { allowed.push(answer) }
+    }
+    let best: Vec<i64> = []
+    for answer in allowed {
+        let costs = costs_of(step, answer, priorities)
+        if answer == allowed[0] || compare_costs(costs, best) < 0 { best = move costs }
+    }
+    for index in 0..report.answers.len() {
+        if !allowed.contains(report.answers[index]) { return "not an answer" }
+        if report.costs[index] != costs_of(step, report.answers[index], priorities) { return "wrong costs" }
+    }
+    let summary = report.summary
+    if (report.answers.len() == 0) != allowed.is_empty() { return "wrong verdict" }
+    if allowed.is_empty() { return if summary.reason is .Exhausted { "" } else { "wrong reason" } }
+    let is_all = summary.reason is .Exhausted
+    if options.answers_max == 0 && !is_all { return "ended early" }
+    let first: u64 = 0
+    if uses_costs && options.optimization is .Optimum | .AllOptimal {
+        while first < report.answers.len() && !report.are_optimal[first] {
+            if first > 0 && compare_costs(report.costs[first], report.costs[first - 1]) >= 0 { return "no better" }
+            first += 1
+        }
+        let last = report.costs[report.costs.len() - 1]
+        if summary.is_optimum && compare_costs(last, best) != 0 { return "not the optimum: $last $best ${all.len()} ${allowed.len()} ${report.answers.len()}" }
+        if options.optimization is .AllOptimal && !summary.is_optimum { return "an optimum that nobody calls so" }
+        if options.optimization is .Optimum { return if summary.is_optimum == is_all { "" } else { "wrong claim" } }
+        if summary.optimal_count != report.answers.len() - first { return "wrong count of optimal answers" }
+    }
+    let wanted: Vec<u64> = []
+    let is_optimal_only = uses_costs && options.optimization is .AllOptimal
+    for answer in allowed {
+        if !is_optimal_only || compare_costs(costs_of(step, answer, priorities), best) == 0 { wanted.push(answer) }
+    }
+    if summary.answer_count != report.answers.len() - first { return "wrong count" }
+    if options.answers_max > 0 && summary.answer_count > options.answers_max { return "too many" }
+    if options.enumeration is .Answers { return mistake_in_set(step, options, report, first, wanted, is_all) }
+    mistake_in_consequences(step, options, report, first, wanted, is_all)
+}
+
+priv fn mistake_in_set(
+    step: clingore.program.Step, options: Options, report: Report, first: u64, wanted: [u64], is_all: bool,
+) -> str {
+    let seen: Vec<u64> = []
+    for index in first..report.answers.len() {
+        if !has_answer(wanted, report.answers[index]) { return "not a wanted answer" }
+        let image = projected(step, options.projection, report.answers[index])
+        if seen.contains(image) { return "twice the same" }
+        seen.push(image)
+    }
+    if !is_all { return if seen.len() == options.answers_max { "" } else { "wrong end" } }
+    for answer in wanted {
+        if !seen.contains(projected(step, options.projection, answer)) { return "missing answer" }
+    }
+    ""
+}
+
+priv fn mistake_in_consequences(
+    step: clingore.program.Step, options: Options, report: Report, first: u64, wanted: [u64], is_all: bool,
+) -> str {
+    let is_brave = options.enumeration is .Brave
+    let goal: u64 = if is_brave { 0 } else { std.u64.MAX }
+    for answer in wanted { goal = if is_brave { goal | shown_in(step, answer) } else { goal & shown_in(step, answer) } }
+    let last: u64 = 0
+    for index in 0..report.answers.len() {
+        let set: u64 = 0
+        for output in report.outputs[index] { set |= 1 << output.to_u64() }
+        if index < first {
+            if set != shown_in(step, report.answers[index]) || report.open_counts[index] != 0 { return "not a plain answer" }
+            continue
+        }
+        if index > first && (set == last || is_brave && set & last != last || !is_brave && set & last != set) {
+            return "no progress"
+        }
+        if is_brave && set & goal != set || !is_brave && set & goal != goal { return "too far" }
+        if !is_brave && report.open_counts[index] > report.outputs[index].len() { return "more open than there are" }
+        last = set
+    }
+    if is_all && last != goal { "not all consequences" } else { "" }
+}
+
+priv fn mistake_in_modes(mut t: std.Tape, features: Features) -> str {
+    let step = random_step(mut t, features)
+    add_extras(mut t, mut step, features)
+    let all = answers_by_definition(step, features.atom_max)
+    let solver = Solver.new()
+    solver.extend(step)
+    // Several searches with one solver: none may leave a trace.
+    for _ in 0..1 + t.pick(3) {
+        let options = random_options(mut t, priorities_of(step).len())
+        let report = report_of(mut solver, options, features.atom_max, 1 + t.pick(200))
+        let mistake = mistake_of(step, options, report, all)
+        if mistake != "" { return "$mistake\n${text_of(step)}" }
+    }
+    ""
+}
+
+priv fn mistake_in_modes_with_all(mut t: std.Tape) -> str {
+    mistake_in_modes(mut t, Features { sums: true, cycles: true, disjunctions: true })
+}
+
+test "costs, projections and consequences are those of the list of all answers" (seed: u64) {
+    clingore.testing.assert_holds("modes", seed, 2000, mistake_in_modes_with_all)
+}
+
+priv fn has_answer(answers: [u64], answer: u64) -> bool {
+    for other in answers {
+        if other == answer { return true }
+    }
+    false
+}

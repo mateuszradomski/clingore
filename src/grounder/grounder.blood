@@ -1,0 +1,240 @@
+/// The seam of the grounder: sources go in, ground steps come out. It never sees a clock or a signal; the caller hands
+/// out work in small portions. Mistakes in the program are `messages`, never failures.
+///
+///     grounder.add_file(path)            for each source
+///     grounder.prepare()                 once; false when the program has errors
+///     grounder.begin(parts)              for each step
+///     grounder.advance(work_max, step)   until it is not `.Working`
+namespace clingore.grounder
+
+/// A ground term. Equal terms have equal numbers. The numbers do not follow the order of the terms.
+@derive(Copy, Eq, Hash)
+pub struct Symbol {
+    pub index: u32
+}
+
+/// `#program name(arguments).` to be grounded.
+pub struct Part {
+    pub name: str
+    pub arguments: Vec<Symbol>
+}
+
+@derive(Copy, Eq)
+pub enum Target {
+    /// Rules for the solver, in the `Step`.
+    Solver
+    /// `--text`: rules a human can read, in `text`. The step stays empty.
+    Text
+}
+
+pub struct Source {
+    pub name: str
+    pub text: std.bytes.Bytes
+}
+
+pub struct Message {
+    /// Of `Grounder.sources`. `None` for the command line.
+    pub source: Option<u32>
+    pub diagnostic: clingore.diagnostic.Diagnostic
+}
+
+@derive(Copy, Eq)
+pub enum Progress {
+    Working
+    /// The step is complete.
+    Grounded
+    /// Something is wrong with the program; `messages` tell what.
+    Failed
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Reading, Ready, Grounding, Failed }
+
+/// What was added, in order.
+priv enum Input {
+    /// Of `sources`.
+    Text(u64)
+    Path(str)
+}
+
+pub struct Grounder {
+    /// Everything there is to report, in order. The caller may take them out at any time.
+    pub messages: Vec<Message>
+    /// All that was read, in order. The spans of messages point into their texts.
+    pub sources: Vec<Source>
+    /// For `Target.Text`. The caller may take it out between two calls.
+    pub text: std.bytes.Bytes
+    /// Whether some source has `#include <incmode>.`
+    pub is_incremental: bool = false
+    priv target: Target
+    priv phase: Phase = .Reading
+    priv inputs: Vec<Input>
+    /// From the command line, not read yet.
+    priv definitions: Vec<str>
+    priv constants: Constants
+    priv ground: Ground
+    priv run: Instantiation
+    /// What the handles of outputs stand for, over all steps.
+    priv places: Vec<AtomPlace>
+}
+
+pub fn Grounder.new(target: Target) -> Grounder {
+    Grounder {
+        messages: [], sources: [], text: std.bytes.Bytes.new(), target, inputs: [], definitions: []
+        constants: Constants { names: [], values: [] }
+        ground: Ground { program: Program.new(), relations: [], emitter: Emitter.new(), theory: TheoryLedger.new() }
+        run: Instantiation.new([]), places: []
+    }
+}
+
+/// `-c name=term`: replaces a constant, whatever `#const` says. A mistake becomes a message, and `prepare` fails.
+pub fn Grounder.set_constant(mut grounder: Grounder, definition: str) {
+    assert grounder.phase is .Reading
+    grounder.definitions.push(definition.clone())
+}
+
+/// Adds a file. `prepare` reads it; the same file twice gives a warning.
+pub fn Grounder.add_file(mut grounder: Grounder, path: str) {
+    assert grounder.phase is .Reading
+    assert path.len() > 0
+    grounder.inputs.push(.Path(path.clone()))
+}
+
+/// Adds a program that is not in a file, such as standard input. `name` is for messages.
+pub fn Grounder.add_text(mut grounder: Grounder, name: str, move text: std.bytes.Bytes) {
+    assert grounder.phase is .Reading
+    assert text.len() < std.u32.MAX.to_u64()
+    grounder.inputs.push(.Text(grounder.sources.len()))
+    grounder.sources.push(Source { name: name.clone(), text: move text })
+}
+
+/// Reads all files and what they include, checks the program and plans the grounding of all its parts. False when it
+/// has errors.
+pub fn Grounder.prepare(mut grounder: Grounder) -> bool needs { SourceFiles } {
+    assert grounder.phase is .Reading
+    for definition in grounder.definitions { read_command_line_constant(mut grounder.ground.program, definition) }
+    let reader = SourceReader.new()
+    let command_line = Place { source: NOTHING, span: clingore.syntax.Span { start: 0, end: 0 } }
+    for input in grounder.inputs {
+        match input {
+            .Text(index) => reader.read_source(mut grounder.ground.program, mut grounder.sources, index)
+            .Path(path) => {
+                let added = reader.add_file(mut grounder.ground.program, mut grounder.sources, path, "", command_line)
+                if added is .Some(index) { reader.read_source(mut grounder.ground.program, mut grounder.sources, index) }
+            }
+        }
+    }
+    grounder.is_incremental = reader.is_incremental
+    let is_right = !grounder.ground.program.has_error() && grounder.check()
+    grounder.take_messages()
+    grounder.phase = if is_right { .Ready } else { .Failed }
+    is_right
+}
+
+/// Everything about the program that is known before it is ground.
+priv fn Grounder.check(mut grounder: Grounder) -> bool {
+    grounder.constants = resolve_constants(mut grounder.ground.program)
+    if grounder.ground.program.has_error() { return false }
+    apply_constants(mut grounder.ground.program, grounder.constants)
+    let rules: Vec<NormalRule> = []
+    let sources = std.mem.replace(mut grounder.ground.program.rules, [])
+    grounder.ground.program.projects_positive = !grounder.is_incremental && grounder.target is .Solver
+    for rule in sources { normalize_rule(mut grounder.ground.program, mut rules, rule) }
+    grounder.ground.add_relations()
+    split_single_choices(mut grounder.ground.program, mut rules)
+    for rule in rules { check_safety(mut grounder.ground, rule) }
+    restrict_sets_to_moved(mut grounder.ground.program.codes, mut rules)
+    // Only now: a rule that never applies still has to be right.
+    rules.retain { rule => !rule.never_applies() }
+    warn_undefined_atoms(mut grounder.ground.program, rules)
+    split_recursive_choices(mut grounder.ground.program, mut rules)
+    grounder.run = Instantiation.new(rules)
+    !grounder.ground.program.has_error()
+}
+
+priv fn Grounder.take_messages(mut grounder: Grounder) {
+    let found = std.mem.replace(mut grounder.ground.program.messages, [])
+    for message in move found { grounder.messages.push(move message) }
+}
+
+/// Starts to ground these parts together, as one step. Parts nobody declared are fine, and empty.
+pub fn Grounder.begin(mut grounder: Grounder, parts: Vec<Part>) {
+    assert grounder.phase is .Ready
+    assert parts.len() > 0
+    grounder.phase = .Grounding
+    let instances: Vec<PartInstance> = []
+    for part in parts {
+        let name = grounder.ground.program.symbols.texts.find(std.bytes.of_str(part.name))
+        if name == NOTHING { continue }
+        let index = grounder.ground.program.find_part(name, part.arguments.len().to_u32())
+        if index == NOTHING { continue }
+        let arguments: Vec<u32> = []
+        for argument in part.arguments { arguments.push(argument.index) }
+        instances.push(PartInstance { part: index, arguments: move arguments })
+    }
+    grounder.ground.emitter.start_step()
+    grounder.ground.theory.start_step()
+    grounder.run.begin(mut grounder.ground, instances)
+}
+
+/// Goes on for about `work_max` units, each about one tuple looked at. The step is empty before the first call after
+/// `begin`, and the same one is passed until the end.
+pub fn Grounder.advance(mut grounder: Grounder, work_max: u64, mut step: clingore.program.Step) -> Progress {
+    assert grounder.phase is .Grounding
+    assert work_max > 0
+    let is_done = grounder.run.advance(mut grounder.ground, work_max, mut step)
+    if is_done {
+        grounder.ground.finish_step(mut grounder.run.ledger, mut grounder.places, mut step)
+        if grounder.target is .Text {
+            push_text(mut grounder.ground, grounder.run.ledger, step, mut grounder.text)
+            step.clear()
+        }
+        grounder.phase = .Ready
+    }
+    grounder.take_messages()
+    if is_done { .Grounded } else { .Working }
+}
+
+/// Gives an external atom a value from the next step on, for incremental programs. Nothing happens if it is not external.
+pub fn Grounder.assign_external(mut grounder: Grounder, atom: Symbol, value: clingore.program.ExternalValue) {
+    assert grounder.phase is .Ready
+    let number = grounder.ground.external_atom(grounder.run.ledger, atom.index)
+    if number == 0 { return }
+    grounder.run.ledger.assigned.push(StatedExternal { number, value })
+    if value is .Released { let _ = grounder.run.ledger.open_externals.remove(number) }
+}
+
+/// The value of a constant, from `-c` or `#const`.
+pub fn Grounder.constant(grounder: Grounder, name: str) -> Option<Symbol> {
+    assert !(grounder.phase is .Reading)
+    assert name.len() > 0
+    let text = grounder.ground.program.symbols.texts.find(std.bytes.of_str(name))
+    for index in 0..grounder.constants.names.len() {
+        if grounder.constants.names[index] == text { return .Some(Symbol { index: grounder.constants.values[index] }) }
+    }
+    .None
+}
+
+pub fn Grounder.number(mut grounder: Grounder, number: i32) -> Symbol {
+    assert !(grounder.phase is .Failed)
+    Symbol { index: grounder.ground.program.symbols.number(number) }
+}
+
+pub fn Grounder.function(mut grounder: Grounder, name: str, arguments: [Symbol]) -> Symbol {
+    assert !(grounder.phase is .Failed)
+    assert name.len() + arguments.len() > 0
+    let text = grounder.ground.program.symbols.texts.intern(std.bytes.of_str(name))
+    let values: Vec<u32> = []
+    for argument in arguments { values.push(argument.index) }
+    Symbol { index: grounder.ground.program.symbols.function(text, false, values) }
+}
+
+/// What the program would write for it. This is the `push_symbol` that `Names.push` and `aspif.StepWriter` ask for.
+pub fn Grounder.push_symbol(grounder: Grounder, symbol: Symbol, mut out: std.bytes.Bytes) {
+    assert !(grounder.phase is .Reading)
+    if symbol.index >= ATOM_BASE && symbol.index < UNDEFINED {
+        grounder.ground.push_atom(grounder.places[(symbol.index - ATOM_BASE).to_u64()], mut out)
+    } else {
+        grounder.ground.program.symbols.push(symbol.index, mut out)
+    }
+}

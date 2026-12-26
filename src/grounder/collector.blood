@@ -1,0 +1,104 @@
+/// Tuples of terms, each once, with the conditions under which it is there: the elements of an aggregate, the costs of all
+/// objectives, the terms that are shown.
+namespace clingore.grounder
+
+pub struct Collector {
+    /// All keys, one behind the other.
+    priv words: Vec<u32>
+    priv entries: Vec<Entry>
+    priv slots: Slots
+    priv conditions: Vec<Condition>
+    priv literals: Vec<u32>
+}
+
+@derive(Copy)
+priv struct Entry {
+    start: u32
+    end: u32
+    /// Of `conditions`, the last one first.
+    condition: u32 = NOTHING
+    /// One condition always holds, so that the others do not matter.
+    is_certain: bool = false
+}
+
+@derive(Copy)
+priv struct Condition {
+    start: u32
+    end: u32
+    next: u32
+}
+
+pub fn Collector.new() -> Collector {
+    Collector { words: [], entries: [], slots: Slots.new(), conditions: [], literals: [] }
+}
+
+pub fn Collector.clear(mut collector: Collector) {
+    collector.words.clear()
+    collector.entries.clear()
+    collector.slots.clear()
+    collector.conditions.clear()
+    collector.literals.clear()
+}
+
+pub fn Collector.len(collector: Collector) -> u32 { collector.entries.len().to_u32() }
+
+pub fn Collector.key(collector: Collector, entry: u32) -> [u32] from { collector } {
+    let found = collector.entries[entry.to_u64()]
+    collector.words.view_of()[found.start.to_u64()..found.end.to_u64()]
+}
+
+pub fn Collector.is_certain(collector: Collector, entry: u32) -> bool { collector.entries[entry.to_u64()].is_certain }
+
+/// The entry with this key, or `NOTHING`.
+pub fn Collector.find(collector: Collector, key: [u32]) -> u32 {
+    collector.slots.find(hash_words(0, key), { index =>
+        let entry = collector.entries[index.to_u64()]
+        (entry.end - entry.start).to_u64() == key.len() && same_words(collector.words, entry.start.to_u64(), key)
+    })
+}
+
+/// The entry with this key. A new one has the next number.
+pub fn Collector.entry(mut collector: Collector, key: [u32]) -> u32 {
+    let known = collector.find(key)
+    if known != NOTHING { return known }
+    let index = collector.len()
+    let start = collector.words.len().to_u32()
+    for word in key { collector.words.push(word) }
+    collector.entries.push(Entry { start, end: collector.words.len().to_u32() })
+    collector.slots.insert(hash_words(0, key), index)
+    index
+}
+
+/// One more way in which the entry is there: when all these literals hold.
+pub fn Collector.add_condition(mut collector: Collector, entry: u32, literals: [u32]) {
+    let at = entry.to_u64()
+    if collector.entries[at].is_certain { return }
+    let start = collector.literals.len().to_u32()
+    for literal in literals {
+        if literal != NO_LITERAL { collector.literals.push(literal) }
+    }
+    let end = collector.literals.len().to_u32()
+    if start == end {
+        collector.entries[at].is_certain = true
+        return
+    }
+    collector.conditions.push(Condition { start, end, next: collector.entries[at].condition })
+    collector.entries[at].condition = collector.conditions.len().to_u32() - 1
+}
+
+/// The literal that holds when the entry is there.
+pub fn Collector.literal(
+    collector: Collector, mut emitter: Emitter, mut step: clingore.program.Step, entry: u32,
+) -> u32 {
+    let found = collector.entries[entry.to_u64()]
+    if found.is_certain { return NO_LITERAL }
+    let ways: Vec<u32> = []
+    let next = found.condition
+    while next != NOTHING {
+        let condition = collector.conditions[next.to_u64()]
+        let literals = collector.literals.view_of()[condition.start.to_u64()..condition.end.to_u64()].to_vec()
+        ways.push(emitter.conjunction(mut step, literals))
+        next = condition.next
+    }
+    emitter.disjunction(mut step, ways)
+}

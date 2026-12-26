@@ -1,0 +1,143 @@
+/// The only way to fill a `Step`. Whoever reads one can rely on what is asserted here.
+namespace clingore.program
+
+@inline
+priv fn range_of(start: u64, end: u64) -> Range {
+    assert start <= end
+    assert end < std.u32.MAX.to_u64()
+    Range { start: start.to_u32(), end: end.to_u32() }
+}
+
+@inline
+priv fn note_atom(mut step: Step, atom: u32) {
+    assert atom > 0
+    assert atom <= ATOM_MAX
+    if atom > step.atom_max { step.atom_max = atom }
+}
+
+priv fn add_atoms(mut step: Step, atoms: [u32]) -> Range {
+    let start = step.atoms.len()
+    for atom in atoms {
+        note_atom(mut step, atom)
+        step.atoms.push(atom)
+    }
+    range_of(start, step.atoms.len())
+}
+
+priv fn add_literals(mut step: Step, literals: [Literal]) -> Range {
+    let start = step.literals.len()
+    for literal in literals {
+        note_atom(mut step, literal.atom())
+        step.literals.push(literal)
+    }
+    range_of(start, step.literals.len())
+}
+
+priv fn add_weighted(mut step: Step, weighted: [WeightedLiteral]) -> Range {
+    let start = step.weighted.len()
+    for item in weighted {
+        note_atom(mut step, item.literal.atom())
+        step.weighted.push(item)
+    }
+    range_of(start, step.weighted.len())
+}
+
+pub fn Step.add_text(mut step: Step, text: [u8]) -> Range {
+    let start = step.texts.len()
+    for byte in text { step.texts.push(byte) }
+    range_of(start, step.texts.len())
+}
+
+priv fn add_ids(mut theory: Theory, ids: [u32]) -> Range {
+    let start = theory.ids.len()
+    for id in ids { theory.ids.push(id) }
+    range_of(start, theory.ids.len())
+}
+
+pub fn Step.add_rule(mut step: Step, kind: HeadKind, head: [u32], body: [Literal]) {
+    let atoms = add_atoms(mut step, head)
+    let literals = add_literals(mut step, body)
+    step.rules.push(Rule { kind, head: atoms, body: .Every(literals) })
+}
+
+/// A sum with negative weights has to be rewritten first; `DESIGN.md` says how.
+pub fn Step.add_sum_rule(mut step: Step, kind: HeadKind, head: [u32], bound: i64, body: [WeightedLiteral]) {
+    for item in body { assert item.weight >= 0 }
+    let atoms = add_atoms(mut step, head)
+    let weighted = add_weighted(mut step, body)
+    step.rules.push(Rule { kind, head: atoms, body: .AtLeast { bound, weighted } })
+}
+
+pub fn Step.add_objective(mut step: Step, priority: i32, costs: [WeightedLiteral]) {
+    let weighted = add_weighted(mut step, costs)
+    step.objectives.push(Objective { priority, weighted })
+}
+
+/// `name` is a symbol, or a text that `add_text` has put into this step.
+pub fn Step.add_output(mut step: Step, name: Name, condition: [Literal]) {
+    if name is .Text(range) { assert range.end.to_u64() <= step.texts.len() }
+    let literals = add_literals(mut step, condition)
+    step.outputs.push(Output { name, condition: literals })
+}
+
+pub fn Step.add_external(mut step: Step, atom: u32, value: ExternalValue) {
+    note_atom(mut step, atom)
+    step.externals.push(External { atom, value })
+}
+
+pub fn Step.add_heuristic(
+    mut step: Step, atom: u32, modifier: HeuristicModifier, value: i32, priority: u32, condition: [Literal],
+) {
+    note_atom(mut step, atom)
+    let literals = add_literals(mut step, condition)
+    step.heuristics.push(Heuristic { atom, modifier, value, priority, condition: literals })
+}
+
+pub fn Step.add_edge(mut step: Step, source: i32, target: i32, condition: [Literal]) {
+    let literals = add_literals(mut step, condition)
+    step.edges.push(Edge { source, target, condition: literals })
+}
+
+/// Call it with no atoms, too: that projects to nothing.
+pub fn Step.add_projection(mut step: Step, atoms: [u32]) {
+    step.has_projection = true
+    for atom in atoms {
+        note_atom(mut step, atom)
+        step.projected.push(atom)
+    }
+}
+
+pub fn Step.add_assumptions(mut step: Step, literals: [Literal]) {
+    for literal in literals {
+        note_atom(mut step, literal.atom())
+        step.assumptions.push(literal)
+    }
+}
+
+pub fn Step.add_theory_number(mut step: Step, id: u32, number: i32) {
+    step.theory.terms.push(TheoryTerm { id, value: .Number(number) })
+}
+
+pub fn Step.add_theory_text(mut step: Step, id: u32, text: [u8]) {
+    let range = step.add_text(text)
+    step.theory.terms.push(TheoryTerm { id, value: .Text(range) })
+}
+
+pub fn Step.add_theory_compound(mut step: Step, id: u32, function: i32, arguments: [u32]) {
+    assert function >= THEORY_LIST
+    let range = add_ids(mut step.theory, arguments)
+    step.theory.terms.push(TheoryTerm { id, value: .Compound { function, arguments: range } })
+}
+
+pub fn Step.add_theory_element(mut step: Step, id: u32, terms: [u32], condition: [Literal]) {
+    let range = add_ids(mut step.theory, terms)
+    let literals = add_literals(mut step, condition)
+    step.theory.elements.push(TheoryElement { id, terms: range, condition: literals })
+}
+
+/// `atom` is 0 for a directive.
+pub fn Step.add_theory_atom(mut step: Step, atom: u32, name: u32, elements: [u32], guard: Option<TheoryGuard>) {
+    if atom > 0 { note_atom(mut step, atom) }
+    let range = add_ids(mut step.theory, elements)
+    step.theory.atoms.push(TheoryAtom { atom, name, elements: range, guard })
+}

@@ -1,0 +1,452 @@
+/// Grounds one step: component after component, each round by round until no atom is new. It can stop between any two rows.
+namespace clingore.grounder
+
+/// `#program` part with values for its parameters.
+pub struct PartInstance {
+    pub part: u32
+    pub arguments: Vec<u32>
+}
+
+@derive(Copy, Eq)
+priv enum Stage {
+    /// Takes over the facts.
+    Loading
+    /// Plans the rules of the next component.
+    Opening
+    /// Runs the plans of a round.
+    Joining
+    /// Asks delayed rules which atoms they may derive.
+    Testing
+    /// Writes the delayed rules.
+    Writing
+    Done
+}
+
+/// A rule of the current component. A *delayed* one has a set that depends on the component itself: its other goals are joined
+/// as usual, and each match is remembered until the set is complete.
+priv struct PlannedRule {
+    active: ActiveRule
+    /// Of `plans`: for the first round, and for those after it.
+    first: u32
+    rounds: Vec<u32>
+    /// The plan that goes on from a remembered match, or `NOTHING`.
+    tail: u32 = NOTHING
+    /// Each match: the values of all variables, then its literals.
+    matches: Vec<u32>
+    match_ends: Vec<u32>
+    /// How many of them were tested at least once.
+    tested_count: u64 = 0
+}
+
+@derive(Copy)
+priv struct Job {
+    /// Of `planned`.
+    rule: u32
+    /// Of `plans`.
+    plan: u32
+}
+
+pub struct Instantiation {
+    /// In normal form, of all parts.
+    pub rules: Vec<NormalRule>
+    pub instances: Vec<PartInstance>
+    pub ledger: Ledger
+    priv components: Vec<Component>
+    priv component: u64 = 0
+    priv stage: Stage = .Done
+    priv planned: Vec<PlannedRule>
+    priv plans: Vec<RulePlan>
+    priv jobs: Vec<Job>
+    priv job: u64 = 0
+    priv is_job_started: bool = false
+    priv is_match_started: bool = false
+    /// The work was used up within the head of `instance`.
+    priv is_concluding: bool = false
+    /// Within `planned` and `match_ends`.
+    priv tested_rule: u64 = 0
+    priv tested_match: u64 = 0
+    /// Whether the round has rows that no delayed rule has seen.
+    priv has_new_rows: bool = false
+    priv frame: Frame
+    priv evaluator: Evaluator
+    priv instance: Instance
+    /// By rule: whether it was reported that some instance had no value.
+    priv is_reported: Vec<bool>
+}
+
+pub fn Instantiation.new(rules: Vec<NormalRule>) -> Instantiation {
+    Instantiation {
+        rules: rules.clone(), instances: [], ledger: Ledger.new(), components: [], planned: [], plans: [], jobs: []
+        frame: Frame.new(), evaluator: Evaluator.new(), instance: Instance { body: [], terms: [] }
+        is_reported: Vec.filled<bool>(rules.len(), false)
+    }
+}
+
+pub fn Instantiation.begin(mut run: Instantiation, mut ground: Ground, instances: Vec<PartInstance>) {
+    assert run.stage is .Done
+    run.instances = instances.clone()
+    run.ledger.start_step()
+    run.component = 0
+    run.stage = .Loading
+    let active = active_rules(run.rules, instances, ground.program.predicates.len())
+    for relation in mut ground.relations {
+        if relation.is_internal { relation.clear() }
+        relation.step_start = relation.len()
+    }
+    for one in active {
+        for predicate in Dependencies.of_rule(run.rules[one.rule.to_u64()]).heads {
+            ground.relations[predicate.to_u64()].is_open = true
+        }
+    }
+    run.components = order_components(run.rules, active, ground.program.predicates.len())
+}
+
+/// Those of the parts, and those for the projections that they need.
+priv fn active_rules(rules: Vec<NormalRule>, instances: Vec<PartInstance>, predicate_count: u64) -> Vec<ActiveRule> {
+    let active: Vec<ActiveRule> = []
+    let is_used = Vec.filled<bool>(predicate_count, false)
+    for index in 0..rules.len() {
+        for instance in 0..instances.len() {
+            if rules[index].part == instances[instance].part {
+                active.push(ActiveRule { rule: index.to_u32(), instance: instance.to_u32() })
+            }
+        }
+    }
+    for one in active {
+        let found = Dependencies.of_rule(rules[one.rule.to_u64()])
+        for predicate in found.negative { is_used[predicate.to_u64()] = true }
+        for predicate in found.positive { is_used[predicate.to_u64()] = true }
+    }
+    for index in 0..rules.len() {
+        if rules[index].part != NOTHING { continue }
+        let .Atom(atom) = rules[index].head else { continue }
+        if is_used[atom.predicate.to_u64()] { active.push(ActiveRule { rule: index.to_u32(), instance: NOTHING }) }
+    }
+    active
+}
+
+/// Goes on for about `work_max` rows. True at the end of the step.
+pub fn Instantiation.advance(
+    mut run: Instantiation, mut ground: Ground, work_max: u64, mut step: clingore.program.Step,
+) -> bool {
+    run.frame.work = 0
+    while run.frame.work < work_max {
+        match run.stage {
+            .Loading => {
+                ground.add_facts(run.instances, mut step)
+                run.stage = .Opening
+            }
+            .Opening => run.open_component(mut ground)
+            .Joining => run.join(mut ground, work_max, mut step)
+            .Testing => run.test(mut ground, work_max, mut step)
+            .Writing => run.write(mut ground, work_max, mut step)
+            .Done => return true
+        }
+    }
+    false
+}
+
+priv fn Instantiation.open_component(mut run: Instantiation, mut ground: Ground) {
+    run.planned.clear()
+    run.plans.clear()
+    run.jobs.clear()
+    if run.component == run.components.len() {
+        run.stage = .Done
+        return
+    }
+    let predicates = run.components[run.component].predicates.clone()
+    for predicate in predicates { ground.relations[predicate.to_u64()].is_current = true }
+    for active in run.components[run.component].rules.clone() {
+        let planned = plan_rule(mut ground, run.rules[active.rule.to_u64()], active, mut run.plans)
+        run.jobs.push(Job { rule: run.planned.len().to_u32(), plan: planned.first })
+        run.planned.push(move planned)
+    }
+    for predicate in predicates {
+        let relation = predicate.to_u64()
+        ground.relations[relation].old_end = 0
+        ground.relations[relation].new_end = ground.relations[relation].len()
+    }
+    run.job = 0
+    run.is_job_started = false
+    run.has_new_rows = true
+    run.stage = .Joining
+}
+
+priv fn plan_rule(mut ground: Ground, rule: NormalRule, active: ActiveRule, mut plans: Vec<RulePlan>) -> PlannedRule {
+    let planner = RulePlanner.new(ground.program, rule)
+    let request = PlanRequest.whole(rule, active.rule)
+    let recursive: Vec<u32> = []
+    let delayed: Vec<u32> = []
+    for index in 0..rule.goals.len() {
+        let found = Dependencies { heads: [], positive: [], negative: [] }
+        found.see_goal(rule, rule.goals[index])
+        if !ground.has_current(found.positive) { continue }
+        if rule.goals[index] is .Atom { .. } { recursive.push(index.to_u32()) } else { delayed.push(index.to_u32()) }
+    }
+    let planned = PlannedRule { active, first: plans.len().to_u32(), rounds: [], matches: [], match_ends: [] }
+    let is_delayed = delayed.len() > 0 || ground.has_recursive_head(rule)
+    if is_delayed {
+        request.goals.retain { index => !delayed.contains(index) }
+        request.is_last = false
+    }
+    plans.push(planner.plan(mut ground.program, mut ground.relations, rule, request))
+    for new_goal in recursive {
+        request.first = new_goal
+        for goal in recursive {
+            request.rows[goal.to_u64()] = if goal < new_goal { .Old } else if goal == new_goal { .New } else { .All }
+        }
+        planned.rounds.push(plans.len().to_u32())
+        plans.push(planner.plan(mut ground.program, mut ground.relations, rule, request))
+    }
+    if is_delayed {
+        let first = planned.first.to_u64()
+        let rest = PlanRequest.whole(rule, active.rule)
+        rest.goals = plans[first].rest.clone()
+        for goal in delayed { rest.goals.push(goal) }
+        rest.bound = plans[first].bound.clone()
+        planned.tail = plans.len().to_u32()
+        plans.push(planner.plan(mut ground.program, mut ground.relations, rule, rest))
+    }
+    assert planner.unsafe_variables.len() == 0
+    planned
+}
+
+priv fn Ground.has_current(ground: Ground, predicates: Vec<u32>) -> bool {
+    for predicate in predicates {
+        if ground.relations[predicate.to_u64()].is_current { return true }
+    }
+    false
+}
+
+/// Whether conditions in the head depend on the component of the head.
+priv fn Ground.has_recursive_head(ground: Ground, rule: NormalRule) -> bool {
+    let found = Dependencies { heads: [], positive: [], negative: [] }
+    match rule.head {
+        .Choice(aggregate) => {
+            for element in aggregate.elements { found.see_goals(element.goals) }
+        }
+        .Disjunction(disjuncts) => {
+            for disjunct in disjuncts { found.see_goals(disjunct.condition) }
+        }
+        .Theory(theory) => found.see_theory(theory)
+        _ => ()
+    }
+    ground.has_current(found.positive)
+}
+
+/// Runs plans of the current round.
+priv fn Instantiation.join(
+    mut run: Instantiation, mut ground: Ground, work_max: u64, mut step: clingore.program.Step,
+) {
+    if run.job == run.jobs.len() {
+        run.end_round(mut ground)
+        return
+    }
+    let job = run.jobs[run.job]
+    let at = job.plan.to_u64()
+    let rule = run.planned[job.rule.to_u64()].active.rule.to_u64()
+    if !run.is_job_started {
+        ground.extend_indices(run.plans[at].plan)
+        run.frame.start(run.plans[at].plan)
+        let instance = run.planned[job.rule.to_u64()].active.instance
+        for parameter in 0..run.rules[rule].parameter_count {
+            run.frame.registers[parameter.to_u64()] = run.instances[instance.to_u64()].arguments[parameter.to_u64()]
+        }
+        run.evaluator.certainty = .Complete
+        run.evaluator.remembered.clear()
+        run.evaluator.forget()
+        run.is_job_started = true
+    }
+    while run.is_concluding || run.next_instance(mut ground, at, rule, work_max, mut step) {
+        if run.planned[job.rule.to_u64()].tail != NOTHING {
+            run.planned[job.rule.to_u64()].remember(run.frame, run.instance.body, run.rules[rule].variables.len())
+            continue
+        }
+        if !run.conclude(mut ground, at, rule, work_max, mut step) { return }
+    }
+    if run.frame.work < work_max {
+        run.job += 1
+        run.is_job_started = false
+        run.report_undefined(mut ground, rule)
+    }
+}
+
+/// The next instance of the rule, in `run.instance`. False at the end, or when the work is used up.
+priv fn Instantiation.next_instance(
+    mut run: Instantiation, mut ground: Ground, plan: u64, rule: u64, work_max: u64, mut step: clingore.program.Step,
+) -> bool {
+    // The frame only looks at it between rows, and sums have many values without one.
+    while run.frame.work < work_max {
+        match run.frame.run(run.plans[plan].plan, ground.relations, mut ground.program.symbols, work_max) {
+            .Match => {
+                run.instance.body.clear()
+                run.instance.terms.clear()
+                collect_literals(run.frame, run.plans[plan].plan, mut run.instance.body)
+                for output in run.plans[plan].plan.outputs { run.instance.terms.push(run.frame.registers[output.to_u64()]) }
+                return true
+            }
+            .Special => {
+                let solved = run.evaluator.solve(
+                    mut ground, mut run.frame, run.plans[plan], run.rules[rule], work_max, mut step
+                )
+                run.frame.work += run.evaluator.take_work()
+                if solved is .Paused { return false }
+                run.frame.resume(solved is .Holds)
+            }
+            .Paused | .Finished => return false
+        }
+    }
+    false
+}
+
+/// Writes `run.instance`. False when the work is used up before the end.
+priv fn Instantiation.conclude(
+    mut run: Instantiation, mut ground: Ground, plan: u64, rule: u64, work_max: u64, mut step: clingore.program.Step,
+) -> bool {
+    let is_finished = run.evaluator.conclude(
+        mut ground, mut run.ledger, run.frame, run.plans[plan], run.rules[rule], run.instance, work_max, mut step
+    )
+    run.is_concluding = !is_finished
+    run.frame.work += run.evaluator.take_work()
+    is_finished
+}
+
+priv fn Instantiation.report_undefined(mut run: Instantiation, mut ground: Ground, rule: u64) {
+    let is_undefined = run.frame.has_undefined || run.evaluator.inner.has_undefined || run.evaluator.innermost.has_undefined
+    run.frame.has_undefined = false
+    run.evaluator.inner.has_undefined = false
+    run.evaluator.innermost.has_undefined = false
+    if !is_undefined || run.is_reported[rule] { return }
+    run.is_reported[rule] = true
+    ground.program.warn_at(
+        WARN_UNDEFINED_OPERATION, run.rules[rule].place, "some instances have a term without a value, they are left out"
+    )
+}
+
+priv fn PlannedRule.remember(mut planned: PlannedRule, frame: Frame, literals: Vec<u32>, variable_count: u64) {
+    for variable in 0..variable_count { planned.matches.push(frame.registers[variable]) }
+    for literal in literals { planned.matches.push(literal) }
+    planned.match_ends.push(planned.matches.len().to_u32())
+}
+
+/// Rows that came in this round are the new ones of the next.
+priv fn Instantiation.end_round(mut run: Instantiation, mut ground: Ground) {
+    let has_grown = false
+    for predicate in run.components[run.component].predicates {
+        let relation = predicate.to_u64()
+        let end = ground.relations[relation].len()
+        has_grown = has_grown || end > ground.relations[relation].new_end
+        ground.relations[relation].old_end = ground.relations[relation].new_end
+        ground.relations[relation].new_end = end
+    }
+    run.has_new_rows = run.has_new_rows || has_grown
+    run.jobs.clear()
+    run.job = 0
+    let has_delayed = false
+    for index in 0..run.planned.len() {
+        if has_grown {
+            for plan in run.planned[index].rounds { run.jobs.push(Job { rule: index.to_u32(), plan }) }
+        }
+        has_delayed = has_delayed || run.planned[index].tail != NOTHING
+    }
+    run.tested_rule = 0
+    run.tested_match = 0
+    run.evaluator.remembered.clear()
+    if has_delayed {
+        run.evaluator.certainty = .Growing
+        run.stage = .Testing
+    } else if run.jobs.len() == 0 {
+        run.close_component(mut ground)
+    }
+}
+
+priv fn Instantiation.close_component(mut run: Instantiation, mut ground: Ground) {
+    for predicate in run.components[run.component].predicates {
+        let relation = predicate.to_u64()
+        assert ground.relations[relation].new_end == ground.relations[relation].len()
+        ground.relations[relation].close()
+    }
+    run.component += 1
+    run.stage = .Opening
+}
+
+/// Looks at one remembered match, and derives atoms that it may support.
+priv fn Instantiation.test(
+    mut run: Instantiation, mut ground: Ground, work_max: u64, mut step: clingore.program.Step,
+) {
+    if run.tested_rule < run.planned.len() {
+        let is_any = run.planned[run.tested_rule].tail != NOTHING
+        let is_next = is_any && run.tested_match < run.planned[run.tested_rule].match_ends.len()
+        if !is_next {
+            run.planned[run.tested_rule].tested_count = run.planned[run.tested_rule].match_ends.len()
+            run.tested_rule += 1
+            run.tested_match = 0
+            run.evaluator.remembered.clear()
+            return
+        }
+        // Without new rows, those that were tested before give the same again.
+        if run.has_new_rows || run.tested_match >= run.planned[run.tested_rule].tested_count { 
+            if !run.finish_match(mut ground, work_max, mut step) { return }
+        }
+        run.tested_match += 1
+        return
+    }
+    run.has_new_rows = false
+    let is_open = run.jobs.len() > 0
+    for predicate in run.components[run.component].predicates {
+        let relation = predicate.to_u64()
+        is_open = is_open || ground.relations[relation].len() > ground.relations[relation].new_end
+    }
+    run.evaluator.certainty = .Recursive
+    run.evaluator.remembered.clear()
+    run.tested_rule = 0
+    run.stage = if is_open { .Joining } else { .Writing }
+}
+
+/// Writes the rules for one remembered match.
+priv fn Instantiation.write(
+    mut run: Instantiation, mut ground: Ground, work_max: u64, mut step: clingore.program.Step,
+) {
+    if run.tested_rule == run.planned.len() {
+        run.close_component(mut ground)
+        return
+    }
+    let is_any = run.planned[run.tested_rule].tail != NOTHING
+    if is_any && run.tested_match < run.planned[run.tested_rule].match_ends.len() {
+        if !run.finish_match(mut ground, work_max, mut step) { return }
+        run.tested_match += 1
+        return
+    }
+    if is_any { run.report_undefined(mut ground, run.planned[run.tested_rule].active.rule.to_u64()) }
+    run.tested_rule += 1
+    run.tested_match = 0
+    run.evaluator.remembered.clear()
+}
+
+/// Runs the rest of a delayed rule for a remembered match. False when the work is used up before the end.
+priv fn Instantiation.finish_match(
+    mut run: Instantiation, mut ground: Ground, work_max: u64, mut step: clingore.program.Step,
+) -> bool {
+    let plan = run.planned[run.tested_rule].tail.to_u64()
+    let rule = run.planned[run.tested_rule].active.rule.to_u64()
+    let variable_count = run.rules[rule].variables.len()
+    let start = if run.tested_match == 0 { 0 } else { run.planned[run.tested_rule].match_ends[run.tested_match - 1].to_u64() }
+    let end = run.planned[run.tested_rule].match_ends[run.tested_match].to_u64()
+    if !run.is_match_started {
+        ground.extend_indices(run.plans[plan].plan)
+        run.frame.start(run.plans[plan].plan)
+        for variable in 0..variable_count { run.frame.registers[variable] = run.planned[run.tested_rule].matches[start + variable] }
+        run.evaluator.forget()
+        run.frame.work += 1
+        run.is_match_started = true
+    }
+    while run.is_concluding || run.next_instance(mut ground, plan, rule, work_max, mut step) {
+        if !run.is_concluding {
+            for index in start + variable_count..end { run.instance.body.push(run.planned[run.tested_rule].matches[index]) }
+        }
+        if !run.conclude(mut ground, plan, rule, work_max, mut step) { return false }
+    }
+    if run.frame.work >= work_max { return false }
+    run.is_match_started = false
+    true
+}

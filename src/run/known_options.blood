@@ -1,0 +1,198 @@
+/// The names of all options: ours, and those of clingo, so that its scripts go on working.
+namespace clingore.run
+
+@derive(Copy, Eq)
+priv enum Role {
+    Answers
+    Constant
+    OutputFormat
+    Quiet
+    Verbose
+    Statistics
+    TimeLimit
+    OptimizationMode
+    EnumerationMode
+    Projection
+    Seed
+    Warnings
+    Text
+    Output
+    Mode
+    Help
+    Version
+    /// Changes how clasp searches or shares work, never what comes out. Nothing to do here.
+    Tuning
+    /// Would change what comes out, and we cannot do it. Going on without it would be a wrong answer.
+    Unsupported
+}
+
+@derive(Copy, Eq)
+priv enum Argument {
+    None
+    /// `--name=value`, `--name value`, `-nvalue` or `-n value`.
+    Required
+    /// `--name`, `--name=value` or `-nvalue`.
+    Optional
+}
+
+priv struct KnownOption {
+    name: str
+    /// 0 if there is only the long form.
+    letter: u8 = 0
+    argument: Argument = .Required
+    /// `--no-name` exists, too. It is the same as `--name=no`.
+    can_be_negated: bool = false
+    role: Role = .Tuning
+}
+
+priv const OUR_OPTIONS: [KnownOption; 17] = [
+    KnownOption { name: "models", letter: 'n', role: .Answers },
+    KnownOption { name: "const", letter: 'c', role: .Constant },
+    KnownOption { name: "outf", role: .OutputFormat },
+    KnownOption { name: "quiet", letter: 'q', argument: .Optional, role: .Quiet },
+    KnownOption { name: "verbose", letter: 'V', argument: .Optional, role: .Verbose },
+    KnownOption { name: "stats", letter: 's', argument: .Optional, role: .Statistics },
+    KnownOption { name: "time-limit", role: .TimeLimit },
+    KnownOption { name: "opt-mode", role: .OptimizationMode },
+    KnownOption { name: "enum-mode", letter: 'e', role: .EnumerationMode },
+    KnownOption { name: "project", argument: .Optional, can_be_negated: true, role: .Projection },
+    KnownOption { name: "seed", role: .Seed },
+    KnownOption { name: "warn", letter: 'W', role: .Warnings },
+    KnownOption { name: "text", argument: .None, role: .Text },
+    KnownOption { name: "output", letter: 'o', role: .Output },
+    KnownOption { name: "mode", role: .Mode },
+    KnownOption { name: "help", letter: 'h', argument: .Optional, role: .Help },
+    KnownOption { name: "version", letter: 'v', argument: .None, role: .Version },
+]
+
+priv const UNSUPPORTED_OPTIONS: [KnownOption; 21] = [
+    KnownOption { name: "opt-stop", role: .Unsupported },
+    KnownOption { name: "compute", role: .Unsupported },
+    KnownOption { name: "supp-models", argument: .None, role: .Unsupported },
+    KnownOption { name: "no-ufs-check", argument: .None, role: .Unsupported },
+    KnownOption { name: "parse-maxsat", argument: .None, can_be_negated: true, role: .Unsupported },
+    KnownOption { name: "pre", argument: .Optional, role: .Unsupported },
+    KnownOption { name: "print-portfolio", argument: .None, role: .Unsupported },
+    KnownOption { name: "output-debug", role: .Unsupported },
+    KnownOption { name: "reify-sccs", argument: .None, role: .Unsupported },
+    KnownOption { name: "reify-steps", argument: .None, role: .Unsupported },
+    KnownOption { name: "show-preds", role: .Unsupported },
+    KnownOption { name: "out-atomf", role: .Unsupported },
+    KnownOption { name: "out-ifs", role: .Unsupported },
+    KnownOption { name: "out-hide-aux", argument: .None, role: .Unsupported },
+    KnownOption { name: "lemma-in", role: .Unsupported },
+    KnownOption { name: "lemma-out", role: .Unsupported },
+    KnownOption { name: "lemma-out-lbd", role: .Unsupported },
+    KnownOption { name: "lemma-out-max", role: .Unsupported },
+    KnownOption { name: "lemma-out-dom", role: .Unsupported },
+    KnownOption { name: "lemma-out-txt", argument: .None, role: .Unsupported },
+    KnownOption { name: "hcc-out", role: .Unsupported },
+]
+
+/// As `clingo --help=3` lists them.
+priv const TUNING_OPTIONS: [KnownOption; 67] = [
+    KnownOption { name: "tester" },
+    KnownOption { name: "configuration" },
+    KnownOption { name: "parse-ext", argument: .None, can_be_negated: true },
+    KnownOption { name: "share", can_be_negated: true },
+    KnownOption { name: "learn-explicit", argument: .None },
+    KnownOption { name: "sat-prepro", argument: .Optional, can_be_negated: true },
+    KnownOption { name: "trans-ext", can_be_negated: true },
+    KnownOption { name: "eq" },
+    KnownOption { name: "backprop", argument: .None, can_be_negated: true },
+    KnownOption { name: "no-gamma", argument: .None },
+    KnownOption { name: "eq-dfs", argument: .None },
+    KnownOption { name: "solve-limit" },
+    KnownOption { name: "parallel-mode", letter: 't' },
+    KnownOption { name: "global-restarts" },
+    KnownOption { name: "distribute", can_be_negated: true },
+    KnownOption { name: "integrate" },
+    KnownOption { name: "opt-strategy" },
+    KnownOption { name: "opt-usc-shrink" },
+    KnownOption { name: "opt-heuristic" },
+    KnownOption { name: "restart-on-model", argument: .None, can_be_negated: true },
+    KnownOption { name: "lookahead", argument: .Optional, can_be_negated: true },
+    KnownOption { name: "heuristic" },
+    KnownOption { name: "init-moms", argument: .None, can_be_negated: true },
+    KnownOption { name: "score-res" },
+    KnownOption { name: "score-other" },
+    KnownOption { name: "sign-def" },
+    KnownOption { name: "sign-fix", argument: .None, can_be_negated: true },
+    KnownOption { name: "berk-huang", argument: .None, can_be_negated: true },
+    KnownOption { name: "vsids-acids", argument: .None, can_be_negated: true },
+    KnownOption { name: "vsids-progress" },
+    KnownOption { name: "nant", argument: .None, can_be_negated: true },
+    KnownOption { name: "dom-mod" },
+    KnownOption { name: "save-progress", argument: .Optional },
+    KnownOption { name: "init-watches" },
+    KnownOption { name: "update-mode" },
+    KnownOption { name: "acyc-prop", argument: .Optional },
+    KnownOption { name: "partial-check", argument: .Optional },
+    KnownOption { name: "sign-def-disj" },
+    KnownOption { name: "rand-freq", can_be_negated: true },
+    KnownOption { name: "rand-prob" },
+    KnownOption { name: "no-lookback", argument: .None },
+    KnownOption { name: "forget-on-step" },
+    KnownOption { name: "strengthen", can_be_negated: true },
+    KnownOption { name: "otfs", argument: .Optional },
+    KnownOption { name: "update-lbd", can_be_negated: true },
+    KnownOption { name: "update-act", argument: .None },
+    KnownOption { name: "reverse-arcs", argument: .Optional },
+    KnownOption { name: "contraction", can_be_negated: true },
+    KnownOption { name: "loops" },
+    KnownOption { name: "restarts", letter: 'r', can_be_negated: true },
+    KnownOption { name: "reset-restarts" },
+    KnownOption { name: "local-restarts", argument: .None, can_be_negated: true },
+    KnownOption { name: "counter-restarts" },
+    KnownOption { name: "block-restarts" },
+    KnownOption { name: "shuffle", can_be_negated: true },
+    KnownOption { name: "deletion", letter: 'd', can_be_negated: true },
+    KnownOption { name: "del-grow", can_be_negated: true },
+    KnownOption { name: "del-cfl", can_be_negated: true },
+    KnownOption { name: "del-init" },
+    KnownOption { name: "del-estimate", argument: .Optional },
+    KnownOption { name: "del-max", can_be_negated: true },
+    KnownOption { name: "del-glue" },
+    KnownOption { name: "del-on-restart" },
+    KnownOption { name: "rewrite-minimize", argument: .None },
+    KnownOption { name: "preserve-facts" },
+    KnownOption { name: "single-shot", argument: .None },
+    KnownOption { name: "fast-exit", argument: .None },
+]
+
+priv struct NamedOption {
+    option: KnownOption
+    is_negated: bool = false
+}
+
+/// `name` stands behind `--`. An exact name, or the beginning of only one.
+priv fn find_long_option(name: str) -> NamedOption fails { UsageError } {
+    let candidate: Option<NamedOption> = .None
+    let candidate_names: Vec<str> = []
+    for options in [OUR_OPTIONS[..], UNSUPPORTED_OPTIONS[..], TUNING_OPTIONS[..]] {
+        for option in options {
+            for is_negated in [false, true] {
+                if is_negated && !option.can_be_negated { continue }
+                let full_name = "${if is_negated { "no-" } else { "" }}${option.name}"
+                if full_name == name { return NamedOption { option: option.clone(), is_negated } }
+                if name.is_empty() || !full_name.starts_with(name) { continue }
+                candidate = .Some(NamedOption { option: option.clone(), is_negated })
+                candidate_names.push("--$full_name")
+            }
+        }
+    }
+    let .Some(found) = move candidate else { fail UsageError { message: "unknown option '--$name'" } }
+    if candidate_names.len() > 1 {
+        let names = std.text.join(candidate_names, ", ")
+        fail UsageError { message: "option '--$name' could be any of $names" }
+    }
+    found
+}
+
+priv fn find_short_option(letter: u8) -> Option<KnownOption> {
+    assert letter != 0
+    for options in [OUR_OPTIONS[..], TUNING_OPTIONS[..]] {
+        for option in options { if option.letter == letter { return .Some(option.clone()) } }
+    }
+    .None
+}

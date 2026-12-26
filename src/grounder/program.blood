@@ -1,0 +1,176 @@
+/// All that was read, before any rule is ground.
+namespace clingore.grounder
+
+/// A predicate by its number is an index into `Program.predicates` and `Grounder.relations`.
+@derive(Copy, Eq)
+pub struct Signature {
+    pub name: u32
+    pub arity: u32
+    pub is_negative: bool
+}
+
+/// Predicates by number.
+pub struct Predicates {
+    pub signatures: Vec<Signature>
+    priv slots: Slots
+}
+
+/// Facts of one part about one predicate, as they were written: millions of them must not become rules first.
+pub struct FactBlock {
+    pub part: u32
+    pub predicate: u32
+    /// `arity` arguments each.
+    pub cells: Vec<u32>
+    pub count: u64 = 0
+}
+
+@derive(Copy)
+pub struct ConstantDefinition {
+    pub name: u32
+    pub term: Term
+    pub is_override: bool
+    pub place: Place
+}
+
+/// `[default]` and `[override]` tell from which definition a constant gets its value.
+@derive(Copy)
+pub struct Place {
+    /// Of `Grounder.sources`, or `NOTHING` for the command line.
+    pub source: u32
+    pub span: clingore.syntax.Span
+}
+
+pub struct Program {
+    pub symbols: Symbols
+    pub codes: Codes
+    pub predicates: Predicates
+    pub parts: Vec<ProgramPart>
+    pub rules: Vec<SourceRule>
+    pub facts: Vec<FactBlock>
+    /// Finds the block of a part and a predicate.
+    priv blocks: Slots
+    pub constants: Vec<ConstantDefinition>
+    pub theories: Vec<TheoryDefinition>
+    /// `#show p/n.` Its presence, or `#show.`, hides all other atoms.
+    pub shown: Vec<Signature>
+    pub hides_atoms: bool = false
+    pub projected: Vec<Signature>
+    pub has_projection: bool = false
+    /// Whether atoms with `_` may get a predicate of their own. It is filled anew in each step, so it is not worth it when
+    /// there are many, and `--text` would show it.
+    pub projects_positive: bool = false
+    /// `#defined p/n.`: no warning when nothing defines it.
+    pub defined: Vec<Signature>
+    pub messages: Vec<Message>
+}
+
+pub fn Predicates.new() -> Predicates { Predicates { signatures: [], slots: Slots.new() } }
+
+pub fn Predicates.len(predicates: Predicates) -> u64 { predicates.signatures.len() }
+
+pub fn Predicates.find(predicates: Predicates, signature: Signature) -> u32 {
+    predicates.slots.find(signature.hash_code(), { id => predicates.signatures[id.to_u64()] == signature })
+}
+
+pub fn Predicates.intern(mut predicates: Predicates, signature: Signature) -> u32 {
+    let known = predicates.find(signature)
+    if known != NOTHING { return known }
+    let id = predicates.signatures.len().to_u32()
+    predicates.signatures.push(signature)
+    predicates.slots.insert(signature.hash_code(), id)
+    id
+}
+
+priv fn Signature.hash_code(signature: Signature) -> u32 {
+    let sign: u64 = if signature.is_negative { 1 } else { 0 }
+    hash_end(hash_step(hash_step(sign, signature.name), signature.arity))
+}
+
+pub fn Program.new() -> Program {
+    let program = Program {
+        symbols: Symbols.new(), codes: Codes.new(), predicates: Predicates.new(), parts: [], rules: [], facts: [], blocks: Slots.new()
+        constants: [], theories: [], shown: [], projected: [], defined: [], messages: []
+    }
+    let base = program.symbols.texts.intern("base")
+    program.parts.push(ProgramPart { name: base, parameter_count: 0 })
+    program
+}
+
+/// The part in which everything stands before the first `#program`.
+pub const BASE_PART: u32 = 0
+
+/// Whether the grounder made the predicate, for `not p(_)`.
+pub fn Program.is_projection(program: Program, signature: Signature) -> bool {
+    let name = program.symbols.texts.bytes_of(signature.name)
+    name.len() > 0 && name[0] == '#'
+}
+
+pub fn Program.part(mut program: Program, name: u32, parameter_count: u32) -> u32 {
+    let known = program.find_part(name, parameter_count)
+    if known != NOTHING { return known }
+    program.parts.push(ProgramPart { name, parameter_count })
+    program.parts.len().to_u32() - 1
+}
+
+pub fn Program.find_part(program: Program, name: u32, parameter_count: u32) -> u32 {
+    for index in 0..program.parts.len() {
+        let part = program.parts[index]
+        if part.name == name && part.parameter_count == parameter_count { return index.to_u32() }
+    }
+    NOTHING
+}
+
+pub fn Program.add_fact(mut program: Program, part: u32, predicate: u32, arguments: [u32]) {
+    let at = program.fact_block(part, predicate)
+    assert program.facts[at].predicate == predicate
+    for argument in arguments { program.facts[at].cells.push(argument) }
+    program.facts[at].count += 1
+}
+
+priv fn Program.fact_block(mut program: Program, part: u32, predicate: u32) -> u64 {
+    let hash = hash_end(hash_step(hash_step(0, part), predicate))
+    let known = program.blocks.find(hash, { index =>
+        let block = program.facts[index.to_u64()]
+        block.predicate == predicate && block.part == part
+    })
+    if known != NOTHING { return known.to_u64() }
+    let index = program.facts.len()
+    program.facts.push(FactBlock { part, predicate, cells: [] })
+    program.blocks.insert(hash, index.to_u32())
+    index
+}
+
+/// What `--warn` of the command line tells warnings apart by.
+pub const WARN_UNDEFINED_ATOM: str = "ground/atom-undefined"
+pub const WARN_INCLUDED: str = "ground/file-included"
+pub const WARN_UNDEFINED_OPERATION: str = "ground/operation-undefined"
+pub const WARN_OTHER: str = "ground/other"
+
+pub fn Program.fail_at(mut program: Program, place: Place, message: str) { program.say(.Error, WARN_OTHER, place, message) }
+
+pub fn Program.warn_at(mut program: Program, category: str, place: Place, message: str) {
+    program.say(.Warning, category, place, message)
+}
+
+priv fn Program.say(
+    mut program: Program, severity: clingore.diagnostic.Severity, category: str, place: Place, message: str,
+) {
+    let diagnostic = clingore.diagnostic.Diagnostic {
+        severity, category: category.clone(), message: message.clone(), span: place.span
+    }
+    let source: Option<u32> = if place.source == NOTHING { .None } else { .Some(place.source) }
+    program.messages.push(Message { source, diagnostic })
+}
+
+pub fn Program.has_error(program: Program) -> bool {
+    for message in program.messages {
+        if message.diagnostic.severity is .Error { return true }
+    }
+    false
+}
+
+pub fn Program.signature_text(program: Program, signature: Signature) -> str {
+    let name = std.text.from_utf8_lossy(program.symbols.texts.bytes_of(signature.name))
+    let sign = if signature.is_negative { "-" } else { "" }
+    "$sign$name/${signature.arity}"
+}

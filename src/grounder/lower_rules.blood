@@ -1,0 +1,270 @@
+/// From statements of the parser's tree to `SourceRule`.
+namespace clingore.grounder
+
+/// What the functions here pass on to each other: the statement and its place.
+@derive(Copy)
+pub struct Children {
+    next: u32
+}
+
+pub fn Children.of(tree: clingore.syntax.Tree, node: u32) -> Children { Children { next: tree.node(node).first_child } }
+
+/// The next child, or `NOTHING`.
+pub fn Children.take(mut children: Children, tree: clingore.syntax.Tree) -> u32 {
+    let child = children.next
+    if child != clingore.syntax.NONE { children.next = tree.node(child).next_sibling }
+    child
+}
+
+/// The next child if it is of this kind.
+pub fn Children.take_if(mut children: Children, tree: clingore.syntax.Tree, kind: clingore.syntax.NodeKind) -> u32 {
+    if children.next == clingore.syntax.NONE { return NOTHING }
+    if tree.node(children.next).kind == kind { children.take(tree) } else { NOTHING }
+}
+
+/// How many `not` a literal, an aggregate or a theory atom begins with.
+priv fn negation_of(tree: clingore.syntax.Tree, node: u32) -> Negation {
+    let start = tree.node(node).token_start
+    let count: u32 = 0
+    while count < 2 && tree.token(start + count).kind is .Not { count += 1 }
+    Negation.of_count(count.to_u64())
+}
+
+priv fn comparator_of(kind: clingore.syntax.TokenKind) -> Comparator {
+    match kind {
+        .Less => .Less
+        .LessEqual => .LessEqual
+        .Greater => .Greater
+        .GreaterEqual => .GreaterEqual
+        .Equal => .Equal
+        _ => {
+            assert kind is .NotEqual
+            .NotEqual
+        }
+    }
+}
+
+/// `literal`, without a condition.
+pub fn Program.lower_literal(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> Literal {
+    let negation = negation_of(tree, node)
+    let children = Children.of(tree, node)
+    match tree.node(node).kind {
+        .BooleanLiteral => {
+            let is_true = tree.token(tree.node(node).token_end - 1).kind is .KeywordTrue
+            .Boolean(is_true != (negation is .Single))
+        }
+        .PredicateLiteral => {
+            let atom = program.lower_atom(mut scope, tree, source, children.take(tree))
+            .Atom { negation, atom }
+        }
+        _ => {
+            assert tree.node(node).kind is .ComparisonLiteral
+            let first_node = children.take(tree)
+            let first = program.lower_term(mut scope, tree, source, first_node)
+            let rest: Vec<Guard> = []
+            let previous = first_node
+            while children.next != clingore.syntax.NONE {
+                let comparator = comparator_of(tree.token(tree.node(previous).token_end).kind)
+                previous = children.take(tree)
+                rest.push(Guard { comparator, term: program.lower_term(mut scope, tree, source, previous) })
+            }
+            assert rest.len() > 0
+            .Comparison { negation, first, rest: move rest }
+        }
+    }
+}
+
+/// The literals of a `Condition`; none for `NOTHING`.
+priv fn lower_condition(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> Vec<Literal> {
+    let literals: Vec<Literal> = []
+    if node == NOTHING { return literals }
+    let children = Children.of(tree, node)
+    while children.next != clingore.syntax.NONE {
+        literals.push(program.lower_literal(mut scope, tree, source, children.take(tree)))
+    }
+    literals
+}
+
+/// `literal` or `literal : condition`.
+priv fn lower_conditional(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> Conditional {
+    if !(tree.node(node).kind is .ConditionalLiteral) {
+        return Conditional { literal: program.lower_literal(mut scope, tree, source, node), condition: [] }
+    }
+    let children = Children.of(tree, node)
+    let literal = program.lower_literal(mut scope, tree, source, children.take(tree))
+    let condition = lower_condition(mut program, mut scope, tree, source, children.take_if(tree, .Condition))
+    Conditional { literal: move literal, condition: move condition }
+}
+
+priv fn lower_terms(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> Vec<Term> {
+    let terms: Vec<Term> = []
+    if node == NOTHING { return terms }
+    assert tree.node(node).kind is .TermList
+    let children = Children.of(tree, node)
+    while children.next != clingore.syntax.NONE {
+        terms.push(program.lower_term(mut scope, tree, source, children.take(tree)))
+    }
+    terms
+}
+
+priv fn lower_element(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> Element {
+    if !(tree.node(node).kind is .AggregateElement) {
+        let conditional = lower_conditional(mut program, mut scope, tree, source, node)
+        return Element { tuple: [], literal: .Some(move conditional.literal), condition: move conditional.condition }
+    }
+    let children = Children.of(tree, node)
+    let tuple = lower_terms(mut program, mut scope, tree, source, children.take_if(tree, .TermList))
+    let rest = children.take(tree)
+    if rest == NOTHING { return Element { tuple: move tuple, literal: .None, condition: [] } }
+    if tree.node(rest).kind is .Condition {
+        let condition = lower_condition(mut program, mut scope, tree, source, rest)
+        return Element { tuple: move tuple, literal: .None, condition: move condition }
+    }
+    let conditional = lower_conditional(mut program, mut scope, tree, source, rest)
+    Element { tuple: move tuple, literal: .Some(move conditional.literal), condition: move conditional.condition }
+}
+
+/// `left < #sum { .. } < right`. A guard without an operator means `<=`.
+priv fn lower_aggregate(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> Aggregate {
+    let children = Children.of(tree, node)
+    let guards: Vec<Guard> = []
+    let elements: Vec<Element> = []
+    let function: Option<AggregateFunction> = .None
+    let set_end: u32 = 0
+    while children.next != clingore.syntax.NONE {
+        let child = children.take(tree)
+        let part = tree.node(child)
+        if part.kind is .BracedSet {
+            function = if part.token_start == 0 { .None } else { function_of(tree.token(part.token_start - 1).kind) }
+            set_end = part.token_end
+            let members = Children.of(tree, child)
+            while members.next != clingore.syntax.NONE {
+                elements.push(lower_element(mut program, mut scope, tree, source, members.take(tree)))
+            }
+            continue
+        }
+        let is_left = set_end == 0
+        let operator = tree.token(if is_left { part.token_end } else { set_end }).kind
+        let comparator: Comparator = if !operator.is_comparison() {
+            if is_left { .GreaterEqual } else { .LessEqual }
+        } else if is_left {
+            comparator_of(operator).mirrored()
+        } else {
+            comparator_of(operator)
+        }
+        guards.push(Guard { comparator, term: program.lower_term(mut scope, tree, source, child) })
+    }
+    Aggregate {
+        negation: negation_of(tree, node), function: function ?? .Count, is_set: function is .None
+        guards: move guards, elements: move elements, span: node_span(tree, node)
+    }
+}
+
+priv fn function_of(kind: clingore.syntax.TokenKind) -> Option<AggregateFunction> {
+    match kind {
+        .KeywordSum => .Some(.Sum)
+        .KeywordSumPlus => .Some(.SumPlus)
+        .KeywordCount => .Some(.Count)
+        .KeywordMin => .Some(.Minimum)
+        .KeywordMax => .Some(.Maximum)
+        _ => .None
+    }
+}
+
+/// The items of a `Body`; none for `NOTHING`.
+priv fn lower_body(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> Vec<BodyItem> {
+    let items: Vec<BodyItem> = []
+    if node == NOTHING { return items }
+    assert tree.node(node).kind is .Body
+    let children = Children.of(tree, node)
+    while children.next != clingore.syntax.NONE {
+        let child = children.take(tree)
+        items.push(match tree.node(child).kind {
+            .Aggregate => .Aggregate(lower_aggregate(mut program, mut scope, tree, source, child))
+            .TheoryAtom => .Theory(program.lower_theory_atom(mut scope, tree, source, child))
+            .ConditionalLiteral => .Conditional(lower_conditional(mut program, mut scope, tree, source, child))
+            _ => .Literal(program.lower_literal(mut scope, tree, source, child))
+        })
+    }
+    items
+}
+
+priv fn lower_head(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> Head {
+    match tree.node(node).kind {
+        .Aggregate => .Aggregate(lower_aggregate(mut program, mut scope, tree, source, node))
+        .TheoryAtom => .Theory(program.lower_theory_atom(mut scope, tree, source, node))
+        .Disjunction => {
+            let disjuncts: Vec<Conditional> = []
+            let children = Children.of(tree, node)
+            while children.next != clingore.syntax.NONE {
+                disjuncts.push(lower_conditional(mut program, mut scope, tree, source, children.take(tree)))
+            }
+            .Disjunction(move disjuncts)
+        }
+        _ => .Disjunction([lower_conditional(mut program, mut scope, tree, source, node)])
+    }
+}
+
+/// Rules and everything that has a body and so is grounded like a rule. `tree` holds one statement, and is linked.
+pub fn Program.lower_statement(mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8]) {
+    let root = tree.nodes.len().to_u32() - 1
+    let children = Children.of(tree, root)
+    scope.start_statement()
+    match tree.node(root).kind {
+        .Rule => {
+            if lower_fact(mut program, mut scope, tree, source, root) { return }
+            scope.start_statement()
+            let head = lower_head(mut program, mut scope, tree, source, children.take(tree))
+            finish_rule(mut program, mut scope, tree, source, move head, children.take(tree))
+        }
+        .Constraint => finish_rule(mut program, mut scope, tree, source, .Disjunction([]), children.take(tree))
+        .WeakConstraint => {
+            let body_node = children.take_if(tree, .Body)
+            let annotation = Children.of(tree, children.take(tree))
+            let head = lower_cost(mut program, mut scope, tree, source, annotation.take(tree), false)
+            finish_rule(mut program, mut scope, tree, source, move head, body_node)
+        }
+        .OptimizeStatement => lower_objective(mut program, mut scope, tree, source, root)
+        .ShowStatement => lower_show(mut program, mut scope, tree, source, root)
+        .ExternalStatement => lower_external(mut program, mut scope, tree, source, root)
+        .EdgeStatement => lower_edges(mut program, mut scope, tree, source, root)
+        .HeuristicStatement => lower_heuristic(mut program, mut scope, tree, source, root)
+        .ProjectStatement => lower_projection(mut program, mut scope, tree, source, root)
+        _ => assert false
+    }
+}
+
+/// Body last: numbers of variables do not matter, and heads are what differs.
+priv fn finish_rule(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], move head: Head, body_node: u32,
+) {
+    let body = lower_body(mut program, mut scope, tree, source, body_node)
+    push_rule(mut program, scope, tree, move head, move body)
+}
+
+priv fn push_rule(
+    mut program: Program, scope: Scope, tree: clingore.syntax.Tree, move head: Head, move body: Vec<BodyItem>,
+) {
+    let root = tree.nodes.len().to_u32() - 1
+    program.rules.push(SourceRule {
+        head: move head, body: move body, variables: scope.variables.clone(), part: scope.part, source: scope.source
+        span: node_span(tree, root)
+    })
+}
+

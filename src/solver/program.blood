@@ -1,0 +1,227 @@
+/// What the solver remembers of the program itself, over all steps: which literal stands for which atom, and everything
+/// that is not a rule.
+namespace clingore.solver
+
+/// Of an atom that no step has mentioned. It counts as false, but a later step may still define it.
+pub const NO_LITERAL: u32 = std.u32.MAX
+
+@derive(Copy)
+pub struct Span {
+    pub start: u32
+    pub end: u32
+}
+
+/// The costs of one priority.
+pub struct Priority {
+    pub priority: i32
+    pub costs: Vec<Cost>
+}
+
+@derive(Copy)
+pub struct Cost {
+    pub literal: u32
+    pub weight: i64
+}
+
+@derive(Copy)
+pub struct Hint {
+    /// The literal of its atom.
+    pub about: u32
+    pub modifier: clingore.program.HeuristicModifier
+    pub value: i32
+    pub priority: u32
+    /// Holds when the hint counts.
+    pub condition: u32
+}
+
+@derive(Copy)
+pub struct Arc {
+    pub source: i32
+    pub target: i32
+    pub condition: u32
+}
+
+pub struct Program {
+    /// By atom.
+    pub literals: Vec<u32>
+    /// By atom: it may still get rules, and until then its value comes from outside.
+    pub external_values: Vec<Option<clingore.program.ExternalValue>>
+    /// Atoms that are or were external, in the order in which they became so.
+    pub externals: Vec<u32>
+    /// By output: its condition, in `condition_literals`.
+    pub conditions: Vec<Span>
+    pub condition_literals: Vec<u32>
+    /// By output: one literal for its condition. Made only when somebody needs it.
+    pub output_literals: Vec<u32>
+    /// By falling priority.
+    pub priorities: Vec<Priority>
+    /// Literals of the atoms to project to.
+    pub projected: Vec<u32>
+    pub has_projection: bool
+    pub hints: Vec<Hint>
+    pub arcs: Vec<Arc>
+}
+
+pub fn Program.new() -> Program {
+    Program {
+        literals: [NO_LITERAL], external_values: [.None], externals: [], conditions: [], condition_literals: []
+        output_literals: [], priorities: [], projected: [], has_projection: false, hints: [], arcs: []
+    }
+}
+
+pub fn Program.reserve_atoms(mut program: Program, atom_max: u32) {
+    while program.literals.len() <= atom_max.to_u64() {
+        program.literals.push(NO_LITERAL)
+        program.external_values.push(.None)
+    }
+}
+
+/// The solver's literal for one of the program.
+@inline
+pub fn Program.literal(program: Program, literal: clingore.program.Literal) -> u32 {
+    let found = program.literals[literal.atom().to_u64()]
+    assert found != NO_LITERAL
+    if literal.is_negative() { found ^ 1 } else { found }
+}
+
+/// Whether a step may give the atom rules.
+pub fn Program.is_definable(program: Program, atom: u32) -> bool {
+    if atom.to_u64() >= program.literals.len() { return true }
+    program.literals[atom.to_u64()] == NO_LITERAL || program.external_values[atom.to_u64()] is .Some(_)
+}
+
+/// Atoms that the step mentions, but nothing defines, are false for good.
+pub fn Program.close_atoms(mut program: Program, step: clingore.program.Step) {
+    for literal in step.literals { program.close_atom(literal.atom()) }
+    for item in step.weighted { program.close_atom(item.literal.atom()) }
+    for heuristic in step.heuristics { program.close_atom(heuristic.atom) }
+    for atom in step.projected { program.close_atom(atom) }
+    for literal in step.assumptions { program.close_atom(literal.atom()) }
+}
+
+@inline
+priv fn Program.close_atom(mut program: Program, atom: u32) {
+    if program.literals[atom.to_u64()] == NO_LITERAL { program.literals[atom.to_u64()] = FALSE_LITERAL }
+}
+
+/// Everything of a step but its rules, which have given all atoms their literals before.
+pub fn Program.add_directives(mut program: Program, mut search: Search, step: clingore.program.Step) {
+    for output in step.outputs {
+        let start = program.condition_literals.len().to_u32()
+        for literal in step.literals_of(output.condition) { program.condition_literals.push(program.literal(literal)) }
+        program.conditions.push(Span { start, end: program.condition_literals.len().to_u32() })
+    }
+    for objective in step.objectives {
+        let index = program.priority_index(objective.priority)
+        for item in step.weighted_of(objective.weighted) {
+            let cost = Cost { literal: program.literal(item.literal), weight: item.weight.to_i64() }
+            program.priorities[index].costs.push(cost)
+        }
+    }
+    program.has_projection = program.has_projection || step.has_projection
+    for atom in step.projected { program.projected.push(program.literals[atom.to_u64()]) }
+    for edge in step.edges {
+        let condition = program.condition(mut search, step.literals_of(edge.condition))
+        program.arcs.push(Arc { source: edge.source, target: edge.target, condition })
+    }
+    for heuristic in step.heuristics {
+        let condition = program.condition(mut search, step.literals_of(heuristic.condition))
+        program.hints.push(Hint {
+            about: program.literals[heuristic.atom.to_u64()], modifier: heuristic.modifier
+            value: heuristic.value, priority: heuristic.priority, condition
+        })
+    }
+}
+
+priv fn Program.priority_index(mut program: Program, priority: i32) -> u64 {
+    let index: u64 = 0
+    while index < program.priorities.len() && program.priorities[index].priority > priority { index += 1 }
+    if index < program.priorities.len() && program.priorities[index].priority == priority { return index }
+    program.priorities.insert(index, Priority { priority, costs: [] }) catch { NotFound { .. } => assert false }
+    index
+}
+
+priv fn Program.condition(program: Program, mut search: Search, condition: [clingore.program.Literal]) -> u32 {
+    let literals: Vec<u32> = []
+    for literal in condition { literals.push(program.literal(literal)) }
+    search.conjunction(literals)
+}
+
+pub fn Program.add_output_literals(mut program: Program, mut search: Search) {
+    for output in program.output_literals.len()..program.conditions.len() {
+        let condition = program.conditions[output]
+        let literals = program.condition_literals.view_of()[condition.start.to_u64()..condition.end.to_u64()]
+        let literal = search.conjunction(literals)
+        program.output_literals.push(literal)
+    }
+}
+
+/// A literal that holds exactly when all of these do. The clauses count from the next `settle` on.
+pub fn Search.conjunction(mut search: Search, literals: [u32]) -> u32 {
+    if literals.is_empty() { return TRUE_LITERAL }
+    if literals.len() == 1 { return literals[0] }
+    let all = search.add_variable()
+    search.define_conjunction(all, literals)
+    all
+}
+
+pub fn Search.define_conjunction(mut search: Search, all: u32, literals: [u32]) {
+    let clause: Vec<u32> = [all]
+    for literal in literals {
+        clause.push(literal ^ 1)
+        search.add_clause([all ^ 1, literal])
+    }
+    search.add_clause(clause)
+}
+
+/// Whether the output is shown in the current answer.
+pub fn Program.is_shown(program: Program, search: Search, output: u64) -> bool {
+    let condition = program.conditions[output]
+    for index in condition.start..condition.end {
+        if !search.is_true(program.condition_literals[index.to_u64()]) { return false }
+    }
+    true
+}
+
+pub fn Priority.cost_in(priority: Priority, search: Search) -> i64 {
+    let sum: i64 = 0
+    for cost in priority.costs {
+        if search.is_true(cost.literal) { sum += cost.weight }
+    }
+    sum
+}
+
+/// Atoms with rules are external no more; of the statements about an atom the last one counts.
+pub fn Program.update_externals(mut program: Program, mut search: Search, step: clingore.program.Step) {
+    for atom in step.atoms { program.external_values[atom.to_u64()] = .None }
+    let has_rules: Vec<bool> = Vec.filled(step.atom_max.to_u64() + 1, false)
+    for atom in step.atoms { has_rules[atom.to_u64()] = true }
+    let is_seen: Vec<bool> = Vec.filled(step.atom_max.to_u64() + 1, false)
+    for back in 1..step.externals.len() + 1 {
+        let external = step.externals[step.externals.len() - back]
+        let atom = external.atom.to_u64()
+        if is_seen[atom] || has_rules[atom] { continue }
+        is_seen[atom] = true
+        let literal = program.literals[atom]
+        if external.value is .Released {
+            if program.external_values[atom] is .Some(_) { search.add_clause([literal ^ 1]) }
+            if literal == NO_LITERAL { program.literals[atom] = FALSE_LITERAL }
+            program.external_values[atom] = .None
+            continue
+        }
+        // One that is false for good stays so.
+        let is_known = program.external_values[atom] is .Some(_)
+        if !is_known && search.is_fixed_false(literal) { continue }
+        if !is_known { program.externals.push(external.atom) }
+        program.external_values[atom] = .Some(external.value)
+    }
+}
+
+pub fn Program.push_external_values(program: Program, mut assumptions: Vec<u32>) {
+    for atom in program.externals {
+        let literal = program.literals[atom.to_u64()]
+        let .Some(value) = program.external_values[atom.to_u64()] else { continue }
+        if value is .True { assumptions.push(literal) }
+        if value is .False { assumptions.push(literal ^ 1) }
+    }
+}

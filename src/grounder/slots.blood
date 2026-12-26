@@ -1,0 +1,112 @@
+/// An open hash table of numbers. The things the numbers stand for lie elsewhere, so the caller compares them. Terms, atoms,
+/// indices, tuples and ground conjunctions are all found through one of these.
+namespace clingore.grounder
+
+/// No number, no register, no list: whatever the `u32` would have stood for.
+pub const NOTHING: u32 = 0xFFFF_FFFF
+
+@derive(Copy)
+priv struct Slot {
+    /// Compared before the thing itself, which costs a cache miss.
+    hash: u32
+    value: u32
+}
+
+priv const EMPTY_SLOT: Slot = Slot { hash: 0, value: NOTHING }
+priv const SLOTS_MIN: u64 = 16
+
+pub struct Slots {
+    /// A power of two, or none.
+    priv slots: Vec<Slot>
+    priv count: u64 = 0
+}
+
+pub fn Slots.new() -> Slots { Slots { slots: [] } }
+
+@inline(always)
+pub fn Slots.len(slots: Slots) -> u64 { slots.count }
+
+/// The number for which `is_same` holds, or `NOTHING`.
+@inline(always)
+pub fn Slots.find(slots: Slots, hash: u32, is_same: (u32) -> bool) -> u32 {
+    if slots.count == 0 { return NOTHING }
+    let mask = slots.slots.len() - 1
+    let at = hash.to_u64() & mask
+    while true {
+        let slot = slots.slots[at]
+        if slot.value == NOTHING { return NOTHING }
+        if slot.hash == hash && is_same(slot.value) { return slot.value }
+        at = (at + 1) & mask
+    }
+    NOTHING
+}
+
+/// Only for what `find` does not find.
+@inline(always)
+pub fn Slots.insert(mut slots: Slots, hash: u32, value: u32) {
+    assert value != NOTHING
+    // At most 5/8 full: longer runs cost more than the memory.
+    if (slots.count + 1) * 8 > slots.slots.len() * 5 { slots.grow(slots.count + 1) }
+    place(mut slots.slots, Slot { hash, value })
+    slots.count += 1
+}
+
+@inline(always)
+priv fn place(mut slots: Vec<Slot>, slot: Slot) {
+    let mask = slots.len() - 1
+    let at = slot.hash.to_u64() & mask
+    while slots[at].value != NOTHING { at = (at + 1) & mask }
+    slots[at] = slot
+}
+
+/// Makes room for `count` in all.
+@inline(never)
+pub fn Slots.grow(mut slots: Slots, count: u64) {
+    let size = std.num.max(slots.slots.len(), SLOTS_MIN)
+    while count * 8 > size * 5 { size *= 2 }
+    if size == slots.slots.len() { return }
+    let larger = Vec.filled<Slot>(size, EMPTY_SLOT)
+    for slot in slots.slots {
+        if slot.value != NOTHING { place(mut larger, slot) }
+    }
+    slots.slots = move larger
+}
+
+pub fn Slots.clear(mut slots: Slots) {
+    if slots.count == 0 { return }
+    for slot in mut slots.slots { slot = EMPTY_SLOT }
+    slots.count = 0
+}
+
+/// A large odd number without a pattern in its bits: the golden ratio.
+priv const HASH_FACTOR: u64 = 0x9E37_79B9_7F4A_7C15
+
+@inline(always)
+@overflow(wrap)
+pub fn hash_step(hash: u64, word: u32) -> u64 {
+    let mixed = (hash ^ word.to_u64()) * HASH_FACTOR
+    mixed ^ (mixed >> 32)
+}
+
+/// The low bits choose the slot, so the well mixed ones have to go there.
+@inline(always)
+pub fn hash_end(hash: u64) -> u32 { (hash >> 7).to_u32() }
+
+pub fn hash_words(seed: u32, words: [u32]) -> u32 {
+    let hash = hash_step(words.len(), seed)
+    for word in words { hash = hash_step(hash, word) }
+    hash_end(hash)
+}
+
+pub fn hash_bytes(bytes: [u8]) -> u32 {
+    let hash = bytes.len()
+    for byte in bytes { hash = hash_step(hash, byte.to_u32()) }
+    hash_end(hash)
+}
+
+pub fn has_word(words: [u32], wanted: u32) -> bool {
+    for word in words {
+        if word == wanted { return true }
+    }
+    false
+}

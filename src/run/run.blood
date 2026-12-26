@@ -1,130 +1,139 @@
-/// `clingore run`: grounds and solves programs like clingo 5.8.0.
+/// `clingore run`: from the command line to answers.
 namespace clingore.run
 
-pub const VERSION: str = "5.8.0"
-pub const SOLVER_NAME: str = "clingo"
+/// For the command line, as clingo has it.
+priv const EXIT_USAGE: u8 = 1
+priv const ASPIF_MARK: str = "asp "
+priv const STDIN: str = "-"
 
-// Exit codes of clasp. The first three are bits.
-const EXIT_INTERRUPTED: u8 = 1
-const EXIT_SATISFIABLE: u8 = 10
-const EXIT_EXHAUSTED: u8 = 20
-pub const EXIT_ERROR: u8 = 65
+/// What is read before anything else happens.
+struct Opening {
+    /// Standard input, if it is one of the sources. Reading it waits, so it comes before signals are held back.
+    input: Option<std.bytes.Bytes> = .None
+    /// The first source, if it is a file that can be read.
+    file: Option<clingore.grounder.SourceFile> = .None
+}
 
-fn print_error(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("*** ERROR: ($SOLVER_NAME): $message") }
+/// What the command line comes to.
+priv enum Preparation {
+    /// There is nothing to run, and this is the exit code.
+    Done { code: u8 }
+    Ready { request: Request, opening: Opening }
+}
 
-fn print_info(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("*** Info : ($SOLVER_NAME): $message") }
-
-fn print_warning(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("*** Warn : ($SOLVER_NAME): $message") }
-
-/// Returns the exit status.
-pub fn run(arguments: Vec<str>) -> u8
-    needs { clingore.ground.ProgramFiles, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } {
-    try { run_options(arguments)? } catch {
-        UsageError { message, exit, has_hint } => {
-            print_error(message)
-            if has_hint { print_info("Try '--help' for usage information") }
-            exit
-        }
-        std.sys.IoError { kind, .. } => {
-            print_error("write error: $kind")
-            EXIT_ERROR
+/// `words` begin behind `run`. Returns the exit code.
+pub fn run(words: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Signals } {
+    let start_ns = std.sys.Clock.now()
+    provide { clingore.grounder.SourceFiles.Disk } {
+        match move prepare(words) {
+            .Done { code } => code
+            .Ready { request, opening } => {
+                let palette = clingore.cli.palette_for(.None, 2)
+                try {
+                    provide { Machine.Native } { start(request, move opening, palette, start_ns)? }
+                } catch { std.sys.IoError { kind, path } => report_failure(kind, path) }
+            }
         }
     }
 }
 
-fn run_options(arguments: Vec<str>) -> u8
-    needs { clingore.ground.ProgramFiles, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } fails { UsageError, std.sys.IoError } {
-    let options = RunOptions.parse(arguments)?
-    if options.help_level > 0 || options.shows_version || options.shows_presets {
-        std.sys.Stdio.write_out(std.bytes.of_str(information(options)))?
-        return 0
-    }
-    if options.mode == MODE_GRINGO { return print_ground(options)? }
-    // Input that can not be read at all is reported before anything is printed.
-    let input = if options.mode == MODE_CLASP { read_ground_input(options.inputs)? } else { [] }
-    let run = Run.new(move options)
-    run.begin()
-    run.flush()?
-    if run.options.mode == MODE_CLASP {
-        solve_ground(mut run, input) catch {
-            RunError { message, exit } => run.fail_with(message, exit)
-        }
-    } else {
-        ground_and_solve(mut run) catch {
-            RunError { message, exit } => run.fail_with(message, exit)
+/// The same without an operating system: for WebAssembly, whose caller brings the layers. Nobody can interrupt it.
+pub fn run_alone(words: [str]) -> u8 needs { clingore.grounder.SourceFiles, std.sys.Stdio, std.sys.Clock } {
+    let start_ns = std.sys.Clock.now()
+    match move prepare(words) {
+        .Done { code } => code
+        .Ready { request, opening } => {
+            let palette = clingore.diagnostic.Palette { is_enabled: false }
+            try {
+                provide { Machine.Alone } { start(request, move opening, palette, start_ns)? }
+            } catch { std.sys.IoError { kind, path } => report_failure(kind, path) }
         }
     }
-    run.end()?
-    run.exit_status()
 }
 
-fn read_ground_input(inputs: Vec<str>) -> Vec<u8> needs { clingore.ground.ProgramFiles, std.sys.Stdio } fails { UsageError } {
-    let name = if inputs.is_empty() { "-" } else { inputs[0] }
-    let input = read_input(name) catch {
-        std.sys.IoError { .. } => fail UsageError { message: "Can not read from '$name'!", exit: EXIT_NO_RUN }
-    }
-    let start: u64 = 0
-    while start < input.len() && is_space(input[start]) { start += 1 }
-    if start == input.len() { fail UsageError { message: "bad input stream", exit: EXIT_NO_RUN } }
-    if input[start] != 'a' {
-        fail UsageError { message: "unsupported input format, 'asp' expected", exit: EXIT_NO_RUN }
-    }
-    for i in 1..inputs.len() {
-        if !is_standard_input(inputs[i]) && clingore.ground.ProgramFiles.canonical(inputs[i]).is_none() {
-            fail UsageError { message: "'${inputs[i]}': could not open input file!", exit: EXIT_NO_RUN }
-        }
-    }
-    if start == 0 { input } else { input.slice(start, input.len()) }
-}
-
-fn is_space(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' }
-
-pub fn is_standard_input(name: str) -> bool { name == "-" || name == "stdin" }
-
-/// Everything in a file, or in the standard input.
-pub fn read_input(name: str) -> Vec<u8> needs { clingore.ground.ProgramFiles, std.sys.Stdio } fails { std.sys.IoError } {
-    if !is_standard_input(name) { return clingore.ground.ProgramFiles.read(name)? }
-    let bytes = std.bytes.Bytes.new()
-    while std.sys.Stdio.read_in(mut bytes)? > 0 {}
-    bytes.into_vec()
-}
-
-/// `--mode=clasp`: one step after the other from input in the `aspif` format.
-fn solve_ground(mut run: Run, input: Vec<u8>)
-    needs { std.sys.Stdio, std.sys.Clock, std.sys.Signals, ProcessClock, Workers } fails { RunError } {
-    let program = clingore.program.Program.new()
-    let reader = clingore.program.AspifReader {}
-    let has_more = true
-    let is_first = true
-    while has_more {
-        run.begin_call()
-        program.assumptions.clear()
-        has_more = read_step(mut reader, input, mut program, is_first)?
-        if is_first { program.compute(run.options.computed_literal) }
-        is_first = false
-        if !run.call(program)? { return }
-        if has_more && !run.is_consistent { return run.skip_call() }
-    }
-}
-
-fn read_step(
-    mut reader: clingore.program.AspifReader, input: Vec<u8>, mut program: clingore.program.Program, is_first: bool
-) -> bool fails { RunError } {
+/// Everything that comes before signals are held back.
+priv fn prepare(words: [str]) -> Preparation needs { clingore.grounder.SourceFiles, std.sys.Stdio } {
     try {
-        if is_first { reader.start(input, mut program)? }
-        reader.read_step(input, mut program)?
-    } catch {
-        clingore.program.AspifError { line, message } => {
-            fail RunError { message: "parse error in line $line: $message" }
+        match parse_command(words)? {
+            .Tell(text) => {
+                std.sys.Stdio.write_out(text)?
+                .Done { code: 0 }
+            }
+            .Run(request) => {
+                let opening = read_opening(request)?
+                .Ready { request, opening: move opening }
+            }
         }
+    } catch {
+        UsageError { message } => {
+            std.sys.Stdio.eprintln("clingore run: $message\nTry 'clingore run --help'.")
+            .Done { code: EXIT_USAGE }
+        }
+        std.sys.IoError { kind, path } => .Done { code: report_failure(kind, path) }
     }
 }
 
-/// `--compute`: a constraint that the literal is not false.
-fn clingore.program.Program.compute(mut program: clingore.program.Program, literal: i32) {
-    if literal == 0 { return }
-    let body = program.push_literals([-literal])
-    let head = program.push_atoms([])
-    program.sequence.push(.Rule)
-    program.rules.push(clingore.program.Rule { head_kind: .Disjunction, head, body_kind: .Normal, body })
+/// Returns the exit code. Whoever closed the pipe does not want to hear of it.
+priv fn report_failure(kind: std.sys.IoKind, path: str) -> u8 needs { std.sys.Stdio } {
+    if kind is .BrokenPipe { return clingore.program.EXIT_UNKNOWN }
+    std.sys.Stdio.eprintln("clingore run: $path: $kind")
+    clingore.program.EXIT_ERROR
+}
+
+fn read_opening(request: Request) -> Opening
+    needs { std.sys.Stdio, clingore.grounder.SourceFiles } fails { std.sys.IoError } {
+    let opening = Opening {}
+    if request.paths.is_empty() || request.paths.contains(STDIN) {
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        opening.input = .Some(move input)
+    }
+    if request.paths.len() > 0 && request.paths[0] != STDIN {
+        opening.file = (try clingore.grounder.SourceFiles.read(request.paths[0], "")).ok()
+    }
+    opening
+}
+
+/// Everything that does not depend on the operating system.
+fn start(request: Request, move opening: Opening, palette: clingore.diagnostic.Palette, start_ns: u64) -> u8
+    needs { clingore.grounder.SourceFiles, std.sys.Stdio, std.sys.Clock, Machine } fails { std.sys.IoError } {
+    if request.ignored_options.len() > 0 {
+        let names = std.text.join(request.ignored_options, ", ")
+        warn("ignored, because it only tunes the search of clingo: $names")
+    }
+    let messenger = Messenger.new(palette, request.hidden_warnings)
+    let session = Session.new(request.clone(), clingore.solver.Solver.new(), start_ns)
+    if request.goal is .Solve {
+        let inputs: Vec<str> = if request.paths.is_empty() { ["stdin"] } else { request.paths.clone() }
+        session.printer.begin(inputs)
+        session.flush()?
+    }
+    let first: [u8] = if request.paths.is_empty() || request.paths[0] == STDIN {
+        if opening.input is .Some(input) { input.view_of() } else { [] }
+    } else {
+        if opening.file is .Some(file) { file.text.view_of() } else { [] }
+    }
+    let is_aspif = first.starts_with(ASPIF_MARK) || (request.is_ground_input && first.len() > 0)
+    let has_error = if is_aspif {
+        !session.run_ground(first)?
+    } else {
+        let is_done = run_with_opening(mut session, mut messenger, move opening)?
+        messenger.finish()
+        !is_done
+    }
+    if request.goal is .Solve { return session.finish(has_error)? }
+    session.flush()?
+    if has_error { return clingore.program.EXIT_ERROR }
+    if session.interruption is .Some(_) { clingore.program.EXIT_INTERRUPTED } else { clingore.program.EXIT_UNKNOWN }
+}
+
+/// The grounder asks for the first file again, and gets what is there already.
+priv fn run_with_opening<S: Search>(
+    mut session: Session<S>, mut messenger: Messenger, move opening: Opening,
+) -> bool needs { clingore.grounder.SourceFiles, std.sys.Stdio, std.sys.Clock, Machine } fails { std.sys.IoError } {
+    let input = opening.input.take()
+    let .Some(file) = opening.file.take() else { return session.run_sources(mut messenger, move input)? }
+    let path = session.request.paths[0].clone()
+    provide { clingore.grounder.SourceFiles.Ahead(move path, move file) } { session.run_sources(mut messenger, move input)? }
 }

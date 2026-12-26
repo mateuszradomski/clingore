@@ -1,0 +1,93 @@
+/// Why a sum has implied a literal: found out from the trail when a conflict asks for it.
+namespace clingore.solver
+
+/// For a literal that is true because of the sum.
+pub fn Search.explain_sum(mut search: Search, sum: u32, literal: u32) {
+    search.explain_with(sum, literal, search.causes[(literal >> 1).to_u64()].position.to_u64())
+}
+
+/// Fills `analysis.reason` with literals that were false before `limit` and imply `literal`. It may be that of a bound or an
+/// entry, or both; at least one way has to work.
+pub fn Search.explain_with(mut search: Search, sum: u32, literal: u32, limit: u64) {
+    search.analysis.reason.clear()
+    let record = search.sums[sum.to_u64()]
+    for index in record.bounds_start..record.bounds_start + record.bounds_count {
+        let bound = search.sum_bounds[index.to_u64()]
+        if bound.literal == literal && search.collect_true(record, bound.bound, limit) { return }
+        if bound.literal == literal ^ 1 && search.collect_false(record, bound.bound, limit) { return }
+    }
+    let held = search.held_before(record, limit)
+    let refused = search.refused_before(record, limit)
+    for index in record.entries_start..record.entries_end {
+        let entry = search.sum_entries[index.to_u64()]
+        if entry.literal == literal && held is .Some(bound) {
+            if search.collect_false(record, bound.bound + entry.weight.to_i64(), limit) {
+                search.analysis.reason.push(bound.literal ^ 1)
+                return
+            }
+        }
+        if entry.literal == literal ^ 1 && refused is .Some(bound) {
+            if search.collect_true(record, bound.bound - entry.weight.to_i64(), limit) {
+                search.analysis.reason.push(bound.literal)
+                return
+            }
+        }
+    }
+    assert false
+}
+
+@inline
+priv fn Search.was_true(search: Search, literal: u32, limit: u64) -> bool {
+    search.is_true(literal) && search.causes[(literal >> 1).to_u64()].position.to_u64() < limit
+}
+
+/// The highest bound that held.
+priv fn Search.held_before(search: Search, record: Sum, limit: u64) -> Option<SumBound> {
+    let found: Option<SumBound> = .None
+    for index in record.bounds_start..record.bounds_start + record.bounds_count {
+        if search.was_true(search.sum_bounds[index.to_u64()].literal, limit) {
+            found = .Some(search.sum_bounds[index.to_u64()])
+        }
+    }
+    found
+}
+
+/// The lowest bound that was refused.
+priv fn Search.refused_before(search: Search, record: Sum, limit: u64) -> Option<SumBound> {
+    for index in record.bounds_start..record.bounds_start + record.bounds_count {
+        if search.was_true(search.sum_bounds[index.to_u64()].literal ^ 1, limit) {
+            return .Some(search.sum_bounds[index.to_u64()])
+        }
+    }
+    .None
+}
+
+/// Collects true literals, the heaviest first, until they reach `bound`. False if they cannot.
+priv fn Search.collect_true(mut search: Search, record: Sum, bound: i64, limit: u64) -> bool {
+    search.analysis.reason.clear()
+    let missing = bound
+    for index in record.entries_start..record.entries_end {
+        if missing <= 0 { break }
+        let entry = search.sum_entries[index.to_u64()]
+        search.work += 1
+        if !search.was_true(entry.literal, limit) { continue }
+        search.analysis.reason.push(entry.literal ^ 1)
+        missing -= entry.weight.to_i64()
+    }
+    missing <= 0
+}
+
+/// Collects false literals, the heaviest first, until the others stay below `bound`. False if they cannot.
+priv fn Search.collect_false(mut search: Search, record: Sum, bound: i64, limit: u64) -> bool {
+    search.analysis.reason.clear()
+    let rest: i64 = record.total
+    for index in record.entries_start..record.entries_end {
+        if rest < bound { break }
+        let entry = search.sum_entries[index.to_u64()]
+        search.work += 1
+        if !search.was_true(entry.literal ^ 1, limit) { continue }
+        search.analysis.reason.push(entry.literal)
+        rest -= entry.weight.to_i64()
+    }
+    rest < bound
+}

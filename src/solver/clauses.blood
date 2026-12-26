@@ -1,0 +1,285 @@
+/// Where clauses are kept. Those of two literals are only in the watch lists, all others in the arena: two words of header,
+/// then the literals, of which the first two are watched.
+namespace clingore.solver
+
+@derive(Copy)
+pub struct Watch {
+    /// Some other literal of the clause. While it is true, the clause need not be looked at.
+    pub other: u32
+    /// Place in the arena, or `BINARY`: then `other` is all there is.
+    pub reference: u32
+}
+
+pub const BINARY: u32 = std.u32.MAX
+
+/// The first word of the header is the number of literals, the second one these bits and the LBD.
+pub const HEADER_WORDS: u64 = 2
+pub const CLAUSE_LEARNT: u32 = 1 << 31
+pub const CLAUSE_DEAD: u32 = 1 << 30
+/// How many more reductions the clause survives without being used.
+pub const CLAUSE_USED: u32 = 3 << 28
+pub const CLAUSE_USED_ONE: u32 = 1 << 28
+pub const CLAUSE_LBD: u32 = (1 << 9) - 1
+/// Nobody need try to make it shorter again.
+pub const CLAUSE_VIVIFIED: u32 = 1 << 9
+/// Where the last search for a new literal to watch has ended, so that the next one does not read a long clause from its
+/// beginning again. A hint: anything is allowed.
+pub const CLAUSE_PLACE_ONE: u32 = 1 << 10
+pub const CLAUSE_PLACE_MAX: u32 = (1 << 18) - 1
+pub const CLAUSE_PLACE: u32 = CLAUSE_PLACE_ONE * CLAUSE_PLACE_MAX
+/// Shorter clauses do not bother.
+pub const SIZE_WITH_PLACE: u64 = 12
+/// Fills the place of literals that a clause has lost.
+pub const FILLER: u32 = std.u32.MAX
+
+/// The arena is compacted when a quarter of it is waste.
+priv const WASTE_DIVISOR: u64 = 4
+
+@inline
+pub fn Search.clause_size(search: Search, reference: u32) -> u64 { search.arena[reference.to_u64()].to_u64() }
+
+@inline
+pub fn Search.clause_flags(search: Search, reference: u32) -> u32 { search.arena[reference.to_u64() + 1] }
+
+@inline
+pub fn Search.clause_literals(search: Search, reference: u32) -> [u32] from { search } {
+    let start = reference.to_u64() + HEADER_WORDS
+    search.arena.view_of()[start..start + search.clause_size(reference)]
+}
+
+/// Takes a clause of any size and with any literals. It counts from the next `settle` on.
+pub fn Search.add_clause(mut search: Search, literals: [u32]) {
+    search.incoming.push(literals.len().to_u32())
+    for literal in literals { search.incoming.push(literal) }
+}
+
+/// Takes over the new clauses and sums. Call it on level 0; afterwards all that follows from them there is known.
+pub fn Search.settle(mut search: Search) {
+    assert search.level() == 0
+    if search.is_contradictory { return }
+    let counts: Vec<u32> = Vec.filled(search.values.len(), 0u32)
+    let kept = search.normalize_incoming(mut counts)
+    search.watches.reserve_all(counts, Watch { other: 0, reference: 0 })
+    let at: u64 = 0
+    while at < kept {
+        let size = search.incoming[at].to_u64()
+        search.attach_incoming(at + 1, size)
+        at += size + 1
+    }
+    assert at == kept
+    search.incoming.clear()
+    if search.is_contradictory { return }
+    if !search.settle_sums() || !search.propagate() { search.is_contradictory = true }
+}
+
+/// Drops what is known on level 0 and what is repeated. Clauses of one literal are done with at once, the others move to the
+/// front of `incoming`, whose used length is returned; `counts` gets the number of watches for each literal.
+priv fn Search.normalize_incoming(mut search: Search, mut counts: [u32]) -> u64 {
+    let read: u64 = 0
+    let write: u64 = 0
+    while read < search.incoming.len() {
+        let size = search.incoming[read].to_u64()
+        let kept = search.normalize_clause(read + 1, size, write + 1)
+        read += size + 1
+        let .Some(length) = kept else { continue }
+        if length == 0 { search.is_contradictory = true }
+        if length == 1 { search.imply(search.incoming[write + 1], NO_REASON) }
+        if length < 2 { continue }
+        search.incoming[write] = length.to_u32()
+        counts[(search.incoming[write + 1] ^ 1).to_u64()] += 1
+        counts[(search.incoming[write + 2] ^ 1).to_u64()] += 1
+        write += length + 1
+    }
+    assert read == search.incoming.len()
+    write
+}
+
+/// Copies the literals that matter from `source` to `target`, which is not behind it. `None` for a clause that always holds.
+priv fn Search.normalize_clause(mut search: Search, source: u64, size: u64, target: u64) -> Option<u64> {
+    assert target <= source
+    let length: u64 = 0
+    let holds = false
+    for index in source..source + size {
+        let literal = search.incoming[index]
+        if search.is_false(literal) { continue }
+        let bit: u8 = if literal & 1 == 0 { 1 } else { 2 }
+        let mark = search.analysis.marks[(literal >> 1).to_u64()]
+        if search.is_true(literal) || mark == 3 - bit { holds = true }
+        if holds { break }
+        if mark == bit { continue }
+        search.analysis.marks[(literal >> 1).to_u64()] = bit
+        search.incoming[target + length] = literal
+        length += 1
+    }
+    for index in target..target + length { search.analysis.marks[(search.incoming[index] >> 1).to_u64()] = 0 }
+    if holds { .None } else { .Some(length) }
+}
+
+priv fn Search.attach_incoming(mut search: Search, start: u64, size: u64) {
+    assert size >= 2
+    let first = search.incoming[start]
+    let second = search.incoming[start + 1]
+    search.statistics.constraint_count += 1
+    if size == 2 { return search.watch_pair(first, second, BINARY) }
+    let reference = search.allocate(size, 0)
+    for index in start..start + size { search.arena.push(search.incoming[index]) }
+    search.watch_pair(first, second, reference)
+}
+
+/// The header of a clause whose literals the caller pushes next.
+priv fn Search.allocate(mut search: Search, size: u64, flags: u32) -> u32 {
+    assert size > 2
+    let reference = search.arena.len()
+    assert reference + size + HEADER_WORDS < REASON_BINARY.to_u64()
+    search.arena.push(size.to_u32())
+    search.arena.push(flags)
+    reference.to_u32()
+}
+
+priv fn Search.watch_pair(mut search: Search, first: u32, second: u32, reference: u32) {
+    search.watches.push(first ^ 1, Watch { other: second, reference })
+    search.watches.push(second ^ 1, Watch { other: first, reference })
+}
+
+/// Adds a clause that follows from the others, and returns it as a reason for its first literal. The second literal has to be
+/// one of the highest level among the rest.
+pub fn Search.add_learnt(mut search: Search, literals: [u32], lbd: u32) -> u32 {
+    assert literals.len() >= 2
+    search.statistics.learnt_count += 1
+    if literals.len() == 2 {
+        search.watch_pair(literals[0], literals[1], BINARY)
+        return REASON_BINARY | literals[1]
+    }
+    let flags = CLAUSE_LEARNT | CLAUSE_USED_ONE * 2 | std.num.min(lbd, CLAUSE_LBD)
+    let reference = search.allocate(literals.len(), flags)
+    for literal in literals { search.arena.push(literal) }
+    search.watch_pair(literals[0], literals[1], reference)
+    search.learnt.push(reference)
+    REASON_CLAUSE | reference
+}
+
+/// Whether the clause is why one of its literals is true.
+pub fn Search.is_reason(search: Search, reference: u32) -> bool {
+    for place in 0..2 {
+        let literal = search.clause_literals(reference)[place]
+        if search.is_true(literal) && search.causes[(literal >> 1).to_u64()].reason == reference { return true }
+    }
+    false
+}
+
+pub fn Search.kill(mut search: Search, reference: u32) {
+    let flags = search.clause_flags(reference)
+    assert flags & CLAUSE_DEAD == 0
+    search.arena[reference.to_u64() + 1] = flags | CLAUSE_DEAD
+    search.arena_waste += search.clause_size(reference) + HEADER_WORDS
+}
+
+/// Forgets the watches of dead clauses and, on level 0, of clauses of two literals that hold for good.
+pub fn Search.sweep(mut search: Search) {
+    let is_ground = search.level() == 0
+    for list in 0..search.watches.heads.len() {
+        let head = search.watches.heads[list]
+        let write = head.start.to_u64()
+        let is_done = is_ground && search.values[list] != OPEN
+        for read in head.start..head.start + head.length {
+            let watch = search.watches.pool[read.to_u64()]
+            let is_dead = if watch.reference == BINARY { is_done || is_ground && search.is_true(watch.other) }
+                else { search.clause_flags(watch.reference) & CLAUSE_DEAD != 0 }
+            if is_dead { continue }
+            search.watches.pool[write] = watch
+            write += 1
+        }
+        search.watches.heads[list].length = (write - head.start.to_u64()).to_u32()
+    }
+    search.learnt.retain { reference => search.arena[reference.to_u64() + 1] & CLAUSE_DEAD == 0 }
+    search.compact_arena()
+    search.watches.compact()
+}
+
+/// Moves the living clauses together. The old arena keeps, for each, where it went.
+priv fn Search.compact_arena(mut search: Search) {
+    if search.arena_waste * WASTE_DIVISOR <= search.arena.len() { return }
+    let target: Vec<u32> = Vec.with_capacity(search.arena.len() - search.arena_waste)
+    let at: u64 = 0
+    while at < search.arena.len() {
+        if search.arena[at] == FILLER {
+            at += 1
+            continue
+        }
+        let end = at + HEADER_WORDS + search.arena[at].to_u64()
+        if search.arena[at + 1] & CLAUSE_DEAD == 0 {
+            let moved = target.len().to_u32()
+            for index in at..end { target.push(search.arena[index]) }
+            search.arena[at + 1] = moved
+        }
+        at = end
+    }
+    assert at == search.arena.len()
+    assert target.len() == search.arena.len() - search.arena_waste
+    search.redirect()
+    search.arena = move target
+    search.arena_waste = 0
+}
+
+/// Replaces all references by what the old arena says.
+priv fn Search.redirect(mut search: Search) {
+    for reference in mut search.learnt { reference = search.arena[reference.to_u64() + 1] }
+    for head in search.watches.heads {
+        for index in head.start..head.start + head.length {
+            let reference = search.watches.pool[index.to_u64()].reference
+            if reference == BINARY { continue }
+            search.watches.pool[index.to_u64()].reference = search.arena[reference.to_u64() + 1]
+        }
+    }
+    for index in 0..search.trail_length {
+        let variable = (search.trail[index] >> 1).to_u64()
+        let reason = search.causes[variable].reason
+        if reason == NO_REASON || reason & REASON_TAG != REASON_CLAUSE { continue }
+        search.causes[variable].reason = search.arena[reason.to_u64() + 1]
+    }
+}
+
+/// On level 0: drops clauses that hold for good, and literals that are false for good.
+pub fn Search.simplify(mut search: Search) {
+    assert search.level() == 0
+    assert search.is_settled()
+    search.forget_reasons()
+    let at: u64 = 0
+    while at < search.arena.len() {
+        if search.arena[at] == FILLER {
+            at += 1
+            continue
+        }
+        let end = at + HEADER_WORDS + search.arena[at].to_u64()
+        if search.arena[at + 1] & CLAUSE_DEAD == 0 { search.simplify_clause(at.to_u32()) }
+        at = end
+    }
+    search.sweep()
+}
+
+/// Nobody asks why something holds on level 0, and clauses that are reasons could not be dropped.
+pub fn Search.forget_reasons(mut search: Search) {
+    assert search.level() == 0
+    for index in 0..search.trail_length { search.causes[(search.trail[index] >> 1).to_u64()].reason = NO_REASON }
+}
+
+/// A clause that is not true has both watched literals open, so only later ones can go, and two always stay.
+priv fn Search.simplify_clause(mut search: Search, reference: u32) {
+    let start = reference.to_u64() + HEADER_WORDS
+    let size = search.clause_size(reference)
+    for index in start..start + size {
+        if search.is_true(search.arena[index]) { return search.kill(reference) }
+    }
+    assert search.is_open(search.arena[start])
+    assert search.is_open(search.arena[start + 1])
+    let write = start
+    for index in start..start + size {
+        let literal = search.arena[index]
+        if search.is_false(literal) { continue }
+        search.arena[write] = literal
+        write += 1
+    }
+    for index in write..start + size { search.arena[index] = FILLER }
+    search.arena_waste += start + size - write
+    search.arena[reference.to_u64()] = (write - start).to_u32()
+}

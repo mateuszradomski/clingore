@@ -1,0 +1,36 @@
+/// An atom or its negation, in one number that also serves as an index.
+namespace clingore.program
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Literal {
+    /// Twice the atom, plus 1 when negated: both literals of an atom are neighbours in any table.
+    priv bits: u32
+}
+
+@inline
+pub fn Literal.positive(atom: u32) -> Literal {
+    assert atom > 0
+    assert atom <= ATOM_MAX
+    Literal { bits: atom << 1 }
+}
+
+@inline
+pub fn Literal.negative(atom: u32) -> Literal { Literal.positive(atom).negated() }
+
+@inline
+pub fn Literal.negated(literal: Literal) -> Literal { Literal { bits: literal.bits ^ 1 } }
+
+@inline
+pub fn Literal.atom(literal: Literal) -> u32 { literal.bits >> 1 }
+
+@inline
+pub fn Literal.is_negative(literal: Literal) -> bool { literal.bits & 1 == 1 }
+
+@inline
+pub fn Literal.index(literal: Literal) -> u64 { literal.bits.to_u64() }
+
+@derive(Copy, Eq)
+pub struct WeightedLiteral {
+    pub literal: Literal
+    pub weight: i32
+}

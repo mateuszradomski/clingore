@@ -1,0 +1,172 @@
+/// Decides what is printed and when. How it looks is up to `text.blood` and `json.blood`. Everything goes to `out`;
+/// whoever has a stream empties it.
+namespace clingore.run
+
+/// Which parts of an answer to print.
+@derive(Copy, Eq)
+pub struct Shown {
+    pub has_values: bool
+    /// Costs and the size of consequences.
+    pub has_costs: bool
+}
+
+pub struct Printer {
+    pub out: std.bytes.Bytes
+    priv format: Format
+    priv quiet: Quiet
+    priv verbosity: u64
+    priv json: JsonWriter
+    priv call_count: u64 = 0
+    /// JSON only: the list of answers of this call has begun.
+    priv has_witnesses: bool = false
+    /// JSON only: the object of the last call is still open.
+    priv is_call_open: bool = false
+    /// `quiet.calls` is `.Last`: the last call that ended, until another one does.
+    priv last_call: Option<Outcome> = .None
+}
+
+pub fn Printer.new(format: Format, quiet: Quiet, verbosity: u64) -> Printer {
+    Printer { out: std.bytes.Bytes.new(), format, quiet, verbosity, json: JsonWriter {} }
+}
+
+priv fn solver_name() -> str { clingore.cli.VERSION.clone() }
+
+/// `None` for the two formats that are no text.
+fn Printer.text_style(printer: Printer) -> Option<TextStyle> {
+    match printer.format {
+        .Text => .Some(PLAIN)
+        .Competition => .Some(COMPETITION)
+        .Json | .Nothing => .None
+    }
+}
+
+/// Before anything is read.
+pub fn Printer.begin(mut printer: Printer, inputs: [str]) {
+    if printer.format is .Json { printer.json.header(mut printer.out, inputs) }
+    if printer.text_style() is .Some(style) && printer.verbosity > 0 { push_header(mut printer.out, style, inputs) }
+}
+
+fn Printer.has_call_steps(printer: Printer) -> bool { !(printer.quiet.calls is .None) }
+
+/// `reading_ns` is how long it took to get the program ready, `None` if it never was.
+pub fn Printer.begin_call(mut printer: Printer, time_ns: u64, reading_ns: Option<u64>) {
+    printer.call_count += 1
+    if printer.format is .Json {
+        printer.close_call()
+        printer.json.begin_item(mut printer.out)
+        printer.json.open(mut printer.out, '{')
+        printer.json.seconds(mut printer.out, "Start", time_ns)
+        printer.is_call_open = true
+        printer.has_witnesses = false
+    }
+    let .Some(style) = printer.text_style() else { return }
+    if printer.verbosity == 0 { return }
+    if printer.has_call_steps() { push_comment(mut printer.out, style, SEPARATOR) }
+    let .Some(duration_ns) = reading_ns else { return }
+    if printer.verbosity > 1 {
+        printer.out.push_str(style.comment)
+        printer.out.push_str("Reading      : ")
+        push_seconds(mut printer.out, duration_ns, 3)
+        printer.out.push_str("s\n")
+    }
+    push_comment(mut printer.out, style, "Solving...")
+}
+
+/// What to print of an answer at once. `is_one_of_the_last` holds for the optimal answers of `--opt-mode=optN`: all
+/// of them count as the last one.
+pub fn Printer.shown_at_once(printer: Printer, is_one_of_the_last: bool) -> Shown {
+    if is_one_of_the_last { return printer.shown_at_end() }
+    Shown { has_values: printer.quiet.answers is .All, has_costs: printer.quiet.costs is .All }
+}
+
+/// What to print of the last answer, if it is printed at the end.
+pub fn Printer.shown_at_end(printer: Printer) -> Shown {
+    Shown { has_values: !(printer.quiet.answers is .None), has_costs: !(printer.quiet.costs is .None) }
+}
+
+/// Whether something of the last answer was held back that has to be printed now.
+pub fn Printer.has_to_repeat(printer: Printer, answer: Answer) -> bool {
+    if printer.quiet.answers is .Last { return true }
+    printer.quiet.costs is .Last && answer.has_costs()
+}
+
+fn Answer.has_costs(answer: Answer) -> bool { answer.costs.len() > 0 || answer.consequences is .Some(_) }
+
+pub fn Printer.answer(mut printer: Printer, answer: Answer, shown: Shown) {
+    assert printer.call_count > 0
+    if !shown.has_values && !(shown.has_costs && answer.has_costs()) { return }
+    if printer.text_style() is .Some(style) {
+        push_answer(mut printer.out, style, answer, shown, printer.verbosity > 0)
+    }
+    if printer.format is .Json {
+        if !printer.has_witnesses {
+            printer.json.name(mut printer.out, "Witnesses")
+            printer.json.open(mut printer.out, '[')
+            printer.has_witnesses = true
+        }
+        printer.json.answer(mut printer.out, answer, shown)
+    }
+}
+
+/// The search is over. The last answer may still follow, then `end_call`.
+pub fn Printer.end_search(mut printer: Printer) {
+    let .Some(style) = printer.text_style() else { return }
+    if printer.verbosity > 1 || (printer.verbosity > 0 && printer.has_call_steps()) {
+        push_comment(mut printer.out, style, SEPARATOR)
+    }
+}
+
+pub fn Printer.end_call(mut printer: Printer, outcome: Outcome, time_ns: u64) {
+    assert printer.call_count > 0
+    if printer.format is .Json {
+        if printer.has_witnesses { printer.json.close(mut printer.out, ']') }
+        printer.has_witnesses = false
+    }
+    match printer.quiet.calls {
+        .All => printer.outcome(outcome, .None)
+        .Last => printer.last_call = .Some(outcome.clone())
+        .None => {}
+    }
+    if printer.format is .Json { printer.json.seconds(mut printer.out, "Stop", time_ns) }
+}
+
+fn Printer.outcome(mut printer: Printer, outcome: Outcome, call_count: Option<u64>) {
+    if printer.text_style() is .Some(style) {
+        push_verdict(mut printer.out, style, outcome.verdict())
+        if printer.verbosity > 0 { push_summary(mut printer.out, style, outcome, call_count) }
+    }
+    if printer.format is .Json {
+        printer.json.verdict(mut printer.out, outcome)
+        if printer.verbosity > 0 { printer.json.summary(mut printer.out, outcome, call_count) }
+    }
+}
+
+fn Printer.close_call(mut printer: Printer) {
+    if !printer.is_call_open { return }
+    printer.json.close(mut printer.out, '}')
+    printer.is_call_open = false
+}
+
+/// `total` is of all calls, `work` for `--stats`.
+pub fn Printer.finish(mut printer: Printer, total: Outcome, work: Option<Work>) {
+    assert printer.call_count > 0
+    if printer.last_call.clone() is .Some(last) { printer.outcome(last, .None) }
+    printer.last_call = .None
+    if printer.format is .Json {
+        printer.close_call()
+        printer.json.close(mut printer.out, ']')
+    }
+    if printer.text_style() is .Some(style) && printer.has_call_steps() && printer.verbosity > 0 {
+        push_comment(mut printer.out, style, ACCUMULATION)
+    }
+    printer.outcome(total, .Some(printer.call_count))
+    if work is .Some(done) {
+        if printer.text_style() is .Some(style) { push_work(mut printer.out, style, done) }
+        if printer.format is .Json { printer.json.work(mut printer.out, done) }
+    }
+    if printer.format is .Json {
+        printer.json.close(mut printer.out, '}')
+        printer.out.push_byte('\n')
+        assert printer.json.depth == 0
+    }
+}

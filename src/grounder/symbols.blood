@@ -1,0 +1,346 @@
+/// Ground terms. Each is one number, equal terms have equal numbers, and most integers need no table at all.
+///
+///     00.. and 11..   the integer itself, -2^30 to 2^30 - 1
+///     01..            2^30 + index into `terms`
+///     10..            an atom, by its handle: only for names of outputs, which so need no term
+namespace clingore.grounder
+
+priv const TERM_BASE: u32 = 1 << 30
+pub const ATOM_BASE: u32 = 1 << 31
+priv const SMALL_MAX: i32 = (1 << 30) - 1
+priv const SMALL_MIN: i32 = -(1 << 30)
+
+/// The result of an operation that has none, such as `1/0`.
+pub const UNDEFINED: u32 = NOTHING - (1 << 30)
+pub const INFIMUM: u32 = TERM_BASE
+pub const SUPREMUM: u32 = TERM_BASE + 1
+
+/// In the order of the language, but for functions without arguments, which stand before strings.
+@derive(Copy, Eq) @repr(u8)
+pub enum SymbolKind { Infimum, Number, String, Function, Supremum }
+
+@derive(Copy)
+priv struct SymbolTerm {
+    kind: SymbolKind
+    is_negative: bool = false
+    /// Of `texts`. For a number, its bits.
+    name: u32 = 0
+    /// Of `arguments`.
+    start: u32 = 0
+    arity: u32 = 0
+}
+
+pub struct Symbols {
+    priv terms: Vec<SymbolTerm>
+    priv arguments: Vec<u32>
+    priv slots: Slots
+    /// Names of functions and predicates, and contents of strings.
+    pub texts: Texts
+}
+
+/// Byte strings, each once.
+pub struct Texts {
+    priv bytes: Vec<u8>
+    priv ends: Vec<u32>
+    priv slots: Slots
+}
+
+/// The name of tuples.
+pub const NO_NAME: u32 = 0
+
+pub fn Texts.new() -> Texts {
+    let texts = Texts { bytes: [], ends: [], slots: Slots.new() }
+    let empty: Vec<u8> = []
+    let first = texts.intern(empty)
+    assert first == NO_NAME
+    texts
+}
+
+pub fn Texts.find(texts: Texts, bytes: [u8]) -> u32 {
+    texts.slots.find(hash_bytes(bytes), { id => std.bytes.eq(texts.bytes_of(id), bytes) })
+}
+
+pub fn Texts.intern(mut texts: Texts, bytes: [u8]) -> u32 {
+    let hash = hash_bytes(bytes)
+    let known = texts.slots.find(hash, { id => std.bytes.eq(texts.bytes_of(id), bytes) })
+    if known != NOTHING { return known }
+    let id = texts.ends.len().to_u32()
+    texts.bytes.push_bytes(bytes)
+    assert texts.bytes.len() < NOTHING.to_u64()
+    texts.ends.push(texts.bytes.len().to_u32())
+    texts.slots.insert(hash, id)
+    id
+}
+
+pub fn Texts.bytes_of(texts: Texts, id: u32) -> [u8] from { texts } {
+    let start: u32 = if id == 0 { 0 } else { texts.ends[id.to_u64() - 1] }
+    texts.bytes.view_of()[start.to_u64()..texts.ends[id.to_u64()].to_u64()]
+}
+
+pub fn Texts.has_prefix(texts: Texts, prefix: str) -> bool {
+    for id in 0..texts.ends.len() {
+        let bytes = texts.bytes_of(id.to_u32())
+        if bytes.len() >= prefix.len() && std.bytes.eq(bytes[0..prefix.len()], std.bytes.of_str(prefix)) { return true }
+    }
+    false
+}
+
+pub fn Symbols.new() -> Symbols {
+    let symbols = Symbols { terms: [], arguments: [], slots: Slots.new(), texts: Texts.new() }
+    symbols.terms.push(SymbolTerm { kind: .Infimum })
+    symbols.terms.push(SymbolTerm { kind: .Supremum })
+    symbols
+}
+
+@inline(always)
+pub fn is_small_number(symbol: u32) -> bool {
+    let top = symbol >> 30
+    top == 0 || top == 3
+}
+
+@inline(always)
+priv fn is_term(symbol: u32) -> bool { symbol >> 30 == 1 }
+
+@inline(always)
+priv fn Symbols.term(symbols: Symbols, symbol: u32) -> SymbolTerm {
+    assert is_term(symbol)
+    symbols.terms[(symbol - TERM_BASE).to_u64()]
+}
+
+pub fn Symbols.len(symbols: Symbols) -> u64 { symbols.terms.len() }
+
+/// Terms in the order they were made: arguments stand before what they are in.
+pub fn Symbols.at(symbols: Symbols, index: u64) -> u32 {
+    assert index < symbols.terms.len()
+    TERM_BASE + index.to_u32()
+}
+
+pub fn index_of_term(symbol: u32) -> u64 {
+    assert is_term(symbol)
+    (symbol - TERM_BASE).to_u64()
+}
+
+@inline(always)
+pub fn Symbols.number(mut symbols: Symbols, number: i32) -> u32 {
+    if number >= SMALL_MIN && number <= SMALL_MAX { return number.to_u32() }
+    symbols.large_number(number)
+}
+
+@inline(never)
+priv fn Symbols.large_number(mut symbols: Symbols, number: i32) -> u32 {
+    let nothing: Vec<u32> = []
+    symbols.intern(.Number, false, number.to_u32(), nothing)
+}
+
+pub fn Symbols.string(mut symbols: Symbols, text: [u8]) -> u32 {
+    let nothing: Vec<u32> = []
+    let name = symbols.texts.intern(text)
+    symbols.intern(.String, false, name, nothing)
+}
+
+/// Also constants, which have no arguments, and tuples, which have no name.
+pub fn Symbols.function(mut symbols: Symbols, name: u32, is_negative: bool, arguments: [u32]) -> u32 {
+    symbols.intern(.Function, is_negative, name, arguments)
+}
+
+priv fn Symbols.intern(mut symbols: Symbols, kind: SymbolKind, is_negative: bool, name: u32, arguments: [u32]) -> u32 {
+    let sign: u32 = if is_negative { 1 } else { 0 }
+    let hash = hash_words(name ^ ((tag_of(kind) * 2 + sign) << 28), arguments)
+    let known = symbols.slots.find(hash, { index =>
+        let term = symbols.terms[index.to_u64()]
+        term.name == name && term.kind == kind && term.is_negative == is_negative && term.arity == arguments.len()
+            && same_words(symbols.arguments, term.start.to_u64(), arguments)
+    })
+    if known != NOTHING { return TERM_BASE + known }
+    let index = symbols.terms.len().to_u32()
+    assert index < TERM_BASE
+    assert symbols.arguments.len() + arguments.len() < NOTHING.to_u64()
+    let start = symbols.arguments.len().to_u32()
+    for argument in arguments {
+        assert argument != UNDEFINED
+        symbols.arguments.push(argument)
+    }
+    symbols.terms.push(SymbolTerm { kind, is_negative, name, start, arity: arguments.len().to_u32() })
+    symbols.slots.insert(hash, index)
+    TERM_BASE + index
+}
+
+priv fn tag_of(kind: SymbolKind) -> u32 {
+    match kind {
+        .Infimum | .Supremum | .Number => 0
+        .String => 1
+        .Function => 2
+    }
+}
+
+/// Whether `words` stand in `pool` from `start` on.
+@inline(always)
+pub fn same_words(pool: [u32], start: u64, words: [u32]) -> bool {
+    assert start + words.len() <= pool.len()
+    for index in 0..words.len() {
+        if pool[start + index] != words[index] { return false }
+    }
+    true
+}
+
+pub fn Symbols.kind(symbols: Symbols, symbol: u32) -> SymbolKind {
+    if is_small_number(symbol) { .Number } else { symbols.term(symbol).kind }
+}
+
+@inline(always)
+pub fn Symbols.number_of(symbols: Symbols, symbol: u32) -> Option<i32> {
+    if is_small_number(symbol) { return .Some(symbol.to_i32()) }
+    symbols.large_number_of(symbol)
+}
+
+@inline(never)
+priv fn Symbols.large_number_of(symbols: Symbols, symbol: u32) -> Option<i32> {
+    let term = symbols.term(symbol)
+    if term.kind is .Number { .Some(term.name.to_i32()) } else { .None }
+}
+
+/// Of a function, or the contents of a string.
+pub fn Symbols.name(symbols: Symbols, symbol: u32) -> u32 {
+    let term = symbols.term(symbol)
+    assert term.kind is .Function | .String
+    term.name
+}
+
+pub fn Symbols.is_negative(symbols: Symbols, symbol: u32) -> bool {
+    !is_small_number(symbol) && symbols.term(symbol).is_negative
+}
+
+@inline(always)
+pub fn Symbols.is_function(symbols: Symbols, symbol: u32, name: u32, is_negative: bool, arity: u32) -> bool {
+    if is_small_number(symbol) { return false }
+    let term = symbols.term(symbol)
+    term.kind is .Function && term.name == name && term.arity == arity && term.is_negative == is_negative
+}
+
+@inline(always)
+pub fn Symbols.arguments_of(symbols: Symbols, symbol: u32) -> [u32] from { symbols } {
+    let term = symbols.term(symbol)
+    let start = term.start.to_u64()
+    symbols.arguments.view_of()[start..start + term.arity.to_u64()]
+}
+
+/// `-symbol` for everything that has a sign: numbers and functions, but not strings.
+pub fn Symbols.negated(mut symbols: Symbols, symbol: u32) -> u32 {
+    if symbols.number_of(symbol) is .Some(number) { return symbols.number(wrapped_negative(number)) }
+    let term = symbols.term(symbol)
+    if !(term.kind is .Function) { return UNDEFINED }
+    let arguments = symbols.arguments_of(symbol).to_vec()
+    symbols.function(term.name, !term.is_negative, arguments)
+}
+
+/// Below 0, 0 or above 0. The order of the language: `DESIGN.md` §1.
+pub fn Symbols.compare(symbols: Symbols, left: u32, right: u32) -> i32 {
+    if left == right { return 0 }
+    if is_small_number(left) && is_small_number(right) { return if left.to_i32() < right.to_i32() { -1 } else { 1 } }
+    let pending: Vec<(u32, u32)> = [(left, right)]
+    while pending.try_pop() is .Some((a, b)) {
+        if a == b { continue }
+        let order = symbols.compare_heads(a, b)
+        if order != 0 { return order }
+        let first = symbols.arguments_of(a)
+        let second = symbols.arguments_of(b)
+        assert first.len() == second.len()
+        // The leftmost pair decides first, so it goes on top.
+        for index in 0..first.len() {
+            let at = first.len() - 1 - index
+            pending.push((first[at], second[at]))
+        }
+    }
+    0
+}
+
+/// Everything but the arguments.
+priv fn Symbols.compare_heads(symbols: Symbols, left: u32, right: u32) -> i32 {
+    let left_class = symbols.order_class(left)
+    let right_class = symbols.order_class(right)
+    if left_class != right_class { return if left_class < right_class { -1 } else { 1 } }
+    if symbols.number_of(left) is .Some(a) && symbols.number_of(right) is .Some(b) {
+        return if a < b { -1 } else if a > b { 1 } else { 0 }
+    }
+    let a = symbols.term(left)
+    let b = symbols.term(right)
+    if a.arity != b.arity { return if a.arity < b.arity { -1 } else { 1 } }
+    if a.name == b.name { return 0 }
+    match symbols.texts.bytes_of(a.name).cmp(symbols.texts.bytes_of(b.name)) {
+        .Less => -1
+        .Equal => 0
+        .Greater => 1
+    }
+}
+
+priv fn Symbols.order_class(symbols: Symbols, symbol: u32) -> u32 {
+    if is_small_number(symbol) { return 1 }
+    let term = symbols.term(symbol)
+    let sign: u32 = if term.is_negative { 1 } else { 0 }
+    match term.kind {
+        .Infimum => 0
+        .Number => 1
+        .Function => if term.arity == 0 { 2 + sign } else { 5 + sign }
+        .String => 4
+        .Supremum => 7
+    }
+}
+
+@derive(Copy)
+priv enum Piece { Symbol(u32), Byte(u8) }
+
+/// As a program would write it.
+pub fn Symbols.push(symbols: Symbols, symbol: u32, mut out: std.bytes.Bytes) {
+    let pending: Vec<Piece> = [.Symbol(symbol)]
+    while pending.try_pop() is .Some(piece) {
+        match piece {
+            .Byte(byte) => out.push_byte(byte)
+            .Symbol(next) => symbols.push_head(next, mut out, mut pending)
+        }
+    }
+}
+
+priv fn Symbols.push_head(symbols: Symbols, symbol: u32, mut out: std.bytes.Bytes, mut pending: Vec<Piece>) {
+    if symbols.number_of(symbol) is .Some(number) {
+        out.push_i64(number.to_i64())
+        return
+    }
+    let term = symbols.term(symbol)
+    match term.kind {
+        .Infimum => out.push_str("#inf")
+        .Supremum => out.push_str("#sup")
+        .Number => assert false
+        .String => push_quoted(mut out, symbols.texts.bytes_of(term.name))
+        .Function => {
+            if term.is_negative { out.push_byte('-') }
+            out.push_bytes(symbols.texts.bytes_of(term.name))
+            if term.arity == 0 && term.name != NO_NAME { return }
+            out.push_byte('(')
+            pending.push(.Byte(')'))
+            // `(a,)` is not `a`.
+            if term.arity == 1 && term.name == NO_NAME { pending.push(.Byte(',')) }
+            push_arguments(mut pending, symbols.arguments_of(symbol))
+        }
+    }
+}
+
+priv fn push_arguments(mut pending: Vec<Piece>, arguments: [u32]) {
+    for index in 0..arguments.len() {
+        let at = arguments.len() - 1 - index
+        pending.push(.Symbol(arguments[at]))
+        if at > 0 { pending.push(.Byte(',')) }
+    }
+}
+
+priv fn push_quoted(mut out: std.bytes.Bytes, text: [u8]) {
+    out.push_byte('"')
+    for byte in text {
+        match byte {
+            '\n' => out.push_str("\\n")
+            '\\' => out.push_str("\\\\")
+            '"' => out.push_str("\\\"")
+            _ => out.push_byte(byte)
+        }
+    }
+    out.push_byte('"')
+}

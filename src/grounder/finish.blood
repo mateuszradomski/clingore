@@ -1,0 +1,198 @@
+/// What a step says about its atoms once all of them are known: outputs, costs, externals, projection.
+namespace clingore.grounder
+
+/// The atom behind a name of an output.
+@derive(Copy)
+pub struct AtomPlace {
+    pub relation: u32
+    pub row: u32
+}
+
+pub fn Ground.finish_step(
+    mut ground: Ground, mut ledger: Ledger, mut places: Vec<AtomPlace>, mut step: clingore.program.Step,
+) {
+    ground.forbid_contradictions(mut step)
+    ground.output_atoms(mut places, mut step)
+    ground.output_terms(mut ledger, mut step)
+    ground.write_costs(ledger, mut step)
+    ground.emitter.write_externals(mut ledger, mut step)
+    ground.write_projection(ledger, mut step)
+}
+
+/// `p` and `-p` never hold together.
+priv fn Ground.forbid_contradictions(mut ground: Ground, mut step: clingore.program.Step) {
+    for negative in 0..ground.relations.len() {
+        let signature = ground.relations[negative].signature
+        if !signature.is_negative { continue }
+        let opposite = Signature { name: signature.name, arity: signature.arity, is_negative: false }
+        let positive = ground.program.predicates.find(opposite).to_u64()
+        if positive >= ground.relations.len() { continue }
+        for row in 0..ground.relations[negative].len() {
+            let other = ground.relations[positive].find(ground.relations[negative].row(row))
+            if other == NOTHING { continue }
+            let is_new = row >= ground.relations[negative].step_start || other >= ground.relations[positive].step_start
+            if !is_new { continue }
+            let body: [u32; 2] = [
+                row_literal(ground.relations[negative].atoms[row.to_u64()])
+                row_literal(ground.relations[positive].atoms[other.to_u64()])
+            ]
+            ground.emitter.rule(mut step, NO_LITERAL, body)
+        }
+    }
+}
+
+priv fn output(mut step: clingore.program.Step, symbol: u32, literal: u32) {
+    if literal == FALSE_LITERAL { return }
+    if literal == NO_LITERAL {
+        let nothing: [clingore.program.Literal; 0] = []
+        step.add_output(.Symbol(symbol), nothing)
+        return
+    }
+    let condition: [clingore.program.Literal; 1] = [as_literal(literal)]
+    step.add_output(.Symbol(symbol), condition)
+}
+
+priv fn Ground.output_atoms(mut ground: Ground, mut places: Vec<AtomPlace>, mut step: clingore.program.Step) {
+    for index in 0..ground.relations.len() {
+        let relation = ground.relations[index]
+        if relation.is_internal { continue }
+        if ground.program.hides_atoms && !ground.program.shown.contains(relation.signature) { continue }
+        for row in relation.step_start..relation.len() {
+            let handle = ATOM_BASE + places.len().to_u32()
+            assert handle < UNDEFINED
+            places.push(AtomPlace { relation: index.to_u32(), row })
+            output(mut step, handle, row_literal(relation.atoms[row.to_u64()]))
+        }
+    }
+}
+
+/// A term that an earlier step shows already is only shown for a new condition where the earlier ones do not hold: equal
+/// terms are one.
+priv fn Ground.output_terms(mut ground: Ground, mut ledger: Ledger, mut step: clingore.program.Step) {
+    for entry in 0..ledger.shown.len() {
+        let symbol = ledger.shown.key(entry)[0]
+        let literal = ledger.shown.literal(mut ground.emitter, mut step, entry)
+        if literal == FALSE_LITERAL { continue }
+        let known = ledger.shown_before.lookup(symbol) ?? FALSE_LITERAL
+        if known == NO_LITERAL || known == literal { continue }
+        if known == FALSE_LITERAL {
+            output(mut step, symbol, literal)
+        } else {
+            let condition: Vec<clingore.program.Literal> = [as_literal(known).negated()]
+            if literal != NO_LITERAL { condition.push(as_literal(literal)) }
+            step.add_output(.Symbol(symbol), condition)
+        }
+        let _ = ledger.shown_before.insert(symbol, ground.emitter.disjunction(mut step, [known, literal]))
+    }
+}
+
+/// Writes `name(arguments)`.
+pub fn Ground.push_atom(ground: Ground, place: AtomPlace, mut out: std.bytes.Bytes) {
+    let relation = ground.relations[place.relation.to_u64()]
+    if relation.signature.is_negative { out.push_byte('-') }
+    out.push_bytes(ground.program.symbols.texts.bytes_of(relation.signature.name))
+    if relation.signature.arity == 0 { return }
+    out.push_byte('(')
+    let is_first = true
+    for argument in relation.row(place.row) {
+        if !is_first { out.push_byte(',') }
+        is_first = false
+        ground.program.symbols.push(argument, mut out)
+    }
+    out.push_byte(')')
+}
+
+/// One objective for each priority. A tuple counts once, whichever statements it comes from.
+priv fn Ground.write_costs(mut ground: Ground, ledger: Ledger, mut step: clingore.program.Step) {
+    if ledger.priorities.len() == 0 { return }
+    let slots = Slots.new()
+    let costs: Vec<Vec<clingore.program.WeightedLiteral>> = []
+    let priorities = ledger.priorities.clone()
+    priorities.sort_unstable()
+    for index in 0..priorities.len() {
+        slots.insert(hash_end(hash_step(0, priorities[index].to_u32())), index.to_u32())
+        costs.push([])
+    }
+    // A cost that nobody can avoid still counts.
+    let always: u32 = 0
+    for entry in 0..ledger.costs.len() {
+        let key = ledger.costs.key(entry)
+        let weight = ground.program.symbols.number_of(key[0]) ?? 0
+        let priority = ground.program.symbols.number_of(key[1]) ?? 0
+        let literal = ledger.costs.literal(mut ground.emitter, mut step, entry)
+        if literal == FALSE_LITERAL || weight == 0 { continue }
+        if literal == NO_LITERAL {
+            if always == 0 { always = ground.emitter.certain_atom(mut step) }
+            literal = always << 1
+        }
+        let at = slots.find(hash_end(hash_step(0, priority.to_u32())), { index => priorities[index.to_u64()] == priority })
+        costs[at.to_u64()].push(clingore.program.WeightedLiteral { literal: as_literal(literal), weight })
+    }
+    for index in 0..priorities.len() {
+        let at = priorities.len() - 1 - index
+        step.add_objective(priorities[at], costs[at])
+    }
+}
+
+/// An atom that always holds.
+priv fn Emitter.certain_atom(mut emitter: Emitter, mut step: clingore.program.Step) -> u32 {
+    let nothing: [u32; 0] = []
+    let atom = emitter.fresh_atom()
+    emitter.rule(mut step, atom, nothing)
+    atom
+}
+
+/// Within a step, the first statement about an atom counts, and a rule for it more than any. An atom that had a rule in an
+/// earlier step does not become external again.
+priv fn Emitter.write_externals(emitter: Emitter, mut ledger: Ledger, mut step: clingore.program.Step) {
+    for external in ledger.assigned { step.add_external(external.number, external.value) }
+    ledger.assigned.clear()
+    if ledger.externals.len() == 0 && ledger.open_externals.len() == 0 { return }
+    let done: Set<u32> = Set.new()
+    for atom in step.atoms { let _ = done.insert(atom) }
+    for atom in ledger.open_externals.items_view().to_vec() {
+        if done.contains(atom) { let _ = ledger.open_externals.remove(atom) }
+    }
+    for external in ledger.externals {
+        let is_old = external.number <= emitter.old_atom_max && !ledger.open_externals.contains(external.number)
+        if is_old || !done.insert(external.number) { continue }
+        step.add_external(external.number, external.value)
+        if external.value is .Released {
+            let _ = ledger.open_externals.remove(external.number)
+        } else {
+            let _ = ledger.open_externals.insert(external.number)
+        }
+    }
+}
+
+/// The number of an external atom, or 0.
+pub fn Ground.external_atom(ground: Ground, ledger: Ledger, symbol: u32) -> u32 {
+    if is_small_number(symbol) || !(ground.program.symbols.kind(symbol) is .Function) { return 0 }
+    let arguments = ground.program.symbols.arguments_of(symbol)
+    let signature = Signature {
+        name: ground.program.symbols.name(symbol), arity: arguments.len().to_u32()
+        is_negative: ground.program.symbols.is_negative(symbol)
+    }
+    let predicate = ground.program.predicates.find(signature)
+    if predicate == NOTHING { return 0 }
+    let relation = ground.relations[predicate.to_u64()]
+    let row = relation.find(arguments)
+    if row == NOTHING { return 0 }
+    let number = relation.atoms[row.to_u64()] >> 1
+    if ledger.open_externals.contains(number) { number } else { 0 }
+}
+
+priv fn Ground.write_projection(mut ground: Ground, ledger: Ledger, mut step: clingore.program.Step) {
+    if !ledger.is_projecting && !ground.program.has_projection { return }
+    let atoms = ledger.projected.clone()
+    for relation in ground.relations {
+        if !ground.program.projected.contains(relation.signature) { continue }
+        for row in relation.step_start..relation.len() {
+            let literal = row_literal(relation.atoms[row.to_u64()])
+            if literal != NO_LITERAL { atoms.push(literal >> 1) }
+        }
+    }
+    atoms.sort_unstable()
+    atoms.dedup()
+    step.add_projection(atoms)
+}

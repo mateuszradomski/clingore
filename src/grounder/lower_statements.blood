@@ -1,0 +1,158 @@
+/// Facts, and statements that are no rules but have a body like one.
+namespace clingore.grounder
+
+/// `name(1,a).` goes into a relation as it is. False when the rule is anything else.
+priv fn lower_fact(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], root: u32,
+) -> bool {
+    let head = tree.node(tree.node(root).first_child)
+    if head.next_sibling != clingore.syntax.NONE || !(head.kind is .PredicateLiteral) { return false }
+    let atom = tree.node(head.first_child)
+    // Neither `not a`, nor `-a`, nor a template placeholder.
+    if atom.token_start != head.token_start || !(tree.token(atom.token_start).kind is .Identifier) { return false }
+    let start = program.codes.mark()
+    if atom.kind is .FunctionTerm {
+        let list = tree.node(atom.first_child).first_child
+        // `a()` and `a(1;2)`
+        if list == clingore.syntax.NONE || own_semicolons(tree, atom.first_child) > 0 { return false }
+        for index in tree.extents[list.to_u64()].first_descendant..list { lower_node(mut program, mut scope, tree, source, index) }
+        let arity = tree.child_count(list).to_u32()
+        let arguments: Vec<u32> = []
+        for index in start..program.codes.mark() {
+            if program.codes.codes[index.to_u64()] is .Symbol(symbol) { arguments.push(symbol) }
+        }
+        let is_ground = arguments.len() == arity && program.codes.mark() - start == arity
+        program.codes.codes.truncate(start.to_u64())
+        if !is_ground { return false }
+        let name = program.symbols.texts.intern(token_text(tree, source, atom.token_start))
+        let predicate = program.predicates.intern(Signature { name, arity, is_negative: false })
+        program.add_fact(scope.part, predicate, arguments)
+        return true
+    }
+    assert atom.kind is .NameTerm
+    let nothing: Vec<u32> = []
+    let name = program.symbols.texts.intern(token_text(tree, source, atom.token_start))
+    let predicate = program.predicates.intern(Signature { name, arity: 0, is_negative: false })
+    program.add_fact(scope.part, predicate, nothing)
+    true
+}
+
+/// `weight@priority, term, ..`
+priv fn lower_cost(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], list: u32, is_maximized: bool,
+) -> Head {
+    let children = Children.of(tree, list)
+    let first = children.take(tree)
+    let has_priority = tree.node(first).kind is .PriorityTerm
+    let start = program.codes.mark()
+    let weight = program.lower_term(mut scope, tree, source, if has_priority { tree.node(first).first_child } else { first })
+    if is_maximized {
+        push_unary(mut program, .Negate)
+        weight = program.codes.term_since(start)
+    }
+    let priority = if has_priority {
+        program.lower_term(mut scope, tree, source, tree.node(tree.node(first).first_child).next_sibling)
+    } else {
+        program.codes.single(.Symbol(program.symbols.number(0)))
+    }
+    let tuple: Vec<Term> = []
+    while children.next != clingore.syntax.NONE {
+        tuple.push(program.lower_term(mut scope, tree, source, children.take(tree)))
+    }
+    .Minimize { weight, priority, tuple: move tuple }
+}
+
+/// Each element has variables of its own, so each is a statement.
+priv fn lower_objective(mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], root: u32) {
+    let is_maximized = tree.token(tree.node(root).token_start).kind is .KeywordMaximize
+    let elements = Children.of(tree, tree.node(root).first_child)
+    while elements.next != clingore.syntax.NONE {
+        let parts = Children.of(tree, elements.take(tree))
+        scope.start_statement()
+        let head = lower_cost(mut program, mut scope, tree, source, parts.take(tree), is_maximized)
+        let body: Vec<BodyItem> = []
+        let condition = lower_condition(mut program, mut scope, tree, source, parts.take(tree))
+        for literal in move condition {
+            body.push(.Literal(move literal))
+        }
+        push_rule(mut program, scope, tree, move head, move body)
+    }
+}
+
+/// `name/arity` or `-name/arity`
+priv fn lower_signature(mut program: Program, tree: clingore.syntax.Tree, source: [u8], node: u32) -> Signature {
+    let start = tree.node(node).token_start
+    let is_negative = tree.token(start).kind is .Minus
+    if is_negative { start += 1 }
+    let name = program.symbols.texts.intern(token_text(tree, source, start))
+    let arity = number_of_text(token_text(tree, source, start + 2))
+    Signature { name, arity: arity.to_u32(), is_negative }
+}
+
+priv fn lower_show(mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], root: u32) {
+    let children = Children.of(tree, root)
+    let first = children.take(tree)
+    if first == NOTHING {
+        program.hides_atoms = true
+        return
+    }
+    if tree.node(first).kind is .Signature {
+        program.hides_atoms = true
+        program.shown.push(lower_signature(mut program, tree, source, first))
+        return
+    }
+    let term = program.lower_term(mut scope, tree, source, first)
+    finish_rule(mut program, mut scope, tree, source, .Show(term), children.take(tree))
+}
+
+priv fn lower_projection(mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], root: u32) {
+    let children = Children.of(tree, root)
+    let first = children.take(tree)
+    program.has_projection = true
+    if tree.node(first).kind is .Signature {
+        program.projected.push(lower_signature(mut program, tree, source, first))
+        return
+    }
+    let atom = program.lower_atom(mut scope, tree, source, tree.node(first).first_child)
+    finish_rule(mut program, mut scope, tree, source, .Project(atom), children.take(tree))
+}
+
+priv fn lower_external(mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], root: u32) {
+    let children = Children.of(tree, root)
+    let atom = program.lower_atom(mut scope, tree, source, tree.node(children.take(tree)).first_child)
+    let body_node = children.take_if(tree, .Body)
+    let annotation = children.take(tree)
+    let value = if annotation == NOTHING {
+        let nothing: Vec<u32> = []
+        let name = program.symbols.texts.intern("false")
+        program.codes.single(.Symbol(program.symbols.function(name, false, nothing)))
+    } else {
+        program.lower_term(mut scope, tree, source, tree.node(annotation).first_child)
+    }
+    finish_rule(mut program, mut scope, tree, source, .External { atom, value }, body_node)
+}
+
+/// `#edge (a,b; c,d) : body.` is one statement for each pair.
+priv fn lower_edges(mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], root: u32) {
+    let children = Children.of(tree, root)
+    let pairs = Children.of(tree, children.take(tree))
+    let body_node = children.take(tree)
+    while pairs.next != clingore.syntax.NONE {
+        scope.start_statement()
+        let nodes = lower_terms(mut program, mut scope, tree, source, pairs.take(tree))
+        assert nodes.len() == 2
+        finish_rule(mut program, mut scope, tree, source, .Edge { source: nodes[0], target: nodes[1] }, body_node)
+    }
+}
+
+/// `#heuristic atom : body. [value@priority, modifier]`
+priv fn lower_heuristic(mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], root: u32) {
+    let children = Children.of(tree, root)
+    let atom = program.lower_atom(mut scope, tree, source, tree.node(children.take(tree)).first_child)
+    let body_node = children.take_if(tree, .Body)
+    let list = tree.node(children.take(tree)).first_child
+    let .Minimize { weight, priority, tuple } = lower_cost(mut program, mut scope, tree, source, list, false) else { return }
+    assert tuple.len() == 1
+    let head: Head = .Heuristic { atom, value: weight, priority, modifier: tuple[0] }
+    finish_rule(mut program, mut scope, tree, source, move head, body_node)
+}

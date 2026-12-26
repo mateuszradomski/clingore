@@ -1,0 +1,97 @@
+/// What operators do to ground terms. Integers have 32 bits and wrap around. Operations without a value give `UNDEFINED`.
+namespace clingore.grounder
+
+@derive(Copy, Eq)
+pub enum Operator { Add, Subtract, Multiply, Divide, Modulo, Power, And, Or, ExclusiveOr }
+
+@derive(Copy, Eq)
+pub enum UnaryOperator { Negate, Complement, Absolute }
+
+@derive(Copy, Eq)
+pub enum Comparator { Less, LessEqual, Greater, GreaterEqual, Equal, NotEqual }
+
+@inline
+pub fn apply(mut symbols: Symbols, operator: Operator, left: u32, right: u32) -> u32 {
+    let .Some(a) = symbols.number_of(left) else { return UNDEFINED }
+    let .Some(b) = symbols.number_of(right) else { return UNDEFINED }
+    let .Some(result) = calculate(operator, a, b) else { return UNDEFINED }
+    symbols.number(result)
+}
+
+@overflow(wrap)
+pub fn calculate(operator: Operator, a: i32, b: i32) -> Option<i32> {
+    match operator {
+        .Add => .Some(a + b)
+        .Subtract => .Some(a - b)
+        .Multiply => .Some(a * b)
+        // In 64 bits, because the smallest number divided by -1 has no place in 32.
+        .Divide => if b == 0 { .None } else { .Some((a.to_i64() / b.to_i64()).to_i32()) }
+        .Modulo => if b == 0 { .None } else { .Some((a.to_i64() % b.to_i64()).to_i32()) }
+        .Power => power(a, b)
+        .And => .Some(a & b)
+        .Or => .Some(a | b)
+        .ExclusiveOr => .Some(a ^ b)
+    }
+}
+
+/// By repeated squaring, so at most 31 rounds.
+@overflow(wrap)
+priv fn power(base: i32, exponent: i32) -> Option<i32> {
+    if exponent < 0 { return if base == 0 { .None } else { .Some(0) } }
+    let result: i32 = 1
+    let factor = base
+    let rest = exponent
+    while rest > 0 {
+        if rest & 1 == 1 { result *= factor }
+        factor *= factor
+        rest = rest >> 1
+    }
+    .Some(result)
+}
+
+pub fn apply_unary(mut symbols: Symbols, operator: UnaryOperator, operand: u32) -> u32 {
+    if operator is .Negate { return symbols.negated(operand) }
+    let .Some(number) = symbols.number_of(operand) else { return UNDEFINED }
+    if operator is .Complement { return symbols.number(~number) }
+    symbols.number(if number < 0 { wrapped_negative(number) } else { number })
+}
+
+@inline
+pub fn Comparator.holds(comparator: Comparator, order: i32) -> bool {
+    match comparator {
+        .Less => order < 0
+        .LessEqual => order <= 0
+        .Greater => order > 0
+        .GreaterEqual => order >= 0
+        .Equal => order == 0
+        .NotEqual => order != 0
+    }
+}
+
+/// What holds exactly when this one does not.
+pub fn Comparator.inverted(comparator: Comparator) -> Comparator {
+    match comparator {
+        .Less => .GreaterEqual
+        .LessEqual => .Greater
+        .Greater => .LessEqual
+        .GreaterEqual => .Less
+        .Equal => .NotEqual
+        .NotEqual => .Equal
+    }
+}
+
+/// The same with its sides exchanged.
+pub fn Comparator.mirrored(comparator: Comparator) -> Comparator {
+    match comparator {
+        .Less => .Greater
+        .LessEqual => .GreaterEqual
+        .Greater => .Less
+        .GreaterEqual => .LessEqual
+        .Equal => .Equal
+        .NotEqual => .NotEqual
+    }
+}
+
+/// The smallest number is its own negative.
+@overflow(wrap)
+pub fn wrapped_negative(number: i32) -> i32 { -number }

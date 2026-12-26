@@ -1,0 +1,251 @@
+/// Solves steps and prints what comes out, in portions of work, with a look at the clock and the signals in between.
+namespace clingore.run
+
+/// Some milliseconds, so that a signal or the time limit is noticed at once.
+priv const WORK_PER_PORTION: u64 = 1_000_000
+/// Answers can come faster than portions end. This many take well below a millisecond.
+priv const ANSWERS_PER_LOOK: u64 = 64
+priv const BUFFER_BYTES_MAX: u64 = 1 << 16
+
+pub struct Session<S> {
+    request: Request
+    printer: Printer
+    search: S
+    names: clingore.program.Names
+    work: Work
+    /// Of all calls.
+    total: Outcome
+    interruption: Option<Interruption> = .None
+    start_ns: u64
+    deadline_ns: Option<u64>
+    /// When the call before ended, or everything began.
+    ready_ns: u64
+    has_objective: bool = false
+    has_projection: bool = false
+    call_count: u64 = 0
+    /// The last answer; `outputs` are the values that it would show.
+    answer: Answer
+    outputs: Vec<u32>
+}
+
+fn Session.new<S: Search>(move request: Request, move search: S, start_ns: u64) -> Session<S> {
+    let deadline_ns: Option<u64> = if request.time_limit_s == 0 { .None } else { .Some(start_ns + request.time_limit_s * NS_PER_S) }
+    let printer = Printer.new(request.format, request.quiet, request.verbosity)
+    Session {
+        request: move request, printer: move printer, search: move search, names: clingore.program.Names.new()
+        work: Work.new(), total: Outcome.new(), start_ns, deadline_ns, ready_ns: start_ns, answer: Answer.new(), outputs: []
+    }
+}
+
+fn Session.elapsed_ns<S: Search>(session: Session<S>) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now().saturating_sub(session.start_ns)
+}
+
+fn Session.flush<S: Search>(mut session: Session<S>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if session.printer.out.is_empty() { return }
+    std.sys.Stdio.write_out(session.printer.out)?
+    session.printer.out.clear()
+}
+
+/// Whether to go on. Once it is false it stays so.
+fn Session.can_go_on<S: Search>(mut session: Session<S>) -> bool needs { std.sys.Clock, Machine } {
+    if session.interruption is .Some(_) { return false }
+    if Machine.is_interrupted() { session.interruption = .Some(.Signal) }
+    if session.deadline_ns is .Some(deadline_ns) && std.sys.Clock.now() >= deadline_ns {
+        session.interruption = .Some(.TimeLimit)
+    }
+    session.interruption is .None
+}
+
+/// Gives the step to the solver and searches it. `push_symbol` writes the names of symbols.
+fn Session.solve<S: Search>(
+    mut session: Session<S>, step: clingore.program.Step, push_symbol: (u32, mut std.bytes.Bytes) -> (),
+) needs { std.sys.Clock, std.sys.Stdio, Machine } fails { std.sys.IoError } {
+    let is_first = session.call_count == 0
+    session.names.extend(step)
+    session.work.add_step(step)
+    session.search.extend(step)
+    session.has_objective = session.has_objective || step.objectives.len() > 0
+    session.has_projection = session.has_projection || step.has_projection
+    if is_first { warn_about(session.request, session.has_objective) }
+
+    let begin_ns = std.sys.Clock.now()
+    session.call_count += 1
+    session.answer = Answer.new()
+    session.printer.begin_call(begin_ns - session.start_ns, .Some(begin_ns - session.ready_ns))
+    let options = solver_options(session.request, session.has_objective, session.has_projection)
+    session.search.begin(move options, step.assumptions)
+    let outcome = session.find_answers(push_symbol, begin_ns)?
+    session.printer.end_search()
+    let is_repeated = outcome.answer_count > 0 && !session.is_one_of_the_last(session.answer_is_optimal(outcome))
+    if is_repeated && session.printer.has_to_repeat(session.answer) {
+        let shown = session.printer.shown_at_end()
+        session.print_answer(shown, push_symbol)
+    }
+    session.end_call(outcome)
+}
+
+/// Whether the last answer was found after the optimum was known.
+fn Session.answer_is_optimal<S: Search>(session: Session<S>, outcome: Outcome) -> bool {
+    session.request.optimization is .AllOptimal && session.has_objective && outcome.optimal_count > 0
+}
+
+/// All optimal answers count as the last one, unless they only are steps towards the consequences.
+fn Session.is_one_of_the_last<S: Search>(session: Session<S>, is_optimal: bool) -> bool {
+    is_optimal && session.request.enumeration is .Answers
+}
+
+fn Session.find_answers<S: Search>(
+    mut session: Session<S>, push_symbol: (u32, mut std.bytes.Bytes) -> (), begin_ns: u64,
+) -> Outcome needs { std.sys.Clock, std.sys.Stdio, Machine } fails { std.sys.IoError } {
+    let outcome = Outcome.new()
+    let answer_ns = begin_ns
+    while true {
+        let event = session.search.advance(WORK_PER_PORTION)
+        if event is .Finished { break }
+        if event is .Answer {
+            outcome.answer_count += 1
+            answer_ns = std.sys.Clock.now()
+            if outcome.answer_count == 1 { outcome.times.first_answer_ns = answer_ns - begin_ns }
+            let is_optimal = session.search.is_optimal_answer()
+            if is_optimal { outcome.optimal_count += 1 }
+            session.answer.number = if is_optimal { outcome.optimal_count } else { outcome.answer_count }
+            session.answer.time_ns = answer_ns - session.start_ns
+            session.look_at_answer(is_optimal)
+            let shown = session.printer.shown_at_once(session.is_one_of_the_last(is_optimal))
+            session.print_answer(shown, push_symbol)
+            if session.printer.out.len() >= BUFFER_BYTES_MAX { session.flush()? }
+            if outcome.answer_count % ANSWERS_PER_LOOK != 0 { continue }
+        }
+        session.flush()?
+        if !session.can_go_on() {
+            session.search.stop()
+            break
+        }
+    }
+    session.conclude(mut outcome)
+    let end_ns = std.sys.Clock.now()
+    outcome.times.solving_ns = end_ns - begin_ns
+    outcome.times.total_ns = end_ns - session.ready_ns
+    if outcome.is_exhausted { outcome.times.proof_ns = end_ns - answer_ns }
+    outcome
+}
+
+/// Copies what is needed of the answer, as long as the solver still has it.
+fn Session.look_at_answer<S: Search>(mut session: Session<S>, is_optimal: bool) {
+    let is_on_the_way = session.request.optimization is .AllOptimal && session.has_objective && !is_optimal
+    let has_consequences = !(session.request.enumeration is .Answers) && !is_on_the_way
+    session.answer.costs.clear()
+    if session.has_objective && !(session.request.optimization is .Ignore) {
+        session.search.collect_costs(mut session.answer.costs)
+    }
+    // A large answer that nobody wants to see costs nothing.
+    if has_consequences || !(session.request.quiet.answers is .None) { session.search.collect_outputs(mut session.outputs) }
+    session.answer.consequences = .None
+    if has_consequences {
+        let open_count = session.search.open_consequence_count()
+        let is_sure = session.request.enumeration is .Brave
+        if !is_sure { assert open_count <= session.outputs.len() }
+        let sure_count = if is_sure { session.outputs.len() } else { session.outputs.len() - open_count }
+        session.answer.consequences = .Some(Consequences { sure_count, open_count })
+    }
+}
+
+fn Session.print_answer<S: Search>(
+    mut session: Session<S>, shown: Shown, push_symbol: (u32, mut std.bytes.Bytes) -> (),
+) {
+    session.answer.values.clear()
+    if shown.has_values {
+        for output in session.outputs {
+            session.names.push(output, mut session.answer.values.texts) { symbol, mut out => push_symbol(symbol, mut out) }
+            session.answer.values.end_value()
+        }
+    }
+    session.printer.answer(session.answer, shown)
+}
+
+/// What the end of the search says about the answers.
+fn Session.conclude<S: Search>(mut session: Session<S>, mut outcome: Outcome) {
+    let summary = session.search.summary()
+    outcome.is_satisfiable = outcome.answer_count > 0
+    outcome.is_exhausted = summary.reason is .Exhausted
+    if summary.reason is .Stopped { outcome.interruption = session.interruption }
+    let optimization = session.request.optimization
+    outcome.is_optimization = optimization is .Optimum | .AllOptimal
+    outcome.is_optimum = if outcome.is_optimization { summary.is_optimum } else { outcome.is_exhausted }
+    outcome.costs = session.answer.costs.clone()
+    if outcome.optimal_count == 0 && outcome.is_optimum { outcome.optimal_count = 1 }
+    let enumeration = session.request.enumeration
+    if enumeration is .Answers { return }
+    // Nothing can change any more, so what is in the set now stays.
+    if outcome.is_exhausted && session.answer.consequences is .Some(_) {
+        session.answer.consequences = .Some(Consequences { sure_count: session.outputs.len(), open_count: 0 })
+    }
+    let consequences = session.answer.consequences ?? Consequences { sure_count: 0, open_count: 0 }
+    outcome.conclusions = .Some(Conclusions { enumeration, consequences })
+}
+
+fn Session.end_call<S: Search>(mut session: Session<S>, outcome: Outcome) needs { std.sys.Clock } {
+    session.printer.end_call(outcome, session.elapsed_ns())
+    session.total.add(outcome)
+    session.ready_ns = std.sys.Clock.now()
+}
+
+/// A call that never got to the solver: there was a mistake, an interruption, or nothing to solve.
+fn Session.skip_call<S: Search>(mut session: Session<S>) needs { std.sys.Clock } {
+    let outcome = Outcome.new()
+    outcome.interruption = session.interruption
+    outcome.times.total_ns = std.sys.Clock.now().saturating_sub(session.ready_ns)
+    session.call_count += 1
+    session.printer.begin_call(session.elapsed_ns(), .None)
+    session.printer.end_search()
+    session.end_call(outcome)
+}
+
+/// Prints the summary and returns the exit code.
+fn Session.finish<S: Search>(mut session: Session<S>, has_error: bool) -> u8
+    needs { std.sys.Clock, std.sys.Stdio, Machine } fails { std.sys.IoError } {
+    // Between two calls, too, something can go wrong or end it.
+    let is_cut_off = session.interruption is .Some(_) && session.total.interruption is .None
+    if has_error || is_cut_off || session.call_count == 0 { session.skip_call() }
+    session.total.times.total_ns = session.elapsed_ns()
+    session.total.times.cpu_ns = Machine.cpu_ns() ?? session.total.times.total_ns
+    session.work.solver = session.search.statistics()
+    let work: Option<Work> = if session.request.has_statistics { .Some(session.work.clone()) } else { .None }
+    session.printer.finish(session.total, work)
+    session.flush()?
+    if has_error { clingore.program.EXIT_ERROR } else { session.total.exit_code() }
+}
+
+priv fn solver_options(request: Request, has_objective: bool, has_projection: bool) -> clingore.solver.Options {
+    let is_optimization = has_objective && request.optimization is .Optimum | .AllOptimal
+    let needs_all = is_optimization || !(request.enumeration is .Answers)
+    let options = clingore.solver.Options.new()
+    options.answers_max = request.answers_max ?? if needs_all { 0 } else { 1 }
+    options.optimization = request.optimization
+    options.cost_bounds = request.cost_bounds.clone()
+    options.enumeration = request.enumeration
+    options.projection = match request.projection {
+        .None => .None
+        .Automatic => if has_projection { .Projected } else { .Outputs }
+        .Shown => .Outputs
+        .Directives => .Projected
+    }
+    options.seed = request.seed
+    options
+}
+
+/// Wishes that do not go together well, but that clingo grants.
+priv fn warn_about(request: Request, has_objective: bool) needs { std.sys.Stdio } {
+    let has_count = (request.answers_max ?? 0) > 0
+    let has_consequences = !(request.enumeration is .Answers)
+    if has_count && has_consequences { warn("with a number of answers, the consequences may be incomplete") }
+    if !has_objective { return }
+    if has_count && request.optimization is .Optimum { warn("with a number of answers, the last one may not be optimal") }
+    if has_consequences && request.optimization is .Optimum {
+        warn("these are consequences of the answers on the way to the optimum; --opt-mode=optN has those of the optimal ones")
+    }
+    if request.optimization is .WithinBounds && request.cost_bounds.is_empty() {
+        warn("--opt-mode=enum has no bounds, so all answers count, whatever they cost")
+    }
+}

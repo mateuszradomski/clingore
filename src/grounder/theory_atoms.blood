@@ -1,0 +1,306 @@
+/// Theory atoms of a step. Terms, elements and atoms that are equal are written once.
+namespace clingore.grounder
+
+/// What was written about theories. Terms and elements keep their numbers over all steps.
+pub struct TheoryLedger {
+    priv terms: Collector
+    priv elements: Collector
+    /// Of this step only: an atom of an earlier step cannot get rules any more.
+    priv atoms: Collector
+    priv atom_numbers: Vec<u32>
+}
+
+pub fn TheoryLedger.new() -> TheoryLedger {
+    TheoryLedger { terms: Collector.new(), elements: Collector.new(), atoms: Collector.new(), atom_numbers: [] }
+}
+
+pub fn TheoryLedger.start_step(mut ledger: TheoryLedger) {
+    ledger.atoms.clear()
+    ledger.atom_numbers.clear()
+}
+
+pub struct TheoryPlan {
+    /// The arguments of the name and the variables of the guard.
+    pub own: InnerPlan
+    /// Outputs are the variables of the terms.
+    pub elements: Vec<InnerPlan>
+    pub needs: Vec<u32>
+}
+
+pub fn TheoryPlan.empty() -> TheoryPlan {
+    TheoryPlan { own: InnerPlan { plan: Plan.new(0) }, elements: [], needs: [] }
+}
+
+pub fn Scoping.see_theory(mut scoping: Scoping, codes: Codes, rule: NormalRule, theory: NormalTheory, is_global: bool) {
+    for term in theory.terms { scoping.see(codes, term, is_global) }
+    for element in theory.elements {
+        for variable in element.variables { scoping.see(codes, variable, false) }
+        scoping.see_goals(codes, rule, element.goals, false)
+    }
+}
+
+pub fn Dependencies.see_theory(mut found: Dependencies, theory: NormalTheory) {
+    for element in theory.elements { found.see_goals(element.goals) }
+}
+
+pub fn RulePlanner.plan_theory(
+    mut planner: RulePlanner, mut program: Program, mut relations: Vec<Relation>, rule: NormalRule, main: Planner,
+    theory: NormalTheory,
+) -> TheoryPlan {
+    let own = planner.inner(main)
+    planner.plan_inner(mut program, mut relations, rule, mut own, [], theory.terms, true)
+    let result = TheoryPlan.empty()
+    result.own.plan = move own.plan
+    for element in theory.elements {
+        let inner = planner.inner(main)
+        planner.plan_inner(mut program, mut relations, rule, mut inner, element.goals, element.variables, true)
+        result.elements.push(InnerPlan { plan: move inner.plan })
+    }
+    result.needs = planner.needs_of_theory(program.codes, rule, theory)
+    result
+}
+
+/// The number of the atom for the registers of `outer`, `NOTHING` when a term of it has no value. 0 for a directive.
+pub fn Evaluator.theory_atom(
+    mut evaluator: Evaluator, mut ground: Ground, outer: Frame, plan: TheoryPlan, theory: NormalTheory,
+    mut step: clingore.program.Step,
+) -> u32 {
+    let own: Vec<u32> = []
+    start_inner(mut evaluator.inner, mut ground, plan.own.plan, outer, plan.needs)
+    if !next_match(mut evaluator.inner, mut ground, plan.own.plan, mut step) { return NOTHING }
+    for output in plan.own.plan.outputs { own.push(evaluator.inner.registers[output.to_u64()]) }
+    let elements: Vec<u32> = []
+    for index in 0..theory.elements.len() {
+        let element = plan.elements[index].plan
+        start_inner(mut evaluator.inner, mut ground, element, outer, plan.needs)
+        while next_match(mut evaluator.inner, mut ground, element, mut step) {
+            let values: Vec<u32> = []
+            for output in element.outputs { values.push(evaluator.inner.registers[output.to_u64()]) }
+            evaluator.condition.clear()
+            collect_literals(evaluator.inner, element, mut evaluator.condition)
+            elements.push(ground.theory_element(theory.elements[index].trees, values, evaluator.condition, mut step))
+        }
+    }
+    let count = theory.argument_count.to_u64()
+    let symbol = ground.program.symbols.function(theory.name, false, own.view_of()[0..count])
+    let name = ground.theory_symbol(symbol, mut step)
+    let guard: Option<clingore.program.TheoryGuard> = .None
+    if theory.guard is .Some(tree) {
+        let operator = ground.theory_text(theory.guard_operator, mut step)
+        guard = .Some(clingore.program.TheoryGuard { operator, term: ground.theory_tree(tree, own.view_of()[count..], mut step) })
+    }
+    ground.add_theory_atom(name, elements, guard, theory.is_directive, mut step)
+}
+
+priv fn Ground.add_theory_atom(
+    mut ground: Ground, name: u32, move elements: Vec<u32>, guard: Option<clingore.program.TheoryGuard>, is_directive: bool,
+    mut step: clingore.program.Step,
+) -> u32 {
+    elements.sort_unstable()
+    elements.dedup()
+    let key: Vec<u32> = [name, NOTHING, NOTHING, if is_directive { 1 } else { 0 }]
+    if guard is .Some(found) {
+        key[1] = found.operator
+        key[2] = found.term
+    }
+    for element in elements { key.push(element) }
+    let entry = ground.theory.atoms.entry(key)
+    if entry.to_u64() < ground.theory.atom_numbers.len() { return ground.theory.atom_numbers[entry.to_u64()] }
+    let number: u32 = if is_directive { 0 } else { ground.emitter.fresh_atom() }
+    ground.theory.atom_numbers.push(number)
+    step.add_theory_atom(number, name, elements, guard)
+    number
+}
+
+priv fn Ground.theory_element(
+    mut ground: Ground, trees: Vec<TheoryTree>, values: Vec<u32>, literals: Vec<u32>, mut step: clingore.program.Step,
+) -> u32 {
+    let terms: Vec<u32> = []
+    for tree in trees { terms.push(ground.theory_tree(tree, values, mut step)) }
+    let condition = literals.clone()
+    condition.sort_unstable()
+    condition.dedup()
+    let key: Vec<u32> = [terms.len().to_u32()]
+    for term in terms { key.push(term) }
+    for literal in condition { key.push(literal) }
+    let known = ground.theory.elements.len()
+    let entry = ground.theory.elements.entry(key)
+    if entry < known { return entry }
+    let body: Vec<clingore.program.Literal> = []
+    for literal in condition { body.push(as_literal(literal)) }
+    step.add_theory_element(entry, terms, body)
+    entry
+}
+
+/// The kinds of keys among `terms`.
+priv const THEORY_KEY_NUMBER: u32 = 0
+priv const THEORY_KEY_TEXT: u32 = 1
+priv const THEORY_KEY_COMPOUND: u32 = 2
+
+priv fn Ground.theory_tree(
+    mut ground: Ground, tree: TheoryTree, values: [u32], mut step: clingore.program.Step,
+) -> u32 {
+    let stack: Vec<u32> = []
+    for code in tree.codes {
+        let first = stack.len() - code.arity().to_u64()
+        let operands = stack.view_of()[first..].to_vec()
+        let result = match code {
+            .Symbol(symbol) => ground.theory_symbol(symbol, mut step)
+            .Variable(index) => ground.theory_symbol(values[index.to_u64()], mut step)
+            .Function { name, .. } | .Operation { name, .. } => {
+                let function = ground.theory_text(name, mut step)
+                ground.theory_compound(function, operands, mut step)
+            }
+            .Bracket { kind, .. } => ground.theory_compound(kind.to_u32(), operands, mut step)
+            .Run { .. } => {
+                assert false
+                NOTHING
+            }
+        }
+        stack.truncate(first)
+        stack.push(result)
+    }
+    assert stack.len() == 1
+    stack[0]
+}
+
+/// A term of the program within a theory term. Arguments are written before what they are in.
+priv fn Ground.theory_symbol(mut ground: Ground, symbol: u32, mut step: clingore.program.Step) -> u32 {
+    // Each entry is a term, and whether its arguments have been written.
+    let pending: Vec<(u32, bool)> = [(symbol, false)]
+    let done: Vec<u32> = []
+    while pending.try_pop() is .Some((next, is_ready)) {
+        let kind = ground.program.symbols.kind(next)
+        if !(kind is .Function) {
+            done.push(ground.theory_leaf(next, mut step))
+            continue
+        }
+        let arguments = ground.program.symbols.arguments_of(next).to_vec()
+        if !is_ready {
+            pending.push((next, true))
+            for index in 0..arguments.len() { pending.push((arguments[arguments.len() - 1 - index], false)) }
+            continue
+        }
+        let first = done.len() - arguments.len()
+        let operands = done.view_of()[first..].to_vec()
+        let name = ground.program.symbols.name(next)
+        let result = if name == NO_NAME {
+            ground.theory_compound(clingore.program.THEORY_TUPLE.to_u32(), operands, mut step)
+        } else if arguments.len() == 0 {
+            ground.theory_text(name, mut step)
+        } else {
+            let function = ground.theory_text(name, mut step)
+            ground.theory_compound(function, operands, mut step)
+        }
+        if ground.program.symbols.is_negative(next) {
+            let minus = ground.program.symbols.texts.intern("-")
+            let function = ground.theory_text(minus, mut step)
+            result = ground.theory_compound(function, [result], mut step)
+        }
+        done.truncate(first)
+        done.push(result)
+    }
+    assert done.len() == 1
+    done[0]
+}
+
+/// Numbers, strings, `#inf` and `#sup`.
+priv fn Ground.theory_leaf(mut ground: Ground, symbol: u32, mut step: clingore.program.Step) -> u32 {
+    if ground.program.symbols.number_of(symbol) is .Some(number) {
+        let known = ground.theory.terms.len()
+        let entry = ground.theory.terms.entry([THEORY_KEY_NUMBER, number.to_u32()])
+        if entry == known { step.add_theory_number(entry, number) }
+        return entry
+    }
+    let text = std.bytes.Bytes.new()
+    ground.program.symbols.push(symbol, mut text)
+    let name = ground.program.symbols.texts.intern(text.view_of())
+    ground.theory_text(name, mut step)
+}
+
+priv fn Ground.theory_text(mut ground: Ground, name: u32, mut step: clingore.program.Step) -> u32 {
+    let known = ground.theory.terms.len()
+    let entry = ground.theory.terms.entry([THEORY_KEY_TEXT, name])
+    if entry == known { step.add_theory_text(entry, ground.program.symbols.texts.bytes_of(name)) }
+    entry
+}
+
+/// `function` is the number of a text, or one of the brackets as 32 bits.
+priv fn Ground.theory_compound(
+    mut ground: Ground, function: u32, operands: Vec<u32>, mut step: clingore.program.Step,
+) -> u32 {
+    let key: Vec<u32> = [THEORY_KEY_COMPOUND, function]
+    for operand in operands { key.push(operand) }
+    let known = ground.theory.terms.len()
+    let entry = ground.theory.terms.entry(key)
+    if entry == known { step.add_theory_compound(entry, function.to_i32(), operands) }
+    entry
+}
+
+pub fn TheoryLedger.element_key(ledger: TheoryLedger, element: u32) -> [u32] from { ledger } { ledger.elements.key(element) }
+
+/// A theory term, or a piece of text between two of them.
+@derive(Copy)
+priv enum TheoryPiece {
+    Term(u32)
+    Byte(u8)
+}
+
+/// As a program would write it. Every operation has parentheses of its own.
+pub fn TheoryLedger.push_term(ledger: TheoryLedger, symbols: Symbols, term: u32, mut out: std.bytes.Bytes) {
+    let pending: Vec<TheoryPiece> = [.Term(term)]
+    while pending.try_pop() is .Some(piece) {
+        let .Term(next) = piece else {
+            if piece is .Byte(byte) { out.push_byte(byte) }
+            continue
+        }
+        let key = ledger.terms.key(next)
+        if key[0] == THEORY_KEY_NUMBER {
+            out.push_i64(key[1].to_i32().to_i64())
+        } else if key[0] == THEORY_KEY_TEXT {
+            out.push_bytes(symbols.texts.bytes_of(key[1]))
+        } else {
+            ledger.push_compound(symbols, key[1], key[2..], mut pending)
+        }
+    }
+}
+
+/// Puts the pieces on the stack, the last one first.
+priv fn TheoryLedger.push_compound(
+    ledger: TheoryLedger, symbols: Symbols, function: u32, arguments: [u32], mut pending: Vec<TheoryPiece>,
+) {
+    let kind = function.to_i32()
+    let brackets: [u8] = match kind {
+        clingore.program.THEORY_SET => "{}"
+        clingore.program.THEORY_LIST => "[]"
+        _ => "()"
+    }
+    pending.push(.Byte(brackets[1]))
+    if kind == clingore.program.THEORY_TUPLE && arguments.len() == 1 { pending.push(.Byte(',')) }
+    let is_operator = kind >= 0 && symbols.is_operator(ledger.terms.key(function)[1])
+    for index in 0..arguments.len() {
+        let at = arguments.len() - 1 - index
+        pending.push(.Term(arguments[at]))
+        if at == 0 { continue }
+        if is_operator {
+            pending.push(.Byte(' '))
+            pending.push(.Term(function))
+            pending.push(.Byte(' '))
+        } else {
+            pending.push(.Byte(','))
+        }
+    }
+    if is_operator && arguments.len() == 1 {
+        pending.push(.Byte(' '))
+        pending.push(.Term(function))
+    }
+    pending.push(.Byte(brackets[0]))
+    if kind >= 0 && !is_operator { pending.push(.Term(function)) }
+}
+
+priv fn Symbols.is_operator(symbols: Symbols, name: u32) -> bool {
+    let text = symbols.texts.bytes_of(name)
+    if text.eq("not") { return true }
+    let byte = text[0]
+    !(byte == '_' || byte == '\'' || byte >= 'a' && byte <= 'z')
+}

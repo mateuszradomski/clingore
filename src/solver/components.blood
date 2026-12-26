@@ -1,0 +1,151 @@
+/// Which atoms depend positively on each other: strongly connected components of atoms and bodies (Tarjan). Only in those
+/// can atoms support each other without a reason from outside.
+namespace clingore.solver
+
+/// Of an atom that is in no cycle.
+pub const NO_COMPONENT: u32 = 0
+
+pub struct Components {
+    /// By atom.
+    pub of_atom: Vec<u32>
+    pub count: u32
+    /// By component: a rule has two of its atoms in the head, so sources alone do not decide.
+    pub is_hard: Vec<bool>
+}
+
+@derive(Copy)
+priv struct Visited {
+    node: u32
+    /// How many of its edges were followed.
+    edge: u32
+}
+
+/// Nodes are the atoms, then the bodies.
+priv struct Tarjan {
+    atom_count: u32
+    /// By node: when it was first met, from 1; or `FINISHED`.
+    numbers: Vec<u32>
+    lowest: Vec<u32>
+    path: Vec<Visited>
+    pending: Vec<u32>
+    next: u32
+}
+
+priv const FINISHED: u32 = std.u32.MAX
+
+pub fn Components.find(set: RuleSet, atom_count: u64) -> Components {
+    let components = Components { of_atom: Vec.filled(atom_count, NO_COMPONENT), count: 0, is_hard: [] }
+    if is_layered(set, atom_count) { return components }
+    let node_count = atom_count + set.bodies.len()
+    let tarjan = Tarjan {
+        atom_count: atom_count.to_u32(), numbers: Vec.filled(node_count, 0u32), lowest: Vec.filled(node_count, 0u32)
+        path: [], pending: [], next: 1
+    }
+    for atom in 1..atom_count {
+        if tarjan.numbers[atom] == 0 { tarjan.walk(set, atom.to_u32(), mut components) }
+    }
+    components.is_hard = Vec.filled(components.count.to_u64() + 1, false)
+    for rule in set.disjunctive {
+        for left in rule.heads.start..rule.heads.end {
+            let component = components.of_atom[set.head_atoms[left.to_u64()].to_u64()]
+            if component != NO_COMPONENT && components.count_heads(set, rule, component) > 1 {
+                components.is_hard[component.to_u64()] = true
+            }
+        }
+    }
+    components
+}
+
+pub fn Components.count_heads(components: Components, set: RuleSet, rule: Disjunctive, component: u32) -> u64 {
+    let count: u64 = 0
+    for index in rule.heads.start..rule.heads.end {
+        if components.of_atom[set.head_atoms[index.to_u64()].to_u64()] == component { count += 1 }
+    }
+    count
+}
+
+/// Whether every atom depends on atoms with smaller numbers only, as it is in most programs without recursion. Costs much
+/// less than looking for components.
+priv fn is_layered(set: RuleSet, atom_count: u64) -> bool {
+    let highest: Vec<u32> = Vec.with_capacity(set.bodies.len())
+    for body in set.bodies {
+        let atom_max: u32 = 0
+        if body.kind is .Shift {
+            atom_max = highest[body.base.to_u64()]
+        } else {
+            for literal in set.literals_of(body) {
+                if !literal.is_negative() { atom_max = std.num.max(atom_max, literal.atom()) }
+            }
+        }
+        highest.push(atom_max)
+    }
+    for atom in 1..atom_count {
+        for support in set.supports_of(atom.to_u32()) {
+            if highest[support.body.to_u64()] >= atom.to_u32() { return false }
+        }
+    }
+    true
+}
+
+/// The target of an edge, `Some(0)` for one that does not count, `None` behind the last.
+@inline
+priv fn Tarjan.follow(tarjan: Tarjan, set: RuleSet, visited: Visited) -> Option<u32> {
+    if visited.node < tarjan.atom_count {
+        let supports = set.supports_of(visited.node)
+        if visited.edge.to_u64() >= supports.len() { return .None }
+        return .Some(tarjan.atom_count + supports[visited.edge.to_u64()].body)
+    }
+    let body = set.bodies[(visited.node - tarjan.atom_count).to_u64()]
+    if body.kind is .Shift { return if visited.edge == 0 { .Some(tarjan.atom_count + body.base) } else { .None } }
+    if body.start + visited.edge >= body.end { return .None }
+    let literal = set.literals[(body.start + visited.edge).to_u64()]
+    if literal.is_negative() { .Some(0) } else { .Some(literal.atom()) }
+}
+
+priv fn Tarjan.enter(mut tarjan: Tarjan, node: u32) {
+    tarjan.numbers[node.to_u64()] = tarjan.next
+    tarjan.lowest[node.to_u64()] = tarjan.next
+    tarjan.next += 1
+    tarjan.path.push(Visited { node, edge: 0 })
+    tarjan.pending.push(node)
+}
+
+priv fn Tarjan.walk(mut tarjan: Tarjan, set: RuleSet, root: u32, mut components: Components) {
+    assert tarjan.path.is_empty()
+    assert tarjan.pending.is_empty()
+    tarjan.enter(root)
+    while tarjan.path.len() > 0 {
+        let top = tarjan.path.len() - 1
+        let visited = tarjan.path[top]
+        let node = visited.node.to_u64()
+        if tarjan.follow(set, visited) is .Some(target) {
+            tarjan.path[top].edge += 1
+            if target == 0 { continue }
+            let number = tarjan.numbers[target.to_u64()]
+            if number == 0 {
+                tarjan.enter(target)
+            } else if number != FINISHED {
+                tarjan.lowest[node] = std.num.min(tarjan.lowest[node], number)
+            }
+            continue
+        }
+        if tarjan.lowest[node] == tarjan.numbers[node] { tarjan.close(visited.node, mut components) }
+        tarjan.path.truncate(top)
+        if top > 0 {
+            let parent = tarjan.path[top - 1].node.to_u64()
+            tarjan.lowest[parent] = std.num.min(tarjan.lowest[parent], tarjan.lowest[node])
+        }
+    }
+}
+
+/// Everything pending since `root` is one component. A cycle has at least an atom and a body.
+priv fn Tarjan.close(mut tarjan: Tarjan, root: u32, mut components: Components) {
+    let last = tarjan.pending[tarjan.pending.len() - 1]
+    if last != root { components.count += 1 }
+    while tarjan.pending.try_pop() is .Some(node) {
+        tarjan.numbers[node.to_u64()] = FINISHED
+        if last != root && node < tarjan.atom_count { components.of_atom[node.to_u64()] = components.count }
+        if node == root { return }
+    }
+    assert false
+}

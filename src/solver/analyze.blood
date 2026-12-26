@@ -1,0 +1,205 @@
+/// From a conflict to a clause that would have prevented it (first unique implication point), as short as the reasons allow.
+namespace clingore.solver
+
+priv const MARK_NONE: u8 = 0
+/// The variable is part of the new clause, or was resolved away.
+priv const MARK_SEEN: u8 = 1
+/// It follows from those of the clause.
+priv const MARK_REDUNDANT: u8 = 2
+/// It does not.
+priv const MARK_NEEDED: u8 = 3
+
+pub struct Analysis {
+    /// By variable. All 0 between two calls.
+    pub marks: Vec<u8>
+    /// Variables with a mark.
+    pub marked: Vec<u32>
+    /// The new clause. The first literal is the one it implies, the second has the highest level of the others.
+    pub clause: Vec<u32>
+    pub lbd: u32
+    priv frames: Vec<Frame>
+    /// Reasons that frames read, one after the other.
+    priv reasons: Vec<u32>
+    priv level_notes: Vec<LevelNote>
+    /// The literals of a reason that has to be looked up, without the one it implies.
+    pub reason: Vec<u32>
+    /// By level: the last count that has met it.
+    priv level_stamps: Vec<u32>
+    priv stamp: u32
+}
+
+pub fn Analysis.new() -> Analysis {
+    Analysis { marks: [], marked: [], clause: [], lbd: 0, frames: [], reasons: [], level_notes: [], reason: [], level_stamps: [], stamp: 0 }
+}
+
+pub fn push_all(mut target: Vec<u32>, source: [u32]) {
+    target.reserve(source.len())
+    for item in source { target.push(item) }
+}
+
+/// Marks the literals that are not marked yet. Those of lower levels go into the clause; returns how many are of `level`.
+@inline
+priv fn absorb(
+    literals: [u32], level: u32, causes: [Cause], mut marks: [u8], mut marked: Vec<u32>, mut clause: Vec<u32>,
+) -> u64 {
+    let count: u64 = 0
+    for literal in literals {
+        let variable = (literal >> 1).to_u64()
+        if marks[variable] != MARK_NONE { continue }
+        let found = causes[variable].level
+        if found == 0 { continue }
+        marks[variable] = MARK_SEEN
+        marked.push(variable.to_u32())
+        if found == level { count += 1 } else { clause.push(literal) }
+    }
+    count
+}
+
+/// Fills `analysis.reason` with false literals that imply the true `literal` together.
+pub fn Search.explain(mut search: Search, literal: u32) {
+    let reason = search.causes[(literal >> 1).to_u64()].reason
+    assert search.is_true(literal)
+    assert reason != NO_REASON
+    search.analysis.reason.clear()
+    let tag = reason & REASON_TAG
+    let index = reason & ~REASON_TAG
+    if tag == REASON_CLAUSE {
+        let start = index.to_u64() + HEADER_WORDS
+        for place in start..start + search.clause_size(index) {
+            let other = search.arena[place]
+            if other != literal { search.analysis.reason.push(other) }
+        }
+    } else if tag == REASON_BINARY {
+        search.analysis.reason.push(index)
+    } else if tag == REASON_SUM {
+        search.explain_sum(index, literal)
+    } else {
+        let start = index.to_u64() + 1
+        let end = start + search.shared_reasons[start - 1].to_u64()
+        push_all(mut search.analysis.reason, search.shared_reasons.view_of()[start..end])
+    }
+}
+
+/// A reason for as many variables as you like. It lives as long as the current level.
+pub fn Search.add_shared_reason(mut search: Search, literals: [u32]) -> u32 {
+    let index = search.shared_reasons.len().to_u32()
+    assert index < REASON_BINARY
+    search.shared_reasons.push(literals.len().to_u32())
+    push_all(mut search.shared_reasons, literals)
+    REASON_SHARED | index
+}
+
+/// Turns `conflict` into `analysis.clause`. At least one of its literals has to be of the current level, which is not 0.
+pub fn Search.analyze(mut search: Search) {
+    let level = search.level()
+    assert level > 0
+    assert search.analysis.marked.is_empty()
+    search.statistics.conflict_count += 1
+    search.analysis.clause.clear()
+    search.analysis.clause.push(TRUE_LITERAL)
+    if search.conflict_reference != NO_REASON { search.note_use(search.conflict_reference) }
+    let open = search.absorb_conflict(level)
+    assert open > 0
+    let index = search.trail_length
+    let literal = TRUE_LITERAL
+    while open > 0 {
+        index -= 1
+        literal = search.trail[index]
+        if search.analysis.marks[(literal >> 1).to_u64()] == MARK_NONE { continue }
+        open -= 1
+        if open > 0 { open += search.absorb_reason(literal, level) }
+    }
+    assert search.causes[(literal >> 1).to_u64()].level == level
+    search.analysis.clause[0] = literal ^ 1
+    search.order.bump(search.analysis.marked)
+    search.minimize()
+    search.finish_clause()
+    for variable in search.analysis.marked { search.analysis.marks[variable.to_u64()] = MARK_NONE }
+    search.analysis.marked.clear()
+}
+
+priv fn Search.absorb_conflict(mut search: Search, level: u32) -> u64 {
+    for literal in search.conflict { assert search.is_false(literal) }
+    absorb(
+        search.conflict, level, search.causes, mut search.analysis.marks, mut search.analysis.marked,
+        mut search.analysis.clause,
+    )
+}
+
+/// The literal itself has a mark already, so it does no harm among the literals of its reason.
+priv fn Search.absorb_reason(mut search: Search, literal: u32, level: u32) -> u64 {
+    let reason = search.causes[(literal >> 1).to_u64()].reason
+    assert reason != NO_REASON
+    if reason & REASON_TAG == REASON_CLAUSE {
+        search.note_use(reason)
+        let start = reason.to_u64() + HEADER_WORDS
+        let end = start + search.clause_size(reason)
+        return absorb(
+            search.arena.view_of()[start..end], level, search.causes, mut search.analysis.marks,
+            mut search.analysis.marked, mut search.analysis.clause,
+        )
+    }
+    search.explain(literal)
+    absorb(
+        search.analysis.reason, level, search.causes, mut search.analysis.marks, mut search.analysis.marked,
+        mut search.analysis.clause,
+    )
+}
+
+/// A learnt clause that takes part in a conflict has earned to stay, and its LBD may have become better.
+pub fn Search.note_use(mut search: Search, reference: u32) {
+    let flags = search.clause_flags(reference)
+    if flags & CLAUSE_LEARNT == 0 { return }
+    let lbd = flags & CLAUSE_LBD
+    if lbd > LBD_KEPT {
+        let start = reference.to_u64() + HEADER_WORDS
+        let end = start + search.clause_size(reference)
+        let found = search.analysis.count_levels(search.arena.view_of()[start..end], search.causes, search.level())
+        lbd = std.num.min(lbd, found)
+    }
+    search.arena[reference.to_u64() + 1] = flags & ~(CLAUSE_LBD | CLAUSE_USED) | CLAUSE_USED_ONE * 2 | lbd
+}
+
+/// The literal block distance: how many levels the literals are of.
+pub fn Analysis.count_levels(mut analysis: Analysis, literals: [u32], causes: [Cause], level_max: u32) -> u32 {
+    while analysis.level_stamps.len() <= level_max.to_u64() { analysis.level_stamps.push(0) }
+    if analysis.stamp == std.u32.MAX {
+        for stamp in mut analysis.level_stamps { stamp = 0 }
+        analysis.stamp = 0
+    }
+    analysis.stamp += 1
+    let count: u32 = 0
+    for literal in literals {
+        let level = causes[(literal >> 1).to_u64()].level.to_u64()
+        if analysis.level_stamps[level] == analysis.stamp { continue }
+        analysis.level_stamps[level] = analysis.stamp
+        count += 1
+    }
+    count
+}
+
+/// Moves a literal of the highest level to the second place and counts the levels.
+priv fn Search.finish_clause(mut search: Search) {
+    let level = search.level()
+    search.analysis.lbd = search.analysis.count_levels(search.analysis.clause, search.causes, level)
+    if search.analysis.clause.len() < 2 { return }
+    let highest: u64 = 1
+    for index in 2..search.analysis.clause.len() {
+        if search.level_of(search.analysis.clause[index]) > search.level_of(search.analysis.clause[highest]) { highest = index }
+    }
+    search.analysis.clause.swap(1, highest)
+}
+
+/// After a conflict on the current level: adds the clause it teaches and goes back to where that says something new, but
+/// not under `level_min`.
+pub fn Search.learn(mut search: Search, level_min: u32) {
+    search.analyze()
+    search.order.decay_all()
+    let clause = std.mem.take(mut search.analysis.clause)
+    let level = if clause.len() == 1 { 0 } else { search.level_of(clause[1]) }
+    let target = std.num.max(level, level_min)
+    search.backtrack(target)
+    let reason = if clause.len() == 1 { NO_REASON } else { search.add_learnt(clause, search.analysis.lbd) }
+    search.imply(clause[0], if target == 0 { NO_REASON } else { reason })
+    search.analysis.clause = move clause
+}

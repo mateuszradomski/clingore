@@ -1,0 +1,235 @@
+/// Pools, intervals, `_` and arithmetic in arguments: what has to leave the terms of a rule before it can be planned.
+namespace clingore.grounder
+
+/// The terms that a term with pools stands for.
+pub fn unpool(mut codes: Codes, term: Term) -> Vec<Term> {
+    let has_pool = false
+    for code in codes.of(term) { has_pool = has_pool || code is .Pool(_) }
+    if !has_pool { return [term] }
+    // One entry for each operand that is still to be used, with all its alternatives.
+    let stack: Vec<Vec<Term>> = []
+    for index in term.start..term.end {
+        let code = codes.codes[index.to_u64()]
+        let first = stack.len() - code.arity().to_u64()
+        if code is .Pool(_) {
+            let all: Vec<Term> = []
+            for alternatives in stack[first..] {
+                for alternative in alternatives { all.push(alternative) }
+            }
+            stack.truncate(first)
+            stack.push(move all)
+            continue
+        }
+        let results: Vec<Term> = []
+        for operands in choices(stack[first..]) {
+            let start = codes.mark()
+            for operand in operands { codes.duplicate(operand) }
+            codes.codes.push(code)
+            results.push(codes.term_since(start))
+        }
+        stack.truncate(first)
+        stack.push(move results)
+    }
+    assert stack.len() == 1
+    stack[0].clone()
+}
+
+/// Every way to unpool several terms together.
+pub fn unpool_all(mut codes: Codes, terms: Vec<Term>) -> Vec<Vec<Term>> {
+    let each: Vec<Vec<Term>> = []
+    for term in terms { each.push(unpool(mut codes, term)) }
+    choices(each)
+}
+
+/// One of each list, in all combinations.
+priv fn choices(lists: [Vec<Term>]) -> Vec<Vec<Term>> {
+    let all: Vec<Vec<Term>> = [[]]
+    for list in lists {
+        let longer: Vec<Vec<Term>> = []
+        for head in all {
+            for term in list {
+                let choice = head.clone()
+                choice.push(term)
+                longer.push(move choice)
+            }
+        }
+        all = move longer
+    }
+    all
+}
+
+/// Puts a variable for each interval into the term, and the interval into `goals`. An `_` becomes a variable, too; where
+/// nothing binds it, it is unsafe like any other.
+pub fn without_intervals(mut codes: Codes, mut draft: Draft, mut goals: Vec<Goal>, term: Term) -> Term {
+    let is_plain = true
+    for code in codes.of(term) { is_plain = is_plain && !(code is .Interval | .Anonymous) }
+    if is_plain { return term }
+    let stack: Vec<Term> = []
+    for index in term.start..term.end {
+        let code = codes.codes[index.to_u64()]
+        let first = stack.len() - code.arity().to_u64()
+        let start = codes.mark()
+        if code is .Interval {
+            let variable = draft.fresh()
+            goals.push(.Interval { variable, low: stack[first], high: stack[first + 1] })
+            codes.codes.push(.Variable(variable))
+        } else if code is .Anonymous {
+            codes.codes.push(.Variable(draft.fresh()))
+        } else {
+            for operand in stack[first..] { codes.duplicate(operand) }
+            codes.codes.push(code)
+        }
+        stack.truncate(first)
+        stack.push(codes.term_since(start))
+    }
+    assert stack.len() == 1
+    stack[0]
+}
+
+pub fn Codes.is_variable(codes: Codes, term: Term) -> bool { codes.top(term) is .Variable(_) }
+
+/// `-name(arguments)` as a term.
+pub fn Codes.atom_term(mut codes: Codes, signature: Signature, arguments: Vec<Term>) -> Term {
+    let start = codes.mark()
+    for argument in arguments { codes.duplicate(argument) }
+    codes.codes.push(.Function { name: signature.name, arity: signature.arity })
+    if signature.is_negative { codes.codes.push(.Unary(.Negate)) }
+    codes.term_since(start)
+}
+
+/// The predicate and the arguments of an atom that was read as a term.
+pub fn split_atom(mut program: Program, term: Term) -> NormalAtom {
+    let rest = term
+    let is_negative = false
+    while program.codes.top(rest) is .Unary(_) {
+        is_negative = !is_negative
+        rest = Term { start: rest.start, end: rest.end - 1 }
+    }
+    match program.codes.top(rest) {
+        .Function { name, arity } => NormalAtom {
+            predicate: program.predicates.intern(Signature { name, arity, is_negative })
+            arguments: program.codes.operands(rest)
+        }
+        _ => {
+            // Only a template placeholder gets this far, and it was reported.
+            assert program.has_error()
+            NormalAtom { predicate: program.predicates.intern(Signature { name: NO_NAME, arity: 0, is_negative }), arguments: [] }
+        }
+    }
+}
+
+/// For atoms that bind variables: whatever has to be calculated becomes an equation of its own, which the planner can
+/// use in either direction.
+pub fn pattern_atom(mut program: Program, mut draft: Draft, mut goals: Vec<Goal>, atom: NormalAtom) -> NormalAtom {
+    let arguments: Vec<Term> = []
+    for argument in atom.arguments {
+        let plain = without_intervals(mut program.codes, mut draft, mut goals, argument)
+        arguments.push(without_arithmetic(mut program.codes, mut draft, mut goals, plain, false))
+    }
+    NormalAtom { predicate: atom.predicate, arguments: move arguments }
+}
+
+/// `keeps_top` leaves an operator alone that is not within a function.
+pub fn without_arithmetic(mut codes: Codes, mut draft: Draft, mut goals: Vec<Goal>, term: Term, keeps_top: bool) -> Term {
+    if !codes.has_arithmetic(term) { return term }
+    let stack: Vec<Term> = []
+    for index in term.start..term.end {
+        let code = codes.codes[index.to_u64()]
+        let first = stack.len() - code.arity().to_u64()
+        if code is .Function { .. } {
+            for at in first..stack.len() { stack[at] = named_result(mut codes, mut draft, mut goals, stack[at]) }
+        }
+        let start = codes.mark()
+        for operand in stack[first..] { codes.duplicate(operand) }
+        codes.codes.push(code)
+        stack.truncate(first)
+        stack.push(codes.term_since(start))
+    }
+    assert stack.len() == 1
+    if keeps_top { stack[0] } else { named_result(mut codes, mut draft, mut goals, stack[0]) }
+}
+
+priv fn is_calculation(code: Code) -> bool { code is .Unary(_) | .Binary(_) | .Script { .. } }
+
+priv fn Codes.has_arithmetic(codes: Codes, term: Term) -> bool {
+    for code in codes.of(term) {
+        if is_calculation(code) { return true }
+    }
+    false
+}
+
+/// A variable that equals the term, if the term is calculated.
+priv fn named_result(mut codes: Codes, mut draft: Draft, mut goals: Vec<Goal>, term: Term) -> Term {
+    if !is_calculation(codes.top(term)) { return term }
+    let value = codes.single(.Variable(draft.fresh()))
+    goals.push(.Compare { comparator: .Equal, left: value, right: term })
+    value
+}
+
+/// What is known about the value of a term from the way it is written.
+@derive(Copy, Eq)
+priv enum Shape {
+    Anything
+    Number(i32)
+    SomeNumber
+    /// A function or a constant: it has a negative, but nothing else can be calculated with it.
+    Name
+    /// A string, `#inf` or `#sup`.
+    NoNumber
+    Undefined
+}
+
+/// `f(X)+1`, `"a"*2`, `X/0`: no value of the variables gives a result.
+pub fn Program.is_never_defined(program: Program, term: Term) -> bool {
+    let stack: Vec<Shape> = []
+    for code in program.codes.of(term) {
+        let first = stack.len() - code.arity().to_u64()
+        let has_operands = true
+        for operand in stack[first..] { has_operands = has_operands && !(operand is .Undefined) }
+        let shape: Shape = if !has_operands {
+            .Undefined
+        } else {
+            match code {
+                .Symbol(symbol) => program.symbols.shape(symbol)
+                .Unary(operator) => shape_of_unary(operator, stack[first])
+                .Binary(operator) => shape_of_binary(operator, stack[first], stack[first + 1])
+                .Function { .. } => .Name
+                .Script { .. } => .Undefined
+                .Variable(_) | .Anonymous | .Interval | .Pool(_) => .Anything
+            }
+        }
+        stack.truncate(first)
+        stack.push(shape)
+    }
+    assert stack.len() == 1
+    stack[0] is .Undefined
+}
+
+priv fn Symbols.shape(symbols: Symbols, symbol: u32) -> Shape {
+    if symbol == UNDEFINED { return .Undefined }
+    if symbols.number_of(symbol) is .Some(number) { return .Number(number) }
+    if symbols.kind(symbol) is .Function { .Name } else { .NoNumber }
+}
+
+priv fn shape_of_unary(operator: UnaryOperator, operand: Shape) -> Shape {
+    match operand {
+        .NoNumber | .Undefined => .Undefined
+        .Name => if operator is .Negate { .Name } else { .Undefined }
+        .Number(_) | .SomeNumber => .SomeNumber
+        .Anything => if operator is .Negate { .Anything } else { .SomeNumber }
+    }
+}
+
+priv fn shape_of_binary(operator: Operator, left: Shape, right: Shape) -> Shape {
+    for operand in [left, right] {
+        if operand is .Name | .NoNumber | .Undefined { return .Undefined }
+    }
+    if operator is .Divide | .Modulo && right is .Number(divisor) && divisor == 0 { return .Undefined }
+    let .Number(first) = left else { return .SomeNumber }
+    let .Number(second) = right else { return .SomeNumber }
+    if calculate(operator, first, second) is .Some(result) { .Number(result) } else { .Undefined }
+}
+
+pub fn Program.warn_never_defined(mut program: Program, place: Place) {
+    program.warn_at(WARN_UNDEFINED_OPERATION, place, "a term never has a value, so what it is in is left out")
+}

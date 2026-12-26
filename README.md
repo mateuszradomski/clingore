@@ -44,10 +44,11 @@ clingore run --mode=clasp a.aspif   # only solve
 clingore run --help
 ```
 
-`clingore run` is a port of clingo 5.8.0, that is of gringo and clasp, not a wrapper around them. It takes clingo's
-options, prints what clingo prints, and ends with its exit codes: 10 with an answer, 20 without one, 30 when all were
-found, 65 for an error. It keeps clingo's bugs as well, so that a program does not change its meaning with the tool. See
-[Compared to clingo](#compared-to-clingo) for what differs.
+`clingore run` is an implementation of the clingo language of its own, not a wrapper around clingo and not a port of its
+code. What it shares with clingo 5.8.0 is what goes in and what comes out: the language, the options a user of it needs, the
+output, and the exit codes: 10 with an answer, 20 without one, 30 when there are no more, 65 for an error. The order
+of answers, and of the atoms in an answer, is not part of the language and is not clingo's; the same command always gives the same one.
+See [Compared to clingo](#compared-to-clingo) for what differs, and [DESIGN.md](DESIGN.md) for how it works.
 
 ## Lint and format
 
@@ -70,7 +71,7 @@ Directory searches skip hidden directories, `node_modules` and symbolic links.
 
 ### From JavaScript
 
-`npm/` is a package for Node with clingore as WebAssembly, a download of 0.6 MB. It takes strings and reads no files:
+`npm/` is a package for Node with clingore as WebAssembly, a download of 0.4 MB. It takes strings and reads no files:
 
 ```js
 import { format, lint } from '@mradomski/clingore'
@@ -386,48 +387,38 @@ and `&key { .. }` are theory atoms, as in clingo; `&key = 1` and `&key|orNil` ar
 
 ## Compared to clingo
 
-What a valid program means is the same. This is different:
+The answers of a program, its optimal costs and whether it has errors are the same. This is different:
 
+- **Order.** Which answer comes first, and with it which one you get when you ask for one.
+- **Search options.** Those that only tune how clingo searches, such as `--configuration`, `--heuristic` or `-t`, are accepted and ignored, and a
+  line on stderr says so. Options that would change results and are not supported, such as `--opt-stop`, are errors.
+- **Statistics and messages** are in our own words.
 - **No scripts.** `#script (python)` and `#script (lua)` are errors, as in a clingo that was built without them.
   `#include <incmode>` works.
-- **Incremental programs are solved from the start in each step.** The answers are the same, the first one that is found
-  can be another one, what was learnt in earlier steps is lost, and `--stats` has other numbers.
-- **Long searches get help.** The search begins in the same steps as clingo's. If it has not ended after about 25 ms, up to
-  three searches with other strategies join, and the first to finish wins. So the first answer, the
-  answers on the way to an optimum and `--stats` can differ from clingo's, but not which answers there are or what the
-  optimum is. First means the least work, not the least time, so the same command always prints the same answer. With fewer
-  than four threads the searches take turns.
-  - `--legacy` searches alone, in the steps of clingo.
-  - `--parallel-mode=<n>` sets how many search at once, up to 6. More than 4 seldom help, because they slow each other down.
-  - With an option for the strategy, such as `--configuration` or `--heuristic`, there is only that search.
-- **Options without effect:** `--share`, `--distribute`, `--integrate`, `--global-restarts`, `--update-mode`, `--parse-ext`,
-  `--parse-maxsat`, `--fast-exit` and `--forget-on-step` are accepted with a warning.
-- **Refused options:** `--lemma-in`, `--lemma-out`, `--pre` and `--output-debug`.
-- **Two bugs of clasp are left out**, where it runs past its own assertion and prints a wrong answer: `--backprop`, also in the
-  configurations `handy` and `crafty`, can lose an atom, and `--enum-mode=query` a consequence.
-- **Syntax errors** are found in the same places but described in clingore's words.
-- `#shows/3.`, which clingo reads as `#show s/3.`, is an error.
+- **Exit code 30 instead of 10** when clingore already knows that the answer it was asked for is the only one, and now and then the other
+  way around.
+- **Some wrong answers of clingo are left out.** In rare programs clingo gives answers that the definition of a stable model
+  does not allow, or misses some, and gives the right ones with `--eq=0`. [DESIGN.md](DESIGN.md) has examples.
 
-Size and speed, against a release build of clingo 5.8.0 without scripts, on a Ryzen 5 5600H with 6 cores. Times are by the
-clock:
+How this is checked: against clingo as a black box, by sets of answers and never by order.
 
-| | clingo | clingore | `clingore run --legacy` |
-| --- | --- | --- | --- |
-| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 2.26 MB, linter and formatter included | |
-| Compressed with gzip | 1.83 MB; 2.23 MB | 1.16 MB | |
-| A program with one fact | 1.7 ms | 1.0 ms | |
-| 23 public programs that take clingo 0.25 to 3 s | 26.4 s | 8.0 s | 18.5 s |
-| Times as fast, geometric mean | | 4.8 | 2.3 |
+| Programs | Same | Different |
+| --- | --- | --- |
+| 1,417 small programs, all answers | 1,410; 7 have scripts | 0 |
+| 1,500 public programs kept apart while writing it, all answers; one bug that they showed is fixed | 1,338; 158 have scripts or take clingo too long | 1, where clingo is wrong; 3 were not done after 2 s |
 
-A single program is between 0.53 and 30 times as fast. All that mostly ground are faster, by up to 16 times where an equality picks
-from many atoms. Of the searches those with costs gain most. Where the strategy of clingo is the best one, a race is up to
-three times as slow as `--legacy`, because the searches share the caches, and with one thread up to about five times. Even with
-one it pays off: of 49 other hard programs a race solved 16 within 4 s, and a single search 10.
+Size and speed, against a release build of clingo 5.8.0 without scripts, on a Ryzen 5 5600H. Times are by the clock, and both
+use one thread:
 
-As WebAssembly in Node, on one thread, the 23 programs take 21.9 s, 2.2 times as fast as native clingo in the mean.
+| | clingo | clingore |
+| --- | --- | --- |
+| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 1.71 MB, linter and formatter included |
+| Compressed with gzip | 1.83 MB; 2.23 MB | 0.89 MB |
+| A program with one fact | 2.0 ms | 1.2 ms |
+| 23 public programs that take clingo 0.25 to 3 s | 27.8 s | 12.1 s |
+| Times as fast, geometric mean | | 2.6 |
 
-Memory is 1.6 times that of clingo in the mean and up to 4.4 times, because of the searches side by side and of huge pages.
-With `--legacy` it is 1.3 and up to 2 times.
+A single program is between 0.8 and 12 times as fast. Memory is the same in the mean, and at most 2.3 times that of clingo.
 
 ## Speed of the formatter and linter
 
@@ -471,7 +462,7 @@ blood lint --dead --entry clingore.main --entry clingore.wasm.format_into --entr
   --entry clingore_runner.run_arguments src npm/runner/src    # what nothing uses
 ```
 
-`--strip-blame` makes the binary 0.64 MB smaller, but then a crash does not name the function and line. Build without it to
+`--strip-blame` makes the binary 0.5 MB smaller, but then a crash does not name the function and line. Build without it to
 find out where a crash comes from.
 
 The WebAssembly build needs Clang 19 or later and `wasm-ld`, which comes with LLVM's `lld`. `BLOOD_CC` and `BLOOD_WASM_LD` say
@@ -490,10 +481,9 @@ settings from JSON took 17 KB of 125.
 
 Tests need `--release`: with GNU ld, Blood 0.0.19 cannot link a development test build.
 
-`tests/stable_model_tests.blood` looks for the answer sets of random programs by brute force, straight from the
-definition of a stable model, and `clingore run` has to find the same with any of its options.
-`tests/instantiation_tests.blood` does the same for variables. `tests/clingo_tests.blood` has outputs of clingo 5.8.0,
-to the byte.
+`tests/solver_tests.blood` and `tests/solver_step_tests.blood` compare the solver on random programs with a loop over all sets of atoms,
+straight from the definition of a stable model. `tests/grounder_answer_tests.blood` compares rules with all their instances
+written out, and about 330 programs with the answers of clingo, as sets. The scripts in `tests/semantics` compare with a clingo binary.
 
 Some tests make up programs from the grammar (`tests/generator_tests.blood`) and check what has to hold for any of them.
 They run 8 seeds; after a change to what they test, try more. A failure shows the smallest program found:
@@ -513,10 +503,11 @@ races, memory errors and leaks, and tries more random programs.
 | `src/syntax` | Tokenizer, parser and the syntax tree. Knows nothing about formatting |
 | `src/diagnostic` | Diagnostics with severity, category, hint and code frame |
 | `src/directive` | Reads `% clingore-ignore` comments |
-| `src/ground` | The grounder, after gringo: rewrites rules, orders them by dependency, instantiates them |
-| `src/program` | Ground programs, and the `aspif` format they are read from and written to |
-| `src/solve` | The solver, after clasp: preprocessing, conflict-driven search, unfounded sets, optimization, enumeration |
-| `src/run` | `clingore run`: clingo's options and what it prints |
+| `src/program` | Ground programs: what the grounder writes and the solver reads |
+| `src/aspif` | Reads and writes ground programs in the `aspif` format |
+| `src/grounder` | The grounder: normal form, safety, join plans, instantiation, aggregates, theories, `--text` |
+| `src/solver` | The solver: completion, conflict-driven search, sums, unfounded sets, disjunction, optimization, steps |
+| `src/run` | `clingore run`: options, output, limits and signals, incremental programs |
 | `src/pretty` | Wadler-style documents and the printer. Knows nothing about clingo |
 | `src/format` | Lays statements out in lines or as a document, places comments, checks the result |
 | `src/lint` | The rules, their suppressions, and the loop that runs them over a file |

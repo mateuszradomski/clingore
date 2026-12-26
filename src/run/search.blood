@@ -1,0 +1,38 @@
+/// The solver as the runner sees it, so that tests can put a script in its place.
+namespace clingore.run
+
+pub trait Search {
+    fn first_redefined(search: Self, step: clingore.program.Step) -> Option<u32>;
+    fn extend(mut search: Self, step: clingore.program.Step);
+    fn begin(mut search: Self, move options: clingore.solver.Options, assumptions: [clingore.program.Literal]);
+    fn advance(mut search: Self, work_max: u64) -> clingore.solver.Event;
+    fn stop(mut search: Self);
+    fn summary(search: Self) -> clingore.solver.Summary;
+    fn statistics(search: Self) -> clingore.solver.Statistics;
+    fn collect_outputs(search: Self, mut outputs: Vec<u32>);
+    fn collect_costs(search: Self, mut costs: Vec<i64>);
+    fn open_consequence_count(search: Self) -> u64;
+    fn is_optimal_answer(search: Self) -> bool;
+}
+
+impl Search for clingore.solver.Solver {
+    fn first_redefined(search: Self, step: clingore.program.Step) -> Option<u32> {
+        clingore.solver.Solver.first_redefined(search, step)
+    }
+    fn extend(mut search: Self, step: clingore.program.Step) { clingore.solver.Solver.extend(mut search, step) }
+    fn begin(mut search: Self, move options: clingore.solver.Options, assumptions: [clingore.program.Literal]) {
+        clingore.solver.Solver.begin(mut search, move options, assumptions)
+    }
+    fn advance(mut search: Self, work_max: u64) -> clingore.solver.Event {
+        clingore.solver.Solver.advance(mut search, work_max)
+    }
+    fn stop(mut search: Self) { clingore.solver.Solver.stop(mut search) }
+    fn summary(search: Self) -> clingore.solver.Summary { clingore.solver.Solver.summary(search) }
+    fn statistics(search: Self) -> clingore.solver.Statistics { search.statistics }
+    fn collect_outputs(search: Self, mut outputs: Vec<u32>) {
+        clingore.solver.Solver.collect_outputs(search, mut outputs)
+    }
+    fn collect_costs(search: Self, mut costs: Vec<i64>) { clingore.solver.Solver.collect_costs(search, mut costs) }
+    fn open_consequence_count(search: Self) -> u64 { clingore.solver.Solver.open_consequence_count(search) }
+    fn is_optimal_answer(search: Self) -> bool { clingore.solver.Solver.is_optimal_answer(search) }
+}

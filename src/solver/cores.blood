@@ -1,0 +1,332 @@
+/// The optimum from below: assume that nothing costs anything, and pay only for what the search refutes (OLL; Andres et al.
+/// 2012, Morgado et al. 2014). Each refutation names a *core*, literals of which one must be true. Its least weight is spent for
+/// good, and from then on a sum over the core says what a second, third, .. true literal of it costs.
+///
+/// Takes turns with asking for a better answer each time, which finds the optimum from above. Both work under the limit that
+/// the best answer sets, so what one of them proves counts for the other.
+namespace clingore.solver
+
+priv const SEARCH_WORK_FIRST: u64 = 4_000_000
+/// Without a new core for this part of a turn, the sums of the known ones are added.
+priv const PATIENCE_DIVISOR: u64 = 4
+/// Longer cores are not worth looking for shorter ones.
+priv const TRIMMED_SIZE_MAX: u64 = 1_000
+
+/// A sum over a core. Its bounds up to `bound` have literals.
+@derive(Copy)
+priv struct Counter {
+    sum: u32
+    bound: u32
+    size: u32
+}
+
+@derive(Copy)
+priv struct PendingCore {
+    literals: Span
+    weight: i64
+}
+
+pub struct Cores {
+    /// The search assumes that costs are avoided. Only while answers are improved.
+    pub is_active: bool
+    turn_end_work: u64
+    turn_work: u64
+    last_core_work: u64
+    /// The one being improved, by index. All before are as low as they can be.
+    pub priority: u64
+    is_loaded: bool
+    /// No better answer costs less, of this priority.
+    pub lower: i64
+    /// By literal: what it adds to `lower` when it is true.
+    weights: Vec<i64>
+    /// Literals that have or had such a weight.
+    costly: Vec<u32>
+    /// Only literals of at least this weight are assumed false.
+    weight_min: i64
+    counters: Vec<Counter>
+    /// By literal: the counter of whose last bound it is the literal, or `NO_COUNTER`.
+    counter_of: Vec<u32>
+    /// Cores without a sum yet. As long as others are found, that can wait.
+    pending: Vec<PendingCore>
+    pending_literals: Vec<u32>
+    /// The core found last, and the negations of what else was assumed for it.
+    core: Vec<u32>
+    others: Vec<u32>
+    /// True: priorities that are done do not get cheaper.
+    pub proven: Vec<u32>
+    pub core_count: u64
+}
+
+priv const NO_COUNTER: u32 = std.u32.MAX
+
+pub fn Cores.new() -> Cores {
+    Cores {
+        is_active: false, turn_end_work: 0, turn_work: 0, last_core_work: 0, priority: 0, is_loaded: false, lower: 0
+        weights: [], costly: [], weight_min: 1, counters: [], counter_of: [], pending: [], pending_literals: []
+        core: [], others: [], proven: [], core_count: 0
+    }
+}
+
+/// For a new search, which begins with improving answers. Hurried searches take short turns.
+pub fn Cores.reset(mut cores: Cores, work: u64, seed: u64) {
+    cores.is_active = false
+    cores.turn_work = SEARCH_WORK_FIRST >> if seed >= SEED_HURRIED { seed % 16 } else { 0 }
+    cores.turn_end_work = work + cores.turn_work
+    cores.priority = 0
+    cores.proven.clear()
+    cores.unload()
+}
+
+priv fn Cores.unload(mut cores: Cores) {
+    cores.is_loaded = false
+    cores.weights.clear()
+    cores.costly.clear()
+    cores.counters.clear()
+    cores.counter_of.clear()
+    cores.pending.clear()
+    cores.pending_literals.clear()
+}
+
+/// Begins with a priority: all of its costs may be avoidable.
+priv fn Cores.load(mut cores: Cores, search: Search, sum: CostSum) {
+    assert !cores.is_loaded
+    cores.is_loaded = true
+    cores.lower = sum.offset
+    cores.weight_min = 1
+    let record = search.sums[sum.sum.to_u64()]
+    for index in record.entries_start..record.entries_end {
+        let entry = search.sum_entries[index.to_u64()]
+        cores.add_weight(entry.literal, entry.weight.to_i64())
+    }
+    for literal in cores.costly { cores.weight_min = std.num.max(cores.weight_min, cores.weights[literal.to_u64()]) }
+}
+
+priv fn Cores.add_weight(mut cores: Cores, literal: u32, weight: i64) {
+    while cores.weights.len() <= literal.to_u64() {
+        cores.weights.push(0)
+        cores.counter_of.push(NO_COUNTER)
+    }
+    if cores.weights[literal.to_u64()] == 0 { cores.costly.push(literal) }
+    cores.weights[literal.to_u64()] += weight
+}
+
+/// The next weight for which all of at least that weight are assumed false. False if no weight is left out.
+priv fn Cores.lower_weight(mut cores: Cores) -> bool {
+    let next: i64 = 0
+    for literal in cores.costly {
+        let weight = cores.weights[literal.to_u64()]
+        if weight < cores.weight_min { next = std.num.max(next, weight) }
+    }
+    if next == 0 { return false }
+    // Weights of the same size together: otherwise many different weights would take a search each.
+    cores.weight_min = if next > 1 { next / 2 + 1 } else { 1 }
+    true
+}
+
+/// Assumes all at once, on one level. False if one of them is true already.
+pub fn Cores.assume(mut cores: Cores, mut search: Search) -> bool {
+    let weights = cores.weights
+    cores.costly.retain { literal => weights[literal.to_u64()] > 0 }
+    search.open_level()
+    for literal in cores.costly {
+        if cores.weights[literal.to_u64()] < cores.weight_min { continue }
+        if !search.assume_false(literal) { return false }
+    }
+    true
+}
+
+priv fn Search.assume_false(mut search: Search, literal: u32) -> bool {
+    if search.is_true(literal) {
+        // Not a conflict of constraints, so what must not be said twice is said here: the literal, or it is true.
+        search.conflict.clear()
+        search.conflict.push(literal ^ 1)
+        search.conflict.push(literal)
+        return false
+    }
+    if search.is_open(literal) { search.imply(literal ^ 1, NO_REASON) }
+    true
+}
+
+/// Goes back from the conflict to what was assumed: `core` on `level`, `others` below. A literal that was to be assumed false
+/// though it is true stands behind its negation in the conflict.
+priv fn Cores.trace(mut cores: Cores, mut search: Search, level: u32) {
+    cores.core.clear()
+    cores.others.clear()
+    if search.conflict.len() == 2 && search.conflict[0] == search.conflict[1] ^ 1 {
+        cores.core.push(search.conflict[1])
+        search.conflict.truncate(1)
+    }
+    let decisions: Vec<u32> = []
+    search.trace_decisions(mut decisions)
+    for literal in decisions {
+        if search.level_of(literal) == level { cores.core.push(literal) } else { cores.others.push(literal) }
+    }
+}
+
+/// Pays for the core, and waits with its sum.
+priv fn Cores.pay(mut cores: Cores, work: u64) {
+    assert cores.core.len() > 0
+    let weight = cores.weights[cores.core[0].to_u64()]
+    for literal in cores.core { weight = std.num.min(weight, cores.weights[literal.to_u64()]) }
+    assert weight > 0
+    cores.lower += weight
+    cores.core_count += 1
+    cores.last_core_work = work
+    let start = cores.pending_literals.len().to_u32()
+    for literal in cores.core {
+        cores.weights[literal.to_u64()] -= weight
+        cores.pending_literals.push(literal)
+    }
+    let literals = Span { start, end: cores.pending_literals.len().to_u32() }
+    cores.pending.push(PendingCore { literals, weight })
+}
+
+/// Adds what further true literals of the known cores cost. On level 0, before `settle`.
+priv fn Cores.add_sums(mut cores: Cores, mut search: Search) {
+    let pending = std.mem.take(mut cores.pending)
+    let literals = std.mem.take(mut cores.pending_literals)
+    for core in pending {
+        let entries: Vec<SumEntry> = []
+        for index in core.literals.start..core.literals.end {
+            let literal = literals[index.to_u64()]
+            entries.push(SumEntry { literal, weight: 1 })
+            cores.extend_counter(mut search, literal, core.weight)
+        }
+        if entries.len() < 2 { continue }
+        let number = cores.counters.len().to_u32()
+        cores.counters.push(Counter { sum: search.add_sum(entries), bound: 1, size: entries.len().to_u32() })
+        cores.add_bound(mut search, number, core.weight)
+    }
+}
+
+/// When a sum has reached one bound in a core, reaching the next one costs again.
+priv fn Cores.extend_counter(mut cores: Cores, mut search: Search, literal: u32, weight: i64) {
+    let number = cores.counter_of[literal.to_u64()]
+    if number == NO_COUNTER { return }
+    let counter = cores.counters[number.to_u64()]
+    let place = counter.next_of(literal, search)
+    if place is .Some(next) { return cores.add_weight(next, weight) }
+    if counter.bound < counter.size { cores.add_bound(mut search, number, weight) }
+}
+
+/// The literal of the bound behind the one of `literal`, if it has one.
+priv fn Counter.next_of(counter: Counter, literal: u32, search: Search) -> Option<u32> {
+    let record = search.sums[counter.sum.to_u64()]
+    for index in record.bounds_start..record.bounds_start + record.bounds_count - 1 {
+        if search.sum_bounds[index.to_u64()].literal == literal {
+            return .Some(search.sum_bounds[index.to_u64() + 1].literal)
+        }
+    }
+    .None
+}
+
+priv fn Cores.add_bound(mut cores: Cores, mut search: Search, number: u32, weight: i64) {
+    let counter = cores.counters[number.to_u64()]
+    assert counter.bound < counter.size
+    let literal = search.add_variable()
+    let found = search.add_bound(counter.sum, counter.bound.to_i64() + 1, literal)
+    assert found == literal
+    cores.counters[number.to_u64()].bound = counter.bound + 1
+    cores.add_weight(literal, weight)
+    cores.counter_of[literal.to_u64()] = number
+}
+
+/// Whether the turn is over.
+@inline
+pub fn Cores.wants_turn(cores: Cores, work: u64) -> bool { work >= cores.turn_end_work }
+
+/// Whether it is time for the sums of the cores that are known.
+@inline
+pub fn Cores.wants_sums(cores: Cores, work: u64) -> bool {
+    cores.pending.len() > 0 && work >= cores.last_core_work + cores.turn_work / PATIENCE_DIVISOR
+}
+
+/// The other way to look for the optimum.
+pub fn Solver.take_turn(mut solver: Solver) {
+    assert solver.stage is .Improving
+    let work = solver.search.work
+    solver.cores.is_active = !solver.cores.is_active
+    if !solver.cores.is_active { solver.cores.turn_work += solver.cores.turn_work / 2 }
+    solver.cores.turn_end_work = work + solver.cores.turn_work
+    solver.prepare_cores()
+}
+
+/// Begins at the top, with sums for all cores if they are looked for now.
+pub fn Solver.prepare_cores(mut solver: Solver) {
+    solver.search.backtrack(0)
+    if solver.cores.is_active {
+        if !solver.cores.is_loaded { solver.cores.load(solver.search, solver.objective.sums[solver.cores.priority]) }
+        solver.cores.last_core_work = solver.search.work
+        solver.cores.add_sums(mut solver.search)
+    }
+    solver.settle()
+}
+
+/// After a conflict that needs nothing but assumptions. False if there is no better answer.
+pub fn Solver.take_core(mut solver: Solver) -> bool {
+    let level = solver.assumptions.len().to_u32() + 1
+    assert solver.search.level() >= level
+    solver.cores.trace(mut solver.search, level)
+    if solver.cores.core.is_empty() { return false }
+    solver.trim_core(level)
+    solver.search.backtrack(level - 1)
+    let clause = solver.cores.core.clone()
+    push_all(mut clause, solver.cores.others)
+    if clause.len() > 1 { solver.search.add_clause(clause) }
+    solver.cores.pay(solver.search.work)
+    if solver.summary.answer_count == 0 { return true }
+    let best = solver.best_costs[solver.cores.priority]
+    if solver.cores.lower < best { return true }
+    solver.cores.lower == best && solver.finish_priorities()
+}
+
+/// Assumes the literals of the core one by one, the last of the trail first. If fewer do, that is a better core.
+priv fn Solver.trim_core(mut solver: Solver, level: u32) {
+    let size = solver.cores.core.len() + 1
+    while solver.cores.core.len() < size && solver.cores.core.len() > 1 && solver.cores.core.len() <= TRIMMED_SIZE_MAX {
+        size = solver.cores.core.len()
+        let candidates = solver.cores.core.clone()
+        solver.search.backtrack(level - 1)
+        let is_possible = solver.propagate()
+        assert is_possible
+        solver.search.open_level()
+        for literal in candidates {
+            is_possible = solver.search.assume_false(literal) && solver.propagate()
+            if !is_possible { break }
+        }
+        if is_possible { break }
+        solver.cores.trace(mut solver.search, level)
+        assert solver.cores.core.len() > 0
+    }
+}
+
+/// The best answer has the least costs of this priority. Goes on with the next one of which that is not plain to see; false if
+/// there is none.
+priv fn Solver.finish_priorities(mut solver: Solver) -> bool {
+    solver.search.backtrack(0)
+    while solver.cores.lower == solver.best_costs[solver.cores.priority] {
+        let priority = solver.cores.priority
+        if priority + 1 == solver.objective.sums.len() { return false }
+        solver.cores.proven.push(
+            solver.objective.reaches(mut solver.search, priority, solver.best_costs[priority]),
+        )
+        solver.cores.priority += 1
+        solver.cores.unload()
+        solver.cores.load(solver.search, solver.objective.sums[solver.cores.priority])
+    }
+    solver.prepare_cores()
+    !solver.search.is_contradictory
+}
+
+/// After an answer, with its costs in `best_costs`. False if it is optimal.
+pub fn Solver.note_costs(mut solver: Solver) -> bool {
+    if solver.cores.is_loaded && solver.cores.lower == solver.best_costs[solver.cores.priority] {
+        return solver.finish_priorities()
+    }
+    if solver.cores.is_active && solver.cores.pending.is_empty() {
+        let is_lowered = solver.cores.lower_weight()
+        // With all costs avoided but those that are paid, the answer would have been the best.
+        assert is_lowered
+    }
+    true
+}

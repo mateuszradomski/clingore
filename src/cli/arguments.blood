@@ -198,7 +198,7 @@ priv fn unknown_letter(word: str) -> str {
 priv fn failure_without_command(words: Vec<str>) -> OptionError {
     let word = words.get_cloned(0) ?? "--"
     if word == "--" {
-        let .Some(next) = words.get_cloned(1) else {
+        let .Some(next) = words.get_view(1) else {
             return usage_error(.None, "'clingore' requires a subcommand but one was not provided")
         }
         return usage_error(.None, "unexpected argument '$next' found")

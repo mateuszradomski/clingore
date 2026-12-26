@@ -1,0 +1,332 @@
+/// The rules of a step in normal form: bodies without what is known, each one once, and for every atom the bodies that
+/// support it.
+namespace clingore.solver
+
+@derive(Copy, Eq)
+pub enum BodyKind {
+    /// All literals. None: it always holds.
+    Every
+    /// The weights of the literals that hold reach `bound`, which is at least 1 and at most their total.
+    Sum
+    /// `base` holds and no atom of the range, which are the other ones of a disjunctive head.
+    Shift
+}
+
+@derive(Copy)
+pub struct RuleBody {
+    pub kind: BodyKind
+    /// Of `RuleSet.literals`, or of `RuleSet.head_atoms` for `Shift`.
+    pub start: u32
+    pub end: u32
+    /// For a `Shift` the number of its rule in `RuleSet.disjunctive`.
+    pub bound: i64
+    /// Of `Shift` only.
+    pub base: u32
+    /// The solver's literal that says whether it holds, or `NO_LITERAL`.
+    pub literal: u32
+}
+
+@derive(Copy)
+pub struct Support {
+    pub body: u32
+    /// It lets the atom hold, but does not make it.
+    pub is_choice: bool
+}
+
+/// A rule with at least two atoms in its head, of which at least one has to hold.
+@derive(Copy)
+pub struct Disjunctive {
+    pub body: u32
+    /// Of `head_atoms`.
+    pub heads: Span
+}
+
+pub struct RuleSet {
+    pub bodies: Vec<RuleBody>
+    pub literals: Vec<clingore.program.Literal>
+    /// Beside `literals`; 1 in a body of kind `Every`.
+    pub weights: Vec<u32>
+    /// Bodies that must not hold.
+    pub constraints: Vec<u32>
+    pub disjunctive: Vec<Disjunctive>
+    pub head_atoms: Vec<u32>
+    /// By atom, a range of `supports`: from the place of the atom to that of the next.
+    pub support_starts: Vec<u32>
+    pub supports: Vec<Support>
+    /// Head and support, until they are sorted by atom.
+    priv pairs: Vec<HeadPair>
+    priv table: BodyTable
+    priv scratch: Vec<clingore.program.WeightedLiteral>
+}
+
+@derive(Copy)
+priv struct HeadPair {
+    atom: u32
+    support: Support
+}
+
+pub const NO_BODY: u32 = std.u32.MAX
+
+pub fn RuleSet.build(truths: Truths, step: clingore.program.Step) -> RuleSet {
+    let set = RuleSet {
+        bodies: Vec.with_capacity(step.rules.len()), literals: Vec.with_capacity(step.literals.len()), weights: []
+        constraints: [], disjunctive: [], head_atoms: [], support_starts: [], supports: []
+        pairs: Vec.with_capacity(step.rules.len()), table: BodyTable.new(step.rules.len()), scratch: []
+    }
+    let heads: Vec<u32> = []
+    for index in 0..step.rules.len() {
+        if truths.is_dead[index] { continue }
+        let rule = step.rules[index]
+        if truths.is_satisfied(rule, step.atoms_of(rule.head)) { continue }
+        let body = set.add_body(truths, step, rule.body)
+        if body == NO_BODY { continue }
+        if rule.kind is .Choice {
+            for atom in step.atoms_of(rule.head) {
+                if truths.values[atom.to_u64()] == TRUE { continue }
+                set.pairs.push(HeadPair { atom, support: Support { body, is_choice: true } })
+            }
+        } else {
+            pick_heads(truths, step.atoms_of(rule.head), mut heads)
+            set.add_heads(heads, rule.head.length() == 0, body)
+        }
+    }
+    set.sort_supports(step.atom_max)
+    set
+}
+
+/// The atoms of a head without repeats. A rule with a fact in its head is dead, so there is none here.
+priv fn pick_heads(truths: Truths, atoms: [u32], mut heads: Vec<u32>) {
+    heads.clear()
+    for atom in atoms {
+        assert truths.values[atom.to_u64()] != TRUE
+        if !contains_atom(heads, atom) { heads.push(atom) }
+    }
+}
+
+priv fn contains_atom(atoms: [u32], atom: u32) -> bool {
+    for other in atoms {
+        if other == atom { return true }
+    }
+    false
+}
+
+/// A rule that is no choice. With its own atom in the positive body it says nothing.
+priv fn RuleSet.add_heads(mut set: RuleSet, heads: [u32], is_constraint: bool, body: u32) {
+    if is_constraint { return set.constraints.push(body) }
+    let record = set.bodies[body.to_u64()]
+    if record.kind is .Every {
+        for atom in heads {
+            if set.has_literal(record, clingore.program.Literal.positive(atom)) { return }
+        }
+    }
+    if heads.len() == 1 {
+        set.pairs.push(HeadPair { atom: heads[0], support: Support { body, is_choice: false } })
+        return
+    }
+    let start = set.head_atoms.len().to_u32()
+    push_all(mut set.head_atoms, heads)
+    set.disjunctive.push(Disjunctive { body, heads: Span { start, end: set.head_atoms.len().to_u32() } })
+    for atom in heads {
+        let others = set.head_atoms.len().to_u32()
+        for other in heads {
+            if other != atom { set.head_atoms.push(other) }
+        }
+        let shift = RuleBody {
+            kind: .Shift, start: others, end: set.head_atoms.len().to_u32(), bound: set.disjunctive.len().to_i64() - 1
+            base: body, literal: NO_LITERAL
+        }
+        set.bodies.push(shift)
+        let support = Support { body: set.bodies.len().to_u32() - 1, is_choice: false }
+        set.pairs.push(HeadPair { atom, support })
+    }
+}
+
+pub fn RuleSet.has_literal(set: RuleSet, body: RuleBody, literal: clingore.program.Literal) -> bool {
+    for other in set.literals_of(body) {
+        if other == literal { return true }
+    }
+    false
+}
+
+@inline
+pub fn RuleSet.literals_of(set: RuleSet, body: RuleBody) -> [clingore.program.Literal] from { set } {
+    assert !(body.kind is .Shift)
+    set.literals.view_of()[body.start.to_u64()..body.end.to_u64()]
+}
+
+/// The body without the heads that a shift excludes. Those are negative, so this one has all that an atom can be founded on.
+@inline
+pub fn RuleSet.base_of(set: RuleSet, body: u32) -> RuleBody {
+    let record = set.bodies[body.to_u64()]
+    if record.kind is .Shift { set.bodies[record.base.to_u64()] } else { record }
+}
+
+@inline
+pub fn RuleSet.supports_of(set: RuleSet, atom: u32) -> [Support] from { set } {
+    let place = atom.to_u64()
+    set.supports.view_of()[set.support_starts[place].to_u64()..set.support_starts[place + 1].to_u64()]
+}
+
+/// Counting sort of the pairs by atom. Of the same body twice for an atom one is enough, the one that is no choice.
+priv fn RuleSet.sort_supports(mut set: RuleSet, atom_max: u32) {
+    let starts: Vec<u32> = Vec.filled(atom_max.to_u64() + 2, 0u32)
+    for pair in set.pairs { starts[pair.atom.to_u64() + 1] += 1 }
+    for atom in 1..starts.len() { starts[atom] += starts[atom - 1] }
+    let ends = starts.clone()
+    let supports: Vec<Support> = Vec.filled(set.pairs.len(), Support { body: 0, is_choice: false })
+    for pair in set.pairs {
+        supports[ends[pair.atom.to_u64()].to_u64()] = pair.support
+        ends[pair.atom.to_u64()] += 1
+    }
+    set.pairs.clear()
+    set.supports = Vec.with_capacity(supports.len())
+    // By body: the atom that had it last, and where.
+    let last_atoms: Vec<u32> = Vec.filled(set.bodies.len(), 0u32)
+    let last_places: Vec<u32> = Vec.filled(set.bodies.len(), 0u32)
+    for atom in 0..starts.len() - 1 {
+        let kept = set.supports.len().to_u32()
+        for index in starts[atom]..starts[atom + 1] {
+            let support = supports[index.to_u64()]
+            let body = support.body.to_u64()
+            if last_atoms[body] == atom.to_u32() {
+                let place = last_places[body].to_u64()
+                set.supports[place].is_choice = set.supports[place].is_choice && support.is_choice
+                continue
+            }
+            last_atoms[body] = atom.to_u32()
+            last_places[body] = set.supports.len().to_u32()
+            set.supports.push(support)
+        }
+        starts[atom] = kept
+    }
+    starts[starts.len() - 1] = set.supports.len().to_u32()
+    set.support_starts = move starts
+}
+
+/// `NO_BODY` if it never holds.
+priv fn RuleSet.add_body(
+    mut set: RuleSet, truths: Truths, step: clingore.program.Step, body: clingore.program.Body,
+) -> u32 {
+    set.scratch.clear()
+    match body {
+        .Every(range) => {
+            for literal in step.literals_of(range) {
+                let known = truths.of(literal)
+                if known == FALSE { return NO_BODY }
+                if known == OPEN { set.scratch.push(clingore.program.WeightedLiteral { literal, weight: 1 }) }
+            }
+            set.add_every()
+        }
+        .AtLeast { bound, weighted } => {
+            let missing = bound
+            for item in step.weighted_of(weighted) {
+                let known = truths.of(item.literal)
+                if known == FALSE || item.weight == 0 { continue }
+                if known == TRUE { missing -= item.weight.to_i64() } else { set.scratch.push(item) }
+            }
+            set.add_sum(missing)
+        }
+    }
+}
+
+/// Insertion sort: bodies are short, and grounders write them nearly sorted. Long ones go to the library.
+priv fn RuleSet.sort_scratch(mut set: RuleSet) {
+    if set.scratch.len() > 24 {
+        set.scratch.sort_by { a, b => a.literal.cmp(b.literal) }
+        return
+    }
+    for index in 1..set.scratch.len() {
+        let item = set.scratch[index]
+        let place = index
+        while place > 0 && set.scratch[place - 1].literal > item.literal {
+            set.scratch[place] = set.scratch[place - 1]
+            place -= 1
+        }
+        set.scratch[place] = item
+    }
+}
+
+/// The conjunction of the literals in `scratch`.
+priv fn RuleSet.add_every(mut set: RuleSet) -> u32 {
+    if set.scratch.len() > 1 { set.sort_scratch() }
+    let start = set.literals.len()
+    for item in set.scratch {
+        if set.literals.len() > start {
+            let last = set.literals[set.literals.len() - 1]
+            if last == item.literal { continue }
+            if last == item.literal.negated() {
+                set.drop_literals(start)
+                return NO_BODY
+            }
+        }
+        set.literals.push(item.literal)
+        set.weights.push(1)
+    }
+    set.share(.Every, start, 0)
+}
+
+/// The sum of what is in `scratch`, as the simplest thing it is equal to.
+priv fn RuleSet.add_sum(mut set: RuleSet, bound: i64) -> u32 {
+    if bound <= 0 {
+        set.scratch.clear()
+        return set.add_every()
+    }
+    let total: i64 = 0
+    let least: i64 = std.i64.MAX
+    for item in set.scratch {
+        total += item.weight.to_i64()
+        least = std.num.min(least, item.weight.to_i64())
+    }
+    if total < bound { return NO_BODY }
+    // Without any one of them the others do not suffice.
+    if total - least < bound { return set.add_every() }
+    set.sort_scratch()
+    let start = set.literals.len()
+    for item in set.scratch {
+        let weight = std.num.min(item.weight.to_i64(), bound).to_u32()
+        let last = set.literals.len()
+        if last > start && set.literals[last - 1] == item.literal && weight.to_u64() + set.weights[last - 1].to_u64() <= bound.to_u64() {
+            set.weights[last - 1] += weight
+            continue
+        }
+        set.literals.push(item.literal)
+        set.weights.push(weight)
+    }
+    set.share(.Sum, start, bound)
+}
+
+priv fn RuleSet.drop_literals(mut set: RuleSet, start: u64) {
+    set.literals.truncate(start)
+    set.weights.truncate(start)
+}
+
+/// The body of the literals from `start` on, or an equal one that is there already.
+priv fn RuleSet.share(mut set: RuleSet, kind: BodyKind, start: u64, bound: i64) -> u32 {
+    let end = set.literals.len()
+    let hash = hash_literals(set.literals.view_of()[start..end], bound)
+    let slot = set.table.first_slot(hash)
+    while set.table.body_at(slot) is .Some(body) {
+        if set.table.hash_at(slot) == hash && set.is_equal(set.bodies[body.to_u64()], kind, start, bound) {
+            set.drop_literals(start)
+            return body
+        }
+        slot = set.table.next_slot(slot)
+    }
+    let body = set.bodies.len().to_u32()
+    set.table.put(slot, hash, body)
+    set.bodies.push(RuleBody {
+        kind, start: start.to_u32(), end: end.to_u32(), bound, base: NO_BODY, literal: NO_LITERAL
+    })
+    body
+}
+
+priv fn RuleSet.is_equal(set: RuleSet, body: RuleBody, kind: BodyKind, start: u64, bound: i64) -> bool {
+    let length = set.literals.len() - start
+    if body.kind != kind || body.bound != bound || (body.end - body.start).to_u64() != length { return false }
+    for offset in 0..length {
+        let other = body.start.to_u64() + offset
+        if set.literals[other] != set.literals[start + offset] { return false }
+        if set.weights[other] != set.weights[start + offset] { return false }
+    }
+    true
+}

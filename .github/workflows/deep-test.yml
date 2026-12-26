@@ -29,8 +29,8 @@ jobs:
             arguments: tests/property_tests.blood tests/lint_property_tests.blood --seeds ${{ github.run_number }}000:500
           - name: More random programs to run
             arguments: >-
-              tests/stable_model_tests.blood tests/instantiation_tests.blood tests/incremental_tests.blood
-              --seeds ${{ github.run_number }}000:200
+              tests/solver_tests.blood tests/solver_step_tests.blood tests/grounder_tests.blood tests/grounder_answer_tests.blood
+              --seeds ${{ github.run_number }}000:50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

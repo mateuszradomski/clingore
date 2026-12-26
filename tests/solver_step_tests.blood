@@ -1,0 +1,207 @@
+/// One solver that gets a program in steps, is asked in between and interrupted, against the definition of an answer for
+/// everything it was given so far.
+namespace clingore.solver
+
+priv const STEP_ATOMS: u32 = 3
+priv const STEPS_MAX: u64 = 3
+
+/// What was given so far, as one program.
+priv struct History {
+    /// All rules.
+    whole: clingore.program.Step
+    /// By atom: the last value of an external atom without rules.
+    externals: Vec<Option<clingore.program.ExternalValue>>
+    edges: Vec<clingore.program.Edge>
+}
+
+/// Atoms that a rule of the step may need positively: the new ones, and external ones. Then no cycle goes through two
+/// steps, which nobody checks.
+priv fn step_scope(history: History, first: u32) -> Vec<u32> {
+    let scope: Vec<u32> = []
+    for atom in 1..first + STEP_ATOMS {
+        if atom >= first || history.externals[atom.to_u64()] is .Some(_) { scope.push(atom) }
+    }
+    scope
+}
+
+priv fn scoped_literal(mut t: std.Tape, scope: [u32], atom_max: u32) -> clingore.program.Literal {
+    if t.pick(2) == 0 { return clingore.program.Literal.positive(scope[t.pick(scope.len())]) }
+    clingore.program.Literal.negative(t.pick(atom_max.to_u64()).to_u32() + 1)
+}
+
+priv fn add_random_rules(mut t: std.Tape, mut history: History, mut step: clingore.program.Step, first: u32) {
+    let atom_max = first + STEP_ATOMS - 1
+    let scope = step_scope(history, first)
+    for _ in 0..1 + t.pick(6) {
+        let head: Vec<u32> = []
+        for _ in 0..t.pick(3) { head.push(scope[t.pick(scope.len())]) }
+        let kind: clingore.program.HeadKind = if t.pick(3) == 0 { .Choice } else { .Disjunction }
+        if t.pick(3) == 0 {
+            let body: Vec<clingore.program.WeightedLiteral> = []
+            for _ in 0..t.pick(4) {
+                let literal = scoped_literal(mut t, scope, atom_max)
+                body.push(clingore.program.WeightedLiteral { literal, weight: 1 + t.pick(2).to_i32() })
+            }
+            let bound = t.pick(4).to_i64()
+            step.add_sum_rule(kind, head, bound, body)
+            history.whole.add_sum_rule(kind, head, bound, body)
+        } else {
+            let body: Vec<clingore.program.Literal> = []
+            for _ in 0..t.pick(3) { body.push(scoped_literal(mut t, scope, atom_max)) }
+            step.add_rule(kind, head, body)
+            history.whole.add_rule(kind, head, body)
+        }
+        for atom in head { history.externals[atom.to_u64()] = .None }
+    }
+}
+
+priv fn add_random_externals(mut t: std.Tape, mut history: History, mut step: clingore.program.Step, first: u32) {
+    for atom in 1..first + STEP_ATOMS {
+        let is_known = history.externals[atom.to_u64()] is .Some(_)
+        let is_new = atom >= first && !step.atoms.contains(atom)
+        if !is_known && !is_new || t.pick(2) == 0 { continue }
+        let value = clingore.program.ExternalValue.from_code(t.pick(4)) ?? .Free
+        step.add_external(atom, value)
+        history.externals[atom.to_u64()] = if value is .Released { .None } else { .Some(value) }
+    }
+}
+
+priv fn random_history_step(mut t: std.Tape, mut history: History, number: u64) -> clingore.program.Step {
+    let step = clingore.program.Step.new()
+    let first = number.to_u32() * STEP_ATOMS + 1
+    while history.externals.len() < (first + STEP_ATOMS).to_u64() { history.externals.push(.None) }
+    add_random_rules(mut t, mut history, mut step, first)
+    add_random_externals(mut t, mut history, mut step, first)
+    for _ in 0..t.pick(4) {
+        let condition = [clingore.program.Literal.positive(t.pick((first + STEP_ATOMS).to_u64() - 1).to_u32() + 1)]
+        let source = t.pick(3).to_i32()
+        let target = t.pick(3).to_i32()
+        step.add_edge(source, target, condition)
+        history.whole.add_edge(source, target, condition)
+    }
+    for _ in 0..t.pick(4) {
+        let atom = t.pick((first + STEP_ATOMS).to_u64() - 1).to_u32() + 1
+        let modifier = clingore.program.HeuristicModifier.from_code(t.pick(6)) ?? .Level
+        let condition = scoped_literal(mut t, [atom], first)
+        step.add_heuristic(atom, modifier, t.pick(5).to_i32() - 2, t.pick(3).to_u32(), [condition])
+    }
+    // Every atom is mentioned in its step, so that it is false from then on if nothing defines it.
+    step.add_projection([first, first + 1, first + 2])
+    step
+}
+
+/// Whether the edges of the answer have a cycle: nodes without an edge into them are taken away until nothing changes.
+priv fn has_cycle(whole: clingore.program.Step, answer: u64) -> bool {
+    let left: u64 = 7
+    for _ in 0..3 {
+        let targets: u64 = 0
+        for edge in whole.edges {
+            let is_there = body_holds(whole, .Every(edge.condition), answer, answer)
+            if is_there && left >> edge.source.to_u64() & 1 == 1 { targets |= 1 << edge.target.to_u64() }
+        }
+        left &= targets
+    }
+    left != 0
+}
+
+/// External atoms are chosen freely, and then have to have the value they were given.
+priv fn answers_of_history(history: History, assumptions: [clingore.program.Literal]) -> Vec<u64> {
+    let program = clingore.program.Step.new()
+    for rule in history.whole.rules {
+        match rule.body {
+            .Every(range) => program.add_rule(rule.kind, history.whole.atoms_of(rule.head), history.whole.literals_of(range))
+            .AtLeast { bound, weighted } => {
+                program.add_sum_rule(rule.kind, history.whole.atoms_of(rule.head), bound, history.whole.weighted_of(weighted))
+            }
+        }
+    }
+    for atom in 1..history.externals.len() {
+        let .Some(value) = history.externals[atom] else { continue }
+        program.add_rule(.Choice, [atom.to_u32()], [])
+        let positive = clingore.program.Literal.positive(atom.to_u32())
+        if value is .True { program.add_rule(.Disjunction, [], [positive.negated()]) }
+        if value is .False { program.add_rule(.Disjunction, [], [positive]) }
+    }
+    for literal in assumptions { program.add_rule(.Disjunction, [], [literal.negated()]) }
+    let answers = answers_by_definition(program, history.externals.len().to_u32() - 1)
+    answers.retain { answer => !has_cycle(history.whole, answer) }
+    answers
+}
+
+priv fn mistake_in_steps(mut t: std.Tape) -> str {
+    let solver = Solver.new()
+    let history = History { whole: clingore.program.Step.new(), externals: [.None], edges: [] }
+    let text = std.bytes.Bytes.new()
+    clingore.aspif.push_header(mut text, true)
+    for number in 0..1 + t.pick(STEPS_MAX) {
+        let step = random_history_step(mut t, mut history, number)
+        clingore.aspif.push_whole_step(mut text, step)
+        assert solver.first_redefined(step) is .None
+        solver.extend(step)
+        let atom_max = history.externals.len().to_u32() - 1
+        for _ in 0..t.pick(3) {
+            let assumptions: Vec<clingore.program.Literal> = []
+            for _ in 0..t.pick(3) { assumptions.push(scoped_literal(mut t, [1], atom_max)) }
+            if t.pick(3) == 0 {
+                interrupt(mut t, mut solver, assumptions)
+                continue
+            }
+            let found = answers_under(mut solver, assumptions, atom_max, 1 + t.pick(100))
+            let wanted = answers_of_history(history, assumptions)
+            if found != wanted { return "$found, not $wanted\n${std.text.from_utf8_lossy(text)}" }
+        }
+    }
+    ""
+}
+
+/// Stops after a few portions, wherever that is.
+priv fn interrupt(mut t: std.Tape, mut solver: Solver, assumptions: [clingore.program.Literal]) {
+    let options = Options.new()
+    options.answers_max = 0
+    solver.begin(move options, assumptions)
+    for _ in 0..t.pick(6) {
+        if solver.advance(1 + t.pick(30)) is .Finished { return }
+    }
+    solver.stop()
+}
+
+test "a program in steps has the answers of the definition after each" (seed: u64) {
+    clingore.testing.assert_holds("steps", seed, 1000, mistake_in_steps)
+}
+
+/// The same rules in another order, with another seed and other portions.
+priv fn mistake_after_shuffling(mut t: std.Tape) -> str {
+    let features = Features { sums: true, cycles: true, disjunctions: true, atom_max: 8, rules_max: 14 }
+    let step = random_step(mut t, features)
+    let shuffled = clingore.program.Step.new()
+    let rules = step.rules.clone()
+    while rules.len() > 0 {
+        let rule = rules[0]
+        let last = rules.len() - 1
+        let place = t.pick(rules.len())
+        rule = rules[place]
+        rules[place] = rules[last]
+        rules.truncate(last)
+        match rule.body {
+            .Every(range) => shuffled.add_rule(rule.kind, step.atoms_of(rule.head), step.literals_of(range))
+            .AtLeast { bound, weighted } => {
+                shuffled.add_sum_rule(rule.kind, step.atoms_of(rule.head), bound, step.weighted_of(weighted))
+            }
+        }
+    }
+    let first = Solver.new()
+    let second = Solver.new()
+    first.extend(step)
+    second.extend(shuffled)
+    let seeded = Options { seed: SEED_HURRIED + t.pick(100), ..Options.new() }
+    seeded.answers_max = 0
+    let plain = Options.new()
+    plain.answers_max = 0
+    let left = answers_of(mut first, move plain, features.atom_max, 1000)
+    let right = answers_of(mut second, move seeded, features.atom_max, 1 + t.pick(50))
+    if left == right { "" } else { text_of(step) }
+}
+
+test "answers do not depend on the order of rules, seed or portions" (seed: u64) {
+    clingore.testing.assert_holds("shuffled", seed, 500, mistake_after_shuffling)
+}

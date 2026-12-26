@@ -1,0 +1,191 @@
+/// Gives constants their values. They may be defined after they were used, so symbols that are read first are replaced later.
+namespace clingore.grounder
+
+/// A value for each constant.
+pub struct Constants {
+    /// Names, as texts.
+    pub names: Vec<u32>
+    pub values: Vec<u32>
+}
+
+/// Chooses the definitions that count, and reports those that contradict each other.
+priv fn effective_definitions(mut program: Program) -> Vec<u64> {
+    let chosen: Vec<u64> = []
+    for index in 0..program.constants.len() {
+        let known: u64 = 0
+        while known < chosen.len() && program.constants[chosen[known]].name != program.constants[index].name { known += 1 }
+        if known == chosen.len() {
+            chosen.push(index)
+            continue
+        }
+        let first_wins = program.constants[chosen[known]].overrides()
+        let second_wins = program.constants[index].overrides()
+        if first_wins == second_wins {
+            let name = std.text.from_utf8_lossy(program.symbols.texts.bytes_of(program.constants[index].name))
+            program.fail_at(program.constants[index].place, "constant `$name` is defined twice")
+        } else if second_wins {
+            chosen[known] = index
+        }
+    }
+    chosen
+}
+
+priv fn ConstantDefinition.overrides(definition: ConstantDefinition) -> bool {
+    definition.is_override || definition.place.source == NOTHING
+}
+
+/// Evaluates all constants, whatever order they depend on each other in.
+pub fn resolve_constants(mut program: Program) -> Constants {
+    let constants = Constants { names: [], values: [] }
+    let waiting = effective_definitions(mut program)
+    while waiting.len() > 0 {
+        let still_waiting: Vec<u64> = []
+        for index in waiting {
+            if program.depends_on(index, waiting) {
+                still_waiting.push(index)
+                continue
+            }
+            let term = program.constants[index].term
+            let replaced = constants.replacements(mut program.symbols)
+            let value = evaluate_constant(mut program, replaced, term)
+            if value == UNDEFINED { program.warn_at(WARN_UNDEFINED_OPERATION, program.constants[index].place, "this constant has no value") }
+            constants.names.push(program.constants[index].name)
+            constants.values.push(value)
+        }
+        if still_waiting.len() == waiting.len() {
+            for index in waiting { program.fail_at(program.constants[index].place, "constants are defined by each other") }
+            break
+        }
+        waiting = move still_waiting
+    }
+    constants
+}
+
+/// Whether the value of a constant needs one of the `others`. Its own name within its definition stands for itself.
+priv fn Program.depends_on(program: Program, index: u64, others: Vec<u64>) -> bool {
+    let definition = program.constants[index]
+    for code in program.codes.of(definition.term) {
+        let .Symbol(symbol) = code else { continue }
+        let names: Vec<u32> = []
+        push_constant_names(program.symbols, symbol, mut names)
+        for other in others {
+            if other != index && names.contains(program.constants[other].name) { return true }
+        }
+    }
+    false
+}
+
+priv fn push_constant_names(symbols: Symbols, symbol: u32, mut names: Vec<u32>) {
+    let pending: Vec<u32> = [symbol]
+    while pending.try_pop() is .Some(next) {
+        if !(symbols.kind(next) is .Function) { continue }
+        let arguments = symbols.arguments_of(next)
+        if arguments.len() == 0 { names.push(symbols.name(next)) }
+        for argument in arguments { pending.push(argument) }
+    }
+}
+
+/// For each term read so far, what it is once constants have their values. Arguments stand before the terms they are in.
+pub fn Constants.replacements(constants: Constants, mut symbols: Symbols) -> Vec<u32> {
+    let replaced: Vec<u32> = []
+    if constants.names.len() == 0 { return replaced }
+    let count = symbols.len()
+    replaced.reserve(count)
+    for index in 0..count {
+        let symbol = symbols.at(index)
+        replaced.push(if symbols.kind(symbol) is .Function { constants.replacement(mut symbols, replaced, symbol) } else { symbol })
+    }
+    replaced
+}
+
+priv fn Constants.replacement(constants: Constants, mut symbols: Symbols, replaced: Vec<u32>, symbol: u32) -> u32 {
+    let name = symbols.name(symbol)
+    let arguments = symbols.arguments_of(symbol).to_vec()
+    if arguments.len() == 0 {
+        for index in 0..constants.names.len() {
+            if constants.names[index] == name { return constants.values[index] }
+        }
+        return symbol
+    }
+    let is_changed = false
+    for argument in mut arguments {
+        let next = replace(replaced, argument)
+        if next == UNDEFINED { return UNDEFINED }
+        is_changed = is_changed || next != argument
+        argument = next
+    }
+    if is_changed { symbols.function(name, symbols.is_negative(symbol), arguments) } else { symbol }
+}
+
+@inline
+pub fn replace(replaced: Vec<u32>, symbol: u32) -> u32 {
+    if replaced.len() == 0 || is_small_number(symbol) || symbol == UNDEFINED { return symbol }
+    replaced[index_of_term(symbol)]
+}
+
+/// Puts the values into every rule and every fact. Facts without a value go away.
+pub fn apply_constants(mut program: Program, constants: Constants) {
+    let replaced = constants.replacements(mut program.symbols)
+    if replaced.len() == 0 { return }
+    for code in mut program.codes.codes {
+        if code is .Symbol(symbol) { code = .Symbol(replace(replaced, symbol)) }
+    }
+    for rule in mut program.rules {
+        for item in mut rule.body {
+            if item is .Theory(theory) {
+                let changed = theory.clone()
+                changed.replace_constants(replaced)
+                item = .Theory(move changed)
+            }
+        }
+        if rule.head is .Theory(theory) {
+            let changed = theory.clone()
+            changed.replace_constants(replaced)
+            rule.head = .Theory(move changed)
+        }
+    }
+    for block in mut program.facts {
+        let arity = program.predicates.signatures[block.predicate.to_u64()].arity.to_u64()
+        let has_undefined = false
+        for cell in mut block.cells {
+            cell = replace(replaced, cell)
+            has_undefined = has_undefined || cell == UNDEFINED
+        }
+        if has_undefined { drop_undefined(mut block, arity) }
+    }
+}
+
+priv fn drop_undefined(mut block: FactBlock, arity: u64) {
+    let kept: Vec<u32> = []
+    let count: u64 = 0
+    for row in 0..block.count {
+        let cells = block.cells.view_of()[row * arity..(row + 1) * arity]
+        if has_word(cells, UNDEFINED) { continue }
+        for cell in cells { kept.push(cell) }
+        count += 1
+    }
+    block.cells = move kept
+    block.count = count
+}
+
+/// A term without variables; what has no value is `UNDEFINED`.
+priv fn evaluate_constant(mut program: Program, replaced: Vec<u32>, term: Term) -> u32 {
+    let stack: Vec<u32> = []
+    for index in term.start..term.end {
+        let code = program.codes.codes[index.to_u64()]
+        let first = stack.len() - code.arity().to_u64()
+        let is_defined = !has_word(stack.view_of()[first..], UNDEFINED)
+        let result = match code {
+            .Symbol(symbol) => replace(replaced, symbol)
+            .Unary(operator) if is_defined => apply_unary(mut program.symbols, operator, stack[first])
+            .Binary(operator) if is_defined => apply(mut program.symbols, operator, stack[first], stack[first + 1])
+            .Function { name, .. } if is_defined => program.symbols.function(name, false, stack.view_of()[first..])
+            // Scripts, and whatever has an operand without a value. The parser lets nothing else into a definition.
+            _ => UNDEFINED
+        }
+        stack.truncate(first)
+        stack.push(result)
+    }
+    assert stack.len() == 1
+    stack[0]
+}

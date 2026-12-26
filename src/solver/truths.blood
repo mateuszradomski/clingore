@@ -1,0 +1,122 @@
+/// The first look at the rules of a step: which atoms are facts, which cannot be derived, which rules never apply. The
+/// search would find out as well, but for constraints that were built for nothing.
+namespace clingore.solver
+
+/// Rules come nearly in the order in which they depend on each other, so that a second pass finds little and a third one
+/// next to nothing. What is left is found by the search.
+priv const PASSES_MAX: u64 = 3
+
+pub struct Truths {
+    /// By atom. `TRUE` only for atoms that are derived, not for those that a constraint demands.
+    pub values: Vec<u8>
+    /// By atom: rules that have it in the head and may apply.
+    pub support_counts: Vec<u32>
+    /// By atom: without a rule it is still not false.
+    pub is_free: Vec<bool>
+    /// By rule.
+    pub is_dead: Vec<bool>
+}
+
+pub fn Truths.find(program: Program, search: Search, step: clingore.program.Step) -> Truths {
+    let count = step.atom_max.to_u64() + 1
+    let truths = Truths {
+        values: Vec.filled(count, OPEN), support_counts: Vec.filled(count, 0u32), is_free: Vec.filled(count, false)
+        is_dead: Vec.filled(step.rules.len(), false)
+    }
+    for rule in step.rules {
+        for atom in step.atoms_of(rule.head) { truths.support_counts[atom.to_u64()] += 1 }
+    }
+    for external in step.externals { truths.is_free[external.atom.to_u64()] = !(external.value is .Released) }
+    for theory_atom in step.theory.atoms { truths.is_free[theory_atom.atom.to_u64()] = true }
+    for atom in 1..count {
+        let literal = program.literals[atom]
+        if truths.support_counts[atom] > 0 {
+            truths.is_free[atom] = false
+        } else if literal != NO_LITERAL {
+            // Atoms of earlier steps: here all that matters is their value.
+            truths.is_free[atom] = true
+            if search.is_fixed_true(literal) { truths.values[atom] = TRUE }
+            if search.is_fixed_false(literal) { truths.values[atom] = FALSE }
+        } else if !truths.is_free[atom] {
+            truths.values[atom] = FALSE
+        }
+    }
+    for _ in 0..PASSES_MAX {
+        if !truths.pass(step) { break }
+    }
+    truths
+}
+
+/// Returns whether there is something new.
+priv fn Truths.pass(mut truths: Truths, step: clingore.program.Step) -> bool {
+    let is_changed = false
+    for index in 0..step.rules.len() {
+        if truths.is_dead[index] { continue }
+        let rule = step.rules[index]
+        let value = truths.body_value(step, rule.body)
+        let heads = step.atoms_of(rule.head)
+        if value == FALSE || truths.is_satisfied(rule, heads) {
+            truths.is_dead[index] = true
+            for atom in heads { is_changed = truths.lose_support(atom) || is_changed }
+        } else if value == TRUE && rule.kind is .Disjunction && is_one_atom(heads) {
+            is_changed = is_changed || truths.values[heads[0].to_u64()] != TRUE
+            truths.values[heads[0].to_u64()] = TRUE
+        }
+    }
+    is_changed
+}
+
+/// Whether the rule says nothing because of a fact in its head.
+pub fn Truths.is_satisfied(truths: Truths, rule: clingore.program.Rule, heads: [u32]) -> bool {
+    if rule.kind is .Choice { return false }
+    for atom in heads {
+        if truths.values[atom.to_u64()] == TRUE { return true }
+    }
+    false
+}
+
+priv fn is_one_atom(heads: [u32]) -> bool {
+    for atom in heads {
+        if atom != heads[0] { return false }
+    }
+    heads.len() > 0
+}
+
+priv fn Truths.lose_support(mut truths: Truths, atom: u32) -> bool {
+    let place = atom.to_u64()
+    assert truths.support_counts[place] > 0
+    truths.support_counts[place] -= 1
+    if truths.support_counts[place] > 0 || truths.values[place] == TRUE { return false }
+    truths.values[place] = FALSE
+    true
+}
+
+@inline
+pub fn Truths.of(truths: Truths, literal: clingore.program.Literal) -> u8 {
+    let value = truths.values[literal.atom().to_u64()]
+    if value == OPEN || !literal.is_negative() { value } else { 3 - value }
+}
+
+priv fn Truths.body_value(truths: Truths, step: clingore.program.Step, body: clingore.program.Body) -> u8 {
+    match body {
+        .Every(range) => {
+            let value = TRUE
+            for literal in step.literals_of(range) {
+                let known = truths.of(literal)
+                if known == FALSE { return FALSE }
+                if known == OPEN { value = OPEN }
+            }
+            value
+        }
+        .AtLeast { bound, weighted } => {
+            let lowest: i64 = 0
+            let highest: i64 = 0
+            for item in step.weighted_of(weighted) {
+                let known = truths.of(item.literal)
+                if known == TRUE { lowest += item.weight.to_i64() }
+                if known != FALSE { highest += item.weight.to_i64() }
+            }
+            if lowest >= bound { TRUE } else if highest < bound { FALSE } else { OPEN }
+        }
+    }
+}

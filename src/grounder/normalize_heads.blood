@@ -1,0 +1,364 @@
+/// Heads in normal form, and the projections behind `not p(_)`.
+namespace clingore.grounder
+
+/// One of the rules that a head with pools and intervals stands for. The goals belong into its body.
+pub struct HeadDraft {
+    pub head: NormalHead
+    pub goals: Vec<Goal>
+}
+
+pub fn normalize_head(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, head: Head,
+) -> Vec<HeadDraft> {
+    match head {
+        .Disjunction(disjuncts) => normalize_disjunction(mut program, mut normal, mut draft, disjuncts)
+        .Aggregate(aggregate) => normalize_choice(mut program, mut normal, mut draft, aggregate)
+        .Theory(theory) => {
+            let heads: Vec<HeadDraft> = []
+            for term in unpool(mut program.codes, theory.atom) {
+                let goals: Vec<Goal> = []
+                let atom = theory_name(mut program, mut draft, mut goals, term)
+                let found = normalize_theory(mut program, mut normal, mut draft, theory, atom, true)
+                heads.push(HeadDraft { head: .Theory(move found), goals: move goals })
+            }
+            heads
+        }
+        _ => normalize_directive(mut program, mut draft, head)
+    }
+}
+
+/// `p(1;2) | q` is `p(1) | q` and `p(2) | q`; the same for intervals.
+priv fn normalize_disjunction(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, disjuncts: Vec<Conditional>,
+) -> Vec<HeadDraft> {
+    let drafts: Vec<DisjunctionDraft> = [DisjunctionDraft { disjuncts: [], goals: [] }]
+    for disjunct in disjuncts {
+        if disjunct.condition.len() == 0 {
+            let options = free_options(mut program, mut normal, mut draft, disjunct.literal, disjuncts.len() == 1)
+            let longer: Vec<DisjunctionDraft> = []
+            for option in options {
+                for known in drafts { longer.push(known.with(option)) }
+            }
+            drafts = move longer
+        } else {
+            let option = conditioned_option(mut program, mut normal, mut draft, disjunct)
+            for known in mut drafts { known = known.with(option) }
+        }
+    }
+    let heads: Vec<HeadDraft> = []
+    for known in drafts {
+        let is_single = known.disjuncts.len() == 1 && known.disjuncts[0].condition.len() == 0 &&
+            known.disjuncts[0].atoms.len() == 1 && known.disjuncts[0].atoms[0].goals.len() == 0
+        let head: NormalHead = if known.disjuncts.len() == 0 && disjuncts.len() == 0 {
+            .Constraint
+        } else if is_single {
+            .Atom(known.disjuncts[0].atoms[0].atom.duplicate())
+        } else if known.disjuncts.len() == 0 {
+            .Constraint
+        } else {
+            .Disjunction(known.disjuncts.clone())
+        }
+        heads.push(HeadDraft { head: move head, goals: known.goals.clone() })
+    }
+    heads
+}
+
+/// Disjuncts that belong together, with what they add to the body.
+priv struct DisjunctionDraft {
+    disjuncts: Vec<Disjunct>
+    goals: Vec<Goal>
+}
+
+priv fn DisjunctionDraft.with(draft: DisjunctionDraft, more: DisjunctionDraft) -> DisjunctionDraft {
+    let disjuncts = draft.disjuncts.clone()
+    let goals = draft.goals.clone()
+    for disjunct in more.disjuncts { disjuncts.push(disjunct.clone()) }
+    for goal in more.goals { goals.push(goal.clone()) }
+    DisjunctionDraft { disjuncts: move disjuncts, goals: move goals }
+}
+
+/// Without a condition, all that pools and intervals stand for has to hold, so each makes rules of its own. An atom without
+/// a value makes none: its arguments are calculated in the body. A literal that derives nothing goes there, too, negated.
+/// If one can never have a value and has others next to it, the rest of the rule is still checked.
+priv fn free_options(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, literal: Literal, is_alone: bool,
+) -> Vec<DisjunctionDraft> {
+    let options: Vec<DisjunctionDraft> = []
+    let .Atom { negation: .None, atom } = literal else {
+        if literal is .Comparison { first, rest, .. } && program.is_any_undefined(first, rest) {
+            options.push(DisjunctionDraft { disjuncts: [], goals: [if is_alone { .Undefined } else { .False }] })
+            return options
+        }
+        for goals in normalize_literal(mut program, mut normal, mut draft, literal.opposite(), false) {
+            let is_dropped = !is_alone && has_undefined(goals)
+            options.push(DisjunctionDraft { disjuncts: [], goals: if is_dropped { [.False] } else { goals.clone() } })
+        }
+        return options
+    }
+    for term in unpool(mut program.codes, atom) {
+        let goals: Vec<Goal> = []
+        if program.is_never_defined(term) {
+            options.push(DisjunctionDraft { disjuncts: [], goals: [if is_alone { .Undefined } else { .False }] })
+            continue
+        }
+        let written = split_atom(mut program, term)
+        for argument in mut written.arguments {
+            argument = without_intervals(mut program.codes, mut draft, mut goals, argument)
+            if !is_alone { argument = without_arithmetic(mut program.codes, mut draft, mut goals, argument, false) }
+        }
+        let atoms: Vec<DerivedAtom> = [DerivedAtom { atom: move written, goals: [] }]
+        options.push(DisjunctionDraft { disjuncts: [Disjunct { atoms: move atoms, condition: [] }], goals: move goals })
+    }
+    options
+}
+
+/// `a(1..2) : c` holds when there is a `c` with both atoms. `not a : c` holds when there is a `c` without it, so no answer
+/// has the body when all of them have it: `not not a : c` there.
+priv fn conditioned_option(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, disjunct: Conditional,
+) -> DisjunctionDraft {
+    let conditions = normalize_condition(mut program, mut normal, mut draft, disjunct.condition)
+    let option = DisjunctionDraft { disjuncts: [], goals: [] }
+    let .Atom { negation: .None, atom } = disjunct.literal else {
+        let alternatives = normalize_literal(mut program, mut normal, mut draft, disjunct.literal.opposite(), false)
+        for condition in conditions {
+            if has_undefined(condition) { continue }
+            option.goals.push(.Conditional(draft.conditionals.len().to_u32()))
+            draft.conditionals.push(NormalConditional { condition: condition.clone(), alternatives: alternatives.clone() })
+        }
+        return option
+    }
+    let atoms: Vec<DerivedAtom> = []
+    for term in unpool(mut program.codes, atom) {
+        if program.is_never_defined(term) { continue }
+        let goals: Vec<Goal> = []
+        let written = split_atom(mut program, term)
+        for argument in mut written.arguments {
+            argument = without_intervals(mut program.codes, mut draft, mut goals, argument)
+        }
+        atoms.push(DerivedAtom { atom: move written, goals: move goals })
+    }
+    for condition in conditions {
+        if has_undefined(condition) { continue }
+        option.disjuncts.push(Disjunct { atoms: atoms.clone(), condition: condition.clone() })
+    }
+    option
+}
+
+/// What holds in the total interpretation when the literal does not.
+pub fn Literal.opposite(literal: Literal) -> Literal {
+    match literal {
+        .Boolean(is_true) => .Boolean(!is_true)
+        .Atom { negation, atom } => .Atom { negation: if negation is .Single { .Double } else { .Single }, atom }
+        .Comparison { negation, first, rest } => {
+            .Comparison { negation: if negation is .Single { .None } else { .Single }, first, rest: rest.clone() }
+        }
+    }
+}
+
+/// Bounds support nothing, so they are a constraint of their own.
+priv fn normalize_choice(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, aggregate: Aggregate,
+) -> Vec<HeadDraft> {
+    let elements: Vec<NormalElement> = []
+    for index in 0..aggregate.elements.len() {
+        push_elements(mut program, mut normal, mut draft, mut elements, aggregate, index, true)
+    }
+    let heads: Vec<HeadDraft> = []
+    // As in clingo, several elements without conditions are a plain choice, whatever their weights.
+    let has_conditions = aggregate.elements.len() < 2 || aggregate.guards.len() > 0
+    for element in aggregate.elements { has_conditions = has_conditions || element.condition.len() > 0 }
+    let derived_by: AggregateFunction = if has_conditions { aggregate.function } else { .Count }
+    let counted: Vec<NormalElement> = []
+    for element in elements { counted.push(with_derived_atom(mut program, mut draft, element)) }
+    let terms: Vec<Term> = []
+    for guard in aggregate.guards { terms.push(guard.term) }
+    for choice in unpool_all(mut program.codes, terms) {
+        let goals: Vec<Goal> = []
+        let guards: Vec<Guard> = []
+        for index in 0..choice.len() {
+            if program.is_never_defined(choice[index]) { goals.push(.Undefined) }
+            let term = without_intervals(mut program.codes, mut draft, mut goals, choice[index])
+            guards.push(Guard { comparator: aggregate.guards[index].comparator, term })
+        }
+        // It keeps the guards, because without a value for them there is no choice either.
+        let choice = NormalAggregate {
+            negation: .None, function: derived_by, is_set: aggregate.is_set, guards: guards.clone()
+            elements: elements.clone(), is_single_choice: aggregate.elements.len() == 1 && aggregate.is_set && guards.len() == 0
+        }
+        heads.push(HeadDraft { head: .Choice(move choice), goals: goals.clone() })
+        if guards.len() == 0 { continue }
+        let bounds = NormalAggregate {
+            negation: .None, function: aggregate.function, is_set: aggregate.is_set, guards: move guards
+            elements: counted.clone()
+        }
+        heads.push(HeadDraft { head: .Bounds(move bounds), goals: move goals })
+    }
+    heads
+}
+
+/// What an element of a head counts as, once its atom is derived.
+priv fn with_derived_atom(mut program: Program, mut draft: Draft, element: NormalElement) -> NormalElement {
+    let goals = element.goals.clone()
+    if element.atom is .Some(atom) {
+        let pattern = pattern_atom(mut program, mut draft, mut goals, atom)
+        goals.push(.Atom { negation: .None, atom: move pattern, is_silent: false })
+    }
+    NormalElement { tuple: element.tuple.clone(), goals: move goals }
+}
+
+/// All terms of a directive, unpooled together.
+priv fn normalize_directive(mut program: Program, mut draft: Draft, head: Head) -> Vec<HeadDraft> {
+    let terms: Vec<Term> = match head {
+        .Show(term) => [term]
+        .External { atom, value } => [atom, value]
+        .Edge { source, target } => [source, target]
+        .Heuristic { atom, value, priority, modifier } => [atom, value, priority, modifier]
+        .Project(atom) => [atom]
+        .Minimize { weight, priority, tuple } => {
+            let all: Vec<Term> = [weight, priority]
+            for term in tuple { all.push(term) }
+            move all
+        }
+        _ => []
+    }
+    assert terms.len() > 0
+    let heads: Vec<HeadDraft> = []
+    for choice in unpool_all(mut program.codes, terms) {
+        let goals: Vec<Goal> = []
+        let plain: Vec<Term> = []
+        for term in choice {
+            if program.is_never_defined(term) { goals.push(.Undefined) }
+            plain.push(without_intervals(mut program.codes, mut draft, mut goals, term))
+        }
+        let normal_head: NormalHead = match head {
+            .Show(_) => .Show(plain[0])
+            .External { .. } => .External { atom: split_atom(mut program, plain[0]), value: plain[1] }
+            .Edge { .. } => .Edge { source: plain[0], target: plain[1] }
+            .Minimize { .. } => .Minimize { weight: plain[0], priority: plain[1], tuple: plain.slice(2, plain.len()) }
+            .Heuristic { .. } => {
+                let atom = silent_atom(mut program, mut draft, mut goals, plain[0])
+                .Heuristic { atom: move atom, value: plain[1], priority: plain[2], modifier: plain[3] }
+            }
+            _ => .Project(silent_atom(mut program, mut draft, mut goals, plain[0]))
+        }
+        heads.push(HeadDraft { head: move normal_head, goals: move goals })
+    }
+    heads
+}
+
+/// These directives say something about atoms that may hold, so they look for them, but do not depend on them.
+priv fn silent_atom(mut program: Program, mut draft: Draft, mut goals: Vec<Goal>, term: Term) -> NormalAtom {
+    let split = split_atom(mut program, term)
+    let atom = pattern_atom(mut program, mut draft, mut goals, split)
+    goals.push(.Atom { negation: .None, atom: atom.duplicate(), is_silent: true })
+    atom
+}
+
+/// `not p(X,_)` says that there is no `p(X,..)` at all, so it needs the projection.
+/// clingo has none for `not -p(X,_)` and rejects it: the `_` is an unsafe variable.
+pub fn project_atom(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, mut goals: Vec<Goal>, atom: NormalAtom,
+) -> NormalAtom {
+    let is_negative = program.predicates.signatures[atom.predicate.to_u64()].is_negative
+    let plain = if is_negative { atom.duplicate() } else { projected(mut program, mut normal, draft.place, atom) }
+    for argument in mut plain.arguments { argument = without_intervals(mut program.codes, mut draft, mut goals, argument) }
+    plain
+}
+
+/// An atom without `_`: a predicate of its own holds what is left of the original one without them.
+pub fn projected(
+    mut program: Program, mut normal: Vec<NormalRule>, place: Place, atom: NormalAtom,
+) -> NormalAtom {
+    let has_hole = false
+    for argument in atom.arguments { has_hole = has_hole || is_projected(program.codes, argument) }
+    if !has_hole { return atom.duplicate() }
+    let inner = Draft { projects: false, variables: [], place, aggregates: [], conditionals: [], theories: [] }
+    let kept: Vec<Term> = []
+    let name = std.bytes.Bytes.new()
+    name.push_str("#projected ${atom.predicate}")
+    let patterns: Vec<Term> = []
+    for argument in atom.arguments { patterns.push(hole_pattern(mut program.codes, mut kept, mut name, argument)) }
+    for _ in kept { inner.variables.push(NOTHING) }
+    let nothing: Vec<Goal> = []
+    for pattern in mut patterns { pattern = without_intervals(mut program.codes, mut inner, mut nothing, pattern) }
+    assert nothing.len() == 0
+    let text = program.symbols.texts.intern(name.view_of())
+    let signature = Signature { name: text, arity: kept.len().to_u32(), is_negative: false }
+    let is_known = program.predicates.find(signature) != NOTHING
+    let predicate = program.predicates.intern(signature)
+    if !is_known {
+        let variables: Vec<Term> = []
+        for index in 0..kept.len() { variables.push(program.codes.single(.Variable(index.to_u32()))) }
+        normal.push(NormalRule {
+            head: .Atom(NormalAtom { predicate, arguments: move variables })
+            goals: [.Atom { negation: .None, atom: NormalAtom { predicate: atom.predicate, arguments: move patterns }, is_silent: false }]
+            aggregates: [], conditionals: [], theories: [], variables: inner.variables.clone(), parameter_count: 0
+            shared: [], moved: [], part: NOTHING, place
+        })
+    }
+    NormalAtom { predicate, arguments: move kept }
+}
+
+/// An `_` within arithmetic is an unsafe variable instead.
+priv fn is_projected(codes: Codes, term: Term) -> bool {
+    let has_hole = false
+    for code in codes.of(term) {
+        if code is .Anonymous { has_hole = true }
+        if !(code is .Anonymous | .Symbol(_) | .Variable(_) | .Function { .. }) { return false }
+    }
+    has_hole
+}
+
+/// The argument with its largest parts without `_` replaced by variables 0, 1, .., which `kept` lists.
+priv fn hole_pattern(
+    mut codes: Codes, mut kept: Vec<Term>, mut name: std.bytes.Bytes, term: Term,
+) -> Term {
+    let start = codes.mark()
+    // Parts from the right to the left would come in the wrong order, so each code is asked for its own range first.
+    let holes: Vec<bool> = []
+    let ranges: Vec<Term> = []
+    let stack: Vec<u64> = []
+    for index in term.start..term.end {
+        let code = codes.codes[index.to_u64()]
+        let first = stack.len() - code.arity().to_u64()
+        let is_hole = code is .Anonymous
+        let range = Term { start: index, end: index + 1 }
+        for operand in stack[first..] {
+            is_hole = is_hole || holes[operand]
+            range.start = std.num.min(range.start, ranges[operand].start)
+        }
+        stack.truncate(first)
+        stack.push(holes.len())
+        holes.push(is_hole)
+        ranges.push(range)
+    }
+    let pattern: Vec<Code> = []
+    let at: u64 = 0
+    while at < holes.len() {
+        // The largest part without a hole that begins here.
+        let largest: u64 = std.u64.MAX
+        for candidate in at..holes.len() {
+            if ranges[candidate].start == term.start + at.to_u32() && !holes[candidate] { largest = candidate }
+        }
+        if largest != std.u64.MAX {
+            pattern.push(.Variable(kept.len().to_u32()))
+            name.push_str(" .")
+            kept.push(ranges[largest])
+            at = largest + 1
+            continue
+        }
+        let code = codes.codes[term.start.to_u64() + at]
+        pattern.push(code)
+        if code is .Function { name: function, arity } { name.push_str(" $function/$arity") } else { name.push_str(" _") }
+        at += 1
+    }
+    for code in pattern { codes.codes.push(code) }
+    codes.term_since(start)
+}
+
+priv fn Program.is_any_undefined(program: Program, first: Term, rest: Vec<Guard>) -> bool {
+    let is_undefined = program.is_never_defined(first)
+    for guard in rest { is_undefined = is_undefined || program.is_never_defined(guard.term) }
+    is_undefined
+}

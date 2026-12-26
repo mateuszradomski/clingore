@@ -1,0 +1,223 @@
+/// The output against that of clingo 5.8.0. `tests/run/output_cases.py` asked it: each case is a command line, the
+/// answers in clingo's order, and what clingo printed. Here a script plays the solver, so only the runner is tested.
+namespace clingore.run
+
+@derive(Copy, Eq)
+priv enum ScriptPhase { Loading, Searching, Finished }
+
+priv struct ScriptedAnswer {
+    is_optimal: bool
+    open_count: u64
+    outputs: Vec<u32>
+    costs: Vec<i64>
+}
+
+priv struct ScriptedCall {
+    answers: Vec<ScriptedAnswer>
+    is_exhausted: bool = false
+    is_optimum: bool = false
+}
+
+/// Says what it was told to say.
+struct Script {
+    calls: Vec<ScriptedCall>
+    call_index: u64 = 0
+    /// Of the answers of this call that were given.
+    given_count: u64 = 0
+    phase: ScriptPhase = .Loading
+    is_stopped: bool = false
+    /// How many portions pass before each event.
+    pause: u64 = 0
+    waited: u64 = 0
+}
+
+priv fn answer_of(script: Script) -> ScriptedAnswer {
+    assert script.phase is .Searching
+    script.calls[script.call_index].answers[script.given_count - 1].clone()
+}
+
+impl Search for Script {
+    fn first_redefined(search: Self, step: clingore.program.Step) -> Option<u32> { .None }
+    fn extend(mut search: Self, step: clingore.program.Step) {
+        assert !(search.phase is .Searching)
+        if search.phase is .Finished { search.call_index += 1 }
+        search.phase = .Loading
+    }
+    fn begin(mut search: Self, move options: clingore.solver.Options, assumptions: [clingore.program.Literal]) {
+        assert search.phase is .Loading
+        search.phase = .Searching
+        search.given_count = 0
+    }
+    fn advance(mut search: Self, work_max: u64) -> clingore.solver.Event {
+        assert search.phase is .Searching
+        assert work_max > 0
+        if search.waited < search.pause {
+            search.waited += 1
+            return .Working
+        }
+        search.waited = 0
+        if search.given_count == search.calls[search.call_index].answers.len() {
+            search.phase = .Finished
+            return .Finished
+        }
+        search.given_count += 1
+        .Answer
+    }
+    fn stop(mut search: Self) {
+        assert search.phase is .Searching
+        search.phase = .Finished
+        search.is_stopped = true
+    }
+    fn summary(search: Self) -> clingore.solver.Summary {
+        assert search.phase is .Finished
+        let is_exhausted = search.calls[search.call_index].is_exhausted
+        let is_optimum = search.calls[search.call_index].is_optimum
+        let reason: clingore.solver.Reason = if search.is_stopped {
+            .Stopped
+        } else {
+            if is_exhausted { .Exhausted } else { .Enough }
+        }
+        clingore.solver.Summary {
+            reason, answer_count: search.given_count, optimal_count: 0, is_optimum: is_optimum && !search.is_stopped
+        }
+    }
+    fn statistics(search: Self) -> clingore.solver.Statistics { clingore.solver.Statistics {} }
+    fn collect_outputs(search: Self, mut outputs: Vec<u32>) {
+        outputs.clear()
+        for output in answer_of(search).outputs { outputs.push(output) }
+    }
+    fn collect_costs(search: Self, mut costs: Vec<i64>) {
+        costs.clear()
+        for cost in answer_of(search).costs { costs.push(cost) }
+    }
+    fn open_consequence_count(search: Self) -> u64 { answer_of(search).open_count }
+    fn is_optimal_answer(search: Self) -> bool { answer_of(search).is_optimal }
+}
+
+priv struct Case {
+    words: Vec<str>
+    calls: Vec<ScriptedCall>
+    /// What the outputs are called, by their number.
+    names: Vec<str>
+    has_objective: bool = false
+    code: u64 = 0
+    expected: std.bytes.Bytes
+}
+
+priv fn parse_answer(mut case: Case, fields: Vec<str>) -> ScriptedAnswer fails { std.Malformed, std.Overflow } {
+    let costs: Vec<i64> = []
+    for cost in fields[3].split(" ") { if !cost.is_empty() { costs.push(std.num.parse_i64(cost)?) } }
+    if costs.len() > 0 { case.has_objective = true }
+    let outputs: Vec<u32> = []
+    for name in fields[4..] {
+        if !case.names.contains(name) { case.names.push(name.clone()) }
+        for index in 0..case.names.len() { if case.names[index] == name { outputs.push(index.to_u32()) } }
+    }
+    ScriptedAnswer { is_optimal: fields[1] == "1", open_count: std.num.parse_u64(fields[2])?, outputs, costs }
+}
+
+priv fn parse_cases(text: str) -> Vec<Case> fails { std.Malformed, std.Overflow } {
+    let cases: Vec<Case> = []
+    for line in text.lines() {
+        if line.starts_with("|") {
+            let case = cases.len() - 1
+            if cases[case].expected.len() > 0 { cases[case].expected.push_byte('\n') }
+            cases[case].expected.push_str(line[1..])
+            // An empty first line would be lost.
+            if line == "|" && cases[case].expected.is_empty() { cases[case].expected.push_byte('\0') }
+            continue
+        }
+        let fields = line.split("\t")
+        if fields[0] == "case" {
+            let words: Vec<str> = []
+            for word in fields[1].split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+            cases.push(Case { words, calls: [], names: [], expected: std.bytes.Bytes.new() })
+            continue
+        }
+        let index = cases.len() - 1
+        match fields[0] {
+            "call" => cases[index].calls.push(ScriptedCall { answers: [] })
+            "answer" => {
+                let answer = parse_answer(mut cases[index], fields)?
+                let call = cases[index].calls.len() - 1
+                cases[index].calls[call].answers.push(move answer)
+            }
+            "end" => {
+                let call = cases[index].calls.len() - 1
+                cases[index].calls[call].is_exhausted = fields[1] == "no"
+                cases[index].calls[call].is_optimum = fields[2] == "yes"
+            }
+            _ => {
+                assert fields[0] == "exit"
+                cases[index].code = std.num.parse_u64(fields[1])?
+            }
+        }
+    }
+    cases
+}
+
+/// The first step has all outputs; the others only end a call.
+priv fn first_step(names: Vec<str>, has_objective: bool) -> clingore.program.Step {
+    let step = clingore.program.Step.new()
+    for name in names {
+        let text = step.add_text(name)
+        step.add_output(.Text(text), [])
+    }
+    if has_objective { step.add_objective(0, []) }
+    step
+}
+
+priv fn request_of(words: Vec<str>) -> Request fails { UsageError } {
+    let .Run(request) = parse_command(words)? else { fail UsageError { message: "nothing to run" } }
+    request.clone()
+}
+
+priv fn play(request: Request, move script: Script, names: Vec<str>, has_objective: bool) -> u8
+    needs { std.sys.Stdio, std.sys.Clock, Machine } fails { std.sys.IoError } {
+    let call_count = script.calls.len()
+    let session = Session.new(request.clone(), move script, std.sys.Clock.now())
+    session.printer.begin(request.paths)
+    let step = first_step(names, has_objective)
+    for _ in 0..call_count {
+        if !session.can_go_on() { break }
+        session.solve(step) { symbol, mut out => push_no_symbol(symbol, mut out) }?
+        step.clear()
+    }
+    session.finish(false)?
+}
+
+/// The first difference, or "".
+priv fn differences_in(path: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, UsageError } {
+    let differences = ""
+    let different_count: u64 = 0
+    let cases = parse_cases(std.sys.Fs.read_text(path)?)?
+    for case in cases {
+        std.sys.Stdio.Capture.clear_stdout()
+        let script = Script { calls: case.calls.clone() }
+        let request = request_of(case.words)?
+        let code = provide { std.sys.Clock.Fixed, Machine.Alone } {
+            play(request, move script, case.names, case.has_objective)?
+        }
+        let expected = std.text.from_utf8_lossy(case.expected).replace("\0", "").replace("SOLVER", solver_name())
+        let command = std.text.join(case.words, " ")
+        let actual = std.sys.Stdio.Capture.stdout_text()?
+        if actual == expected && code.to_u64() == case.code { continue }
+        if differences.is_empty() { differences = "$command\nexpected ${case.code}:\n$expected\nactual $code:\n$actual" }
+        different_count += 1
+    }
+    if different_count > 0 { differences = "$different_count of ${cases.len()} differ: $differences" }
+    assert cases.len() > 100
+    differences
+}
+
+test "the output is that of clingo" {
+    provide { std.sys.Host } {
+        // All of `output_cases.py`, for whoever changes the output.
+        let all = std.sys.Env.var("CLINGORE_OUTPUT_CASES")
+        provide { std.sys.Stdio.Capture } {
+            assert differences_in("tests/run/output_cases.txt")? == ""
+            if all is .Some(path) { assert differences_in(path)? == "" }
+        }
+    }
+}

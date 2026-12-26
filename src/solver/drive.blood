@@ -1,0 +1,214 @@
+/// The main loop: propagate, learn from a conflict or decide, until everything has a value.
+namespace clingore.solver
+
+/// The rules of a step, as constraints of the search.
+pub fn Solver.add_rules(mut solver: Solver, step: clingore.program.Step) {
+    let truths = Truths.find(solver.program, solver.search, step)
+    let atom_count = step.atom_max.to_u64() + 1
+    let completion = Completion.new(RuleSet.build(truths, step), atom_count)
+    completion.assign_literals(mut solver.program, mut solver.search, truths)
+    solver.program.close_atoms(step)
+    completion.mark_used()
+    completion.emit(solver.program, mut solver.search)
+    let components = Components.find(completion.set, atom_count)
+    let checks = solver.founded.add_components(completion.set, components, solver.program, mut solver.search)
+    for check in move checks { solver.checks.push(move check) }
+}
+
+/// Goes on until something happens or the work is used up.
+pub fn Solver.run(mut solver: Solver, work_end: u64) -> Event {
+    let is_possible = !solver.has_answer || solver.leave_answer()
+    while true {
+        if !is_possible || solver.search.is_contradictory {
+            if solver.exhaust() is .Some(event) { return event }
+            is_possible = true
+        }
+        if solver.is_enough {
+            solver.summary.reason = .Enough
+            solver.finish()
+            return .Finished
+        }
+        if !solver.propagate() {
+            is_possible = solver.learn()
+            continue
+        }
+        if solver.search.level() == 0 { solver.simplify() }
+        if solver.search.work >= work_end { return .Working }
+        if solver.pace.wants_restart() { solver.restart() }
+        if solver.stage is .Improving {
+            if solver.cores.wants_turn(solver.search.work) {
+                solver.take_turn()
+                continue
+            }
+            if solver.cores.is_active && solver.cores.wants_sums(solver.search.work) {
+                solver.prepare_cores()
+                continue
+            }
+        }
+        if solver.pace.wants_reduction() {
+            solver.pace.note_reduction()
+            solver.search.reduce()
+            if solver.floor is .None {
+                solver.search.backtrack(0)
+                solver.search.vivify(mut solver.vivify_work)
+                continue
+            }
+        }
+        if !solver.advice.is_empty() { solver.advice.update(mut solver.search) }
+        if solver.cores.is_active && solver.search.level().to_u64() == solver.assumptions.len() {
+            is_possible = solver.cores.assume(mut solver.search) || solver.take_core()
+            continue
+        }
+        match solver.search.decide_next(solver.assumptions, solver.advice) {
+            .Decided => {}
+            .Refuted => is_possible = false
+            .Complete => match solver.check_minimality(work_end) {
+                .Working => return .Working
+                .Minimal => return solver.accept_answer()
+                .Refuted => is_possible = solver.learn()
+            }
+        }
+    }
+    .Working
+}
+
+/// Drops what new facts have made superfluous, when that costs less than the search since the last time.
+priv fn Solver.simplify(mut solver: Solver) {
+    if solver.search.trail_length == solver.simplified_length { return }
+    if solver.search.work < solver.simplified_work + solver.search.arena.len() { return }
+    solver.search.simplify()
+    solver.simplified_length = solver.search.trail_length
+    solver.simplified_work = solver.search.work
+}
+
+/// Clauses and sums first, because they are cheap and may make the rest needless.
+pub fn Solver.propagate(mut solver: Solver) -> bool {
+    while true {
+        if !solver.search.propagate() { return false }
+        if solver.search.trail_length_min < solver.search.trail_length {
+            solver.founded.rewind(solver.search.trail_length_min)
+            solver.acyclic.rewind(solver.search.trail_length_min)
+            solver.advice.rewind(mut solver.search, solver.search.trail_length_min)
+            solver.search.trail_length_min = std.u64.MAX
+        }
+        if !solver.founded.propagate(mut solver.search) { return false }
+        if !solver.search.is_settled() { continue }
+        if !solver.acyclic.propagate(mut solver.search) { return false }
+        if solver.search.is_settled() { return true }
+    }
+    true
+}
+
+/// Whether nothing in the total assignment supports only itself, as far as sources could not tell.
+priv fn Solver.check_minimality(mut solver: Solver, work_end: u64) -> Verdict {
+    while solver.check_index < solver.checks.len() {
+        let verdict = solver.checks[solver.check_index].run(mut solver.search, work_end)
+        if verdict is .Working { return .Working }
+        if verdict is .Refuted {
+            solver.check_index = 0
+            return .Refuted
+        }
+        solver.check_index += 1
+    }
+    solver.check_index = 0
+    .Minimal
+}
+
+@derive(Copy, Eq)
+pub enum Decision {
+    Decided
+    /// An assumption is false.
+    Refuted
+    /// Everything has a value.
+    Complete
+}
+
+/// The next decision; the assumptions come first, on one level each.
+pub fn Search.decide_next(mut search: Search, assumptions: [u32], advice: Advice) -> Decision {
+    while search.level().to_u64() < assumptions.len() {
+        let literal = assumptions[search.level().to_u64()]
+        if search.is_false(literal) { return .Refuted }
+        if search.is_open(literal) {
+            search.decide(literal)
+            return .Decided
+        }
+        search.open_level()
+        if search.level().to_u64() == assumptions.len() { return .Decided }
+    }
+    while search.order.take() is .Some(variable) {
+        if !search.is_open(variable * 2) { continue }
+        search.statistics.decision_count += 1
+        search.decide(advice.phase(variable, search.phases[variable.to_u64()]))
+        return .Decided
+    }
+    assert search.trail_length == search.variable_count()
+    .Complete
+}
+
+/// The level that the search must not go under.
+pub fn Solver.lowest_level(solver: Solver) -> u32 { solver.floor ?? 0 }
+
+/// The level on which nothing but what is assumed has been decided.
+priv fn Solver.top_level(solver: Solver) -> u32 {
+    solver.assumptions.len().to_u32() + (if solver.cores.is_active { 1 } else { 0 })
+}
+
+/// Once in a while all decisions prefer the other side, because the last values may keep the search in a region without
+/// answers: false, then what it has learnt since, then true, and so on.
+priv fn Solver.rephase(mut solver: Solver) {
+    let round = solver.pace.turn_count % 4
+    if round % 2 == 0 { return }
+    let sign: u32 = if round == 1 { 1 } else { 0 }
+    for variable in 0..solver.search.phases.len() { solver.search.phases[variable] = variable.to_u32() * 2 + sign }
+    if solver.stage is .Improving { solver.objective.prefer_cheap(mut solver.search) }
+}
+
+priv fn Solver.restart(mut solver: Solver) {
+    let has_turned = solver.pace.note_restart(solver.search.work)
+    solver.search.statistics.restart_count += 1
+    let level = std.num.max(solver.lowest_level(), solver.top_level())
+    if has_turned {
+        solver.search.backtrack(level)
+        solver.rephase()
+    } else {
+        solver.search.backtrack(solver.search.repeated_level(level))
+    }
+}
+
+/// The search would take the same decisions again up to this level, so a restart can leave them (van der Tak, Ramos & Heule
+/// 2011).
+priv fn Search.repeated_level(mut search: Search, level_min: u32) -> u32 {
+    while search.order.first() is .Some(variable) {
+        if search.is_open(variable * 2) { break }
+        let _ = search.order.take()
+    }
+    let level = level_min
+    let next = search.order.first()
+    while level < search.level() {
+        let .Some(decision) = search.decision_of(level + 1) else { break }
+        let .Some(variable) = next else { break }
+        if search.order.comes_before(variable, decision >> 1) { break }
+        level += 1
+    }
+    level
+}
+
+/// After a conflict: learns a clause and goes back to where it says something new. False if there is nothing left to search.
+priv fn Solver.learn(mut solver: Solver) -> bool {
+    let level: u32 = 0
+    for literal in solver.search.conflict { level = std.num.max(level, solver.search.level_of(literal)) }
+    if solver.cores.is_active && level.to_u64() == solver.assumptions.len() + 1 { return solver.take_core() }
+    if solver.floor is .Some(floor) {
+        if level <= floor { return solver.retreat() }
+    }
+    if level == 0 {
+        solver.search.is_contradictory = true
+        return false
+    }
+    solver.search.backtrack(level)
+    solver.search.learn(solver.lowest_level())
+    solver.pace.note_conflict(solver.search.analysis.lbd)
+    if !solver.advice.is_empty() { solver.advice.raise_factors(mut solver.search) }
+    if solver.search.analysis.clause.len() == 1 { solver.units.push(solver.search.analysis.clause[0]) }
+    true
+}

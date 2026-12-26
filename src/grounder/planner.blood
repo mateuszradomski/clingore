@@ -1,0 +1,258 @@
+/// Orders the goals of a rule so that each finds its inputs bound, and turns them into a `Plan`. What cannot be ordered is
+/// unsafe, so checking a program and planning it are the same code.
+namespace clingore.grounder
+
+pub struct Planner {
+    pub plan: Plan
+    /// For each variable of the rule, whether its register has a value at this point.
+    pub bound: Vec<bool>
+    /// How often each variable occurs in the rule. What occurs once need not be loaded.
+    pub uses: Vec<u32>
+    /// Guards `=` of aggregates that give their variable its value, instead of testing it.
+    pub assignments: Vec<Assignment>
+    /// Where the values stand that aggregates are compared with, in the order of their guards.
+    pub guards: Vec<GuardValue>
+    pub range_tests: Vec<RangeTest>
+}
+
+/// The variable has to lie between two registers.
+@derive(Copy)
+pub struct RangeTest {
+    pub variable: u32
+    pub low: u32
+    pub high: u32
+}
+
+@derive(Copy)
+pub struct GuardValue {
+    /// Of the rule's goals.
+    pub goal: u32
+    pub register: u32
+}
+
+@derive(Copy, Eq)
+pub struct Assignment {
+    /// Of the rule's goals.
+    pub goal: u32
+    /// Of the aggregate's guards.
+    pub guard: u32
+}
+
+pub fn Planner.new(variable_count: u64) -> Planner {
+    Planner {
+        plan: Plan.new(variable_count.to_u32()), bound: Vec.filled<bool>(variable_count, false)
+        uses: Vec.filled<u32>(variable_count, 2), assignments: [], guards: [], range_tests: []
+    }
+}
+
+pub fn Planner.is_bound(planner: Planner, codes: Codes, term: Term) -> bool {
+    for code in codes.of(term) {
+        if code is .Variable(variable) && !planner.bound[variable.to_u64()] { return false }
+    }
+    true
+}
+
+/// `factor * variable + offset`
+@derive(Copy)
+pub struct Linear {
+    pub variable: u32 = NOTHING
+    pub factor: i32 = 0
+    pub offset: i32 = 0
+}
+
+/// Only with a single occurrence of a single variable, and only numbers besides it.
+@overflow(wrap)
+pub fn linear_form(codes: Codes, symbols: Symbols, term: Term) -> Option<Linear> {
+    let stack: Vec<Linear> = []
+    for code in codes.of(term) {
+        let first = stack.len() - std.num.min(code.arity().to_u64(), stack.len())
+        let result = match code {
+            .Symbol(symbol) => {
+                let .Some(offset) = symbols.number_of(symbol) else { return .None }
+                Linear { offset }
+            }
+            .Variable(variable) => Linear { variable, factor: 1 }
+            .Unary(operator) => {
+                if !(operator is .Negate) { return .None }
+                let operand = stack[first]
+                Linear { variable: operand.variable, factor: -operand.factor, offset: -operand.offset }
+            }
+            .Binary(operator) => {
+                let .Some(combined) = combine_linear(operator, stack[first], stack[first + 1]) else { return .None }
+                combined
+            }
+            _ => return .None
+        }
+        stack.truncate(first)
+        stack.push(result)
+    }
+    assert stack.len() == 1
+    if stack[0].variable == NOTHING || stack[0].factor == 0 { .None } else { .Some(stack[0]) }
+}
+
+@overflow(wrap)
+priv fn combine_linear(operator: Operator, left: Linear, right: Linear) -> Option<Linear> {
+    if left.variable != NOTHING && right.variable != NOTHING { return .None }
+    let variable = if left.variable != NOTHING { left.variable } else { right.variable }
+    match operator {
+        .Add => .Some(Linear { variable, factor: left.factor + right.factor, offset: left.offset + right.offset })
+        .Subtract => .Some(Linear { variable, factor: left.factor - right.factor, offset: left.offset - right.offset })
+        // One of the factors is 0 in each.
+        .Multiply => .Some(Linear {
+            variable, factor: left.factor * right.offset + right.factor * left.offset, offset: left.offset * right.offset
+        })
+        _ => {
+            if variable != NOTHING { return .None }
+            let .Some(offset) = calculate(operator, left.offset, right.offset) else { return .None }
+            .Some(Linear { offset })
+        }
+    }
+}
+
+/// Whether a value can be matched against the term, which binds the variables in it.
+pub fn Planner.can_match(planner: Planner, codes: Codes, symbols: Symbols, term: Term) -> bool {
+    let pending: Vec<Term> = [term]
+    while pending.try_pop() is .Some(next) {
+        if planner.is_bound(codes, next) { continue }
+        match codes.top(next) {
+            .Variable(_) => ()
+            .Function { .. } => {
+                for operand in codes.operands(next) { pending.push(operand) }
+            }
+            .Unary(operator) if operator is .Negate => pending.push(codes.operands(next)[0])
+            _ => {
+                if linear_form(codes, symbols, next) is .None { return false }
+            }
+        }
+    }
+    true
+}
+
+/// The register that holds the value of a term whose variables are bound.
+pub fn Planner.value(mut planner: Planner, codes: Codes, term: Term) -> u32 {
+    let stack: Vec<u32> = []
+    for code in codes.of(term) {
+        let first = stack.len() - code.arity().to_u64()
+        let result = match code {
+            .Symbol(symbol) => {
+                if symbol == UNDEFINED { planner.plan.add(.Undefined) }
+                planner.plan.constant(symbol)
+            }
+            .Variable(variable) => {
+                assert planner.bound[variable.to_u64()]
+                variable
+            }
+            _ => planner.calculated(code, stack.view_of()[first..].to_vec())
+        }
+        stack.truncate(first)
+        stack.push(result)
+    }
+    assert stack.len() == 1
+    stack[0]
+}
+
+priv fn Planner.calculated(mut planner: Planner, code: Code, operands: Vec<u32>) -> u32 {
+    let target = planner.plan.fresh()
+    match code {
+        .Unary(operator) => planner.plan.add(.CalculateUnary { operator, operand: operands[0], target })
+        .Binary(operator) => planner.plan.add(.Calculate { operator, left: operands[0], right: operands[1], target })
+        .Function { name, .. } => {
+            let arguments = planner.plan.add_list(operands)
+            planner.plan.add(.Build { name, arguments, target })
+        }
+        _ => {
+            // Pools, intervals and `_` are gone since the rule was normalized.
+            assert code is .Script { .. }
+            planner.plan.add(.Undefined)
+        }
+    }
+    target
+}
+
+/// Compares the value of a register with a term, and binds what is open in it.
+pub fn Planner.match_term(mut planner: Planner, codes: Codes, symbols: Symbols, term: Term, register: u32) {
+    let pending: Vec<(Term, u32)> = [(term, register)]
+    while pending.try_pop() is .Some((next, source)) {
+        if planner.is_bound(codes, next) {
+            let value = planner.value(codes, next)
+            planner.plan.add(.Same { left: source, right: value })
+            continue
+        }
+        match codes.top(next) {
+            .Variable(variable) => {
+                planner.plan.add(.Copy { source, target: variable })
+                planner.bound[variable.to_u64()] = true
+            }
+            .Function { name, arity } => {
+                let operands = codes.operands(next)
+                let loads: Vec<Load> = []
+                for index in 0..operands.len() { planner.load(codes, mut loads, mut pending, operands[index], index.to_u32()) }
+                let span = planner.plan.add_loads(loads)
+                planner.plan.add(.Unpack { source, name, loads: span, arity })
+            }
+            .Unary(_) => {
+                let target = planner.plan.fresh()
+                planner.plan.add(.Unnegate { source, target })
+                pending.push((codes.operands(next)[0], target))
+            }
+            _ => {
+                let .Some(linear) = linear_form(codes, symbols, next) else {
+                    assert false
+                    return
+                }
+                planner.plan.add(.Solve { source, target: linear.variable, factor: linear.factor, offset: linear.offset })
+                planner.bound[linear.variable.to_u64()] = true
+            }
+        }
+    }
+}
+
+/// How one column of a row, or one argument, gets to where the pattern wants it. Patterns within go to `pending`.
+priv fn Planner.load(
+    mut planner: Planner, codes: Codes, mut loads: Vec<Load>, mut pending: Vec<(Term, u32)>, term: Term, column: u32,
+) {
+    if codes.top(term) is .Variable(variable) {
+        let is_check = planner.bound[variable.to_u64()]
+        planner.bound[variable.to_u64()] = true
+        if is_check || planner.uses[variable.to_u64()] > 1 { loads.push(Load { column, register: variable, is_check }) }
+        return
+    }
+    let register = planner.plan.fresh()
+    loads.push(Load { column, register, is_check: false })
+    pending.push((term, register))
+}
+
+/// Finds rows for an atom. Arguments whose values are known choose among them. Answers which operation has the row.
+pub fn Planner.join(
+    mut planner: Planner, codes: Codes, symbols: Symbols, mut relation: Relation, atom: NormalAtom, rows: Rows,
+) -> u32 {
+    let columns: Vec<u32> = []
+    let keys: Vec<u32> = []
+    for column in 0..atom.arguments.len() {
+        if !planner.is_bound(codes, atom.arguments[column]) { continue }
+        columns.push(column.to_u32())
+        keys.push(planner.value(codes, atom.arguments[column]))
+    }
+    let key_span = planner.plan.add_list(keys)
+    if keys.len() == atom.arguments.len() {
+        planner.plan.add(.Lookup { relation: atom.predicate, rows, keys: key_span })
+        return planner.plan.operations.len().to_u32() - 1
+    }
+    let loads: Vec<Load> = []
+    let pending: Vec<(Term, u32)> = []
+    for column in 0..atom.arguments.len() {
+        if columns.contains(column.to_u32()) { continue }
+        planner.load(codes, mut loads, mut pending, atom.arguments[column], column.to_u32())
+    }
+    let load_span = planner.plan.add_loads(loads)
+    let is_once = loads.len() == 0
+    if keys.len() == 0 {
+        planner.plan.add(.Scan { relation: atom.predicate, rows, loads: load_span, is_once })
+    } else {
+        let index = relation.index_on(columns)
+        planner.plan.add(.Probe { relation: atom.predicate, index, rows, keys: key_span, loads: load_span, is_once })
+    }
+    let joined = planner.plan.operations.len().to_u32() - 1
+    for (term, register) in pending { planner.match_term(codes, symbols, term, register) }
+    joined
+}

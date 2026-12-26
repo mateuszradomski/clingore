@@ -1,0 +1,521 @@
+/// `--text`: a step as a program again. It means the same when it is run.
+///
+/// Atoms that the grounder made have no name. Those that only stand for a condition or a sum are written out where they are
+/// used; the others get a name that the program does not use, and `#show` hides them.
+namespace clingore.grounder
+
+/// An atom behind some number of `not`.
+@derive(Copy, Eq)
+priv struct Signed {
+    atom: u32
+    negation_count: u32
+}
+
+@derive(Copy, Eq)
+priv enum Writing {
+    /// Written by a name.
+    Atom
+    /// Holds when one of its `cases` does.
+    Cases
+    /// Stands for the sum of a single rule.
+    Sum
+}
+
+/// What an atom of this step is written as.
+priv struct Meaning {
+    shape: Writing = .Atom
+    /// Each a conjunction, for `Cases`.
+    cases: Vec<Vec<Signed>>
+    /// Of the step's rules, for `Sum`.
+    rule: u32 = NOTHING
+}
+
+pub struct TextWriter {
+    /// By number: the place of the atom, or a relation `NOTHING`.
+    priv places: Vec<AtomPlace>
+    /// By number: of the step's theory atoms, or `NOTHING`.
+    priv theory_atoms: Vec<u32>
+    /// From `first`, for the atoms of this step without a name.
+    priv meanings: Vec<Meaning>
+    priv first: u32
+    /// What names of hidden atoms begin with.
+    priv prefix: str
+    priv has_hidden: bool = false
+}
+
+priv const NO_PLACE: AtomPlace = AtomPlace { relation: NOTHING, row: 0 }
+
+/// Writes the rules of a step to `out`.
+pub fn push_text(mut ground: Ground, ledger: Ledger, step: clingore.program.Step, mut out: std.bytes.Bytes) {
+    let writer = TextWriter.open(ground, step)
+    writer.find_meanings(step)
+    for definition in ground.program.theories { ground.push_theory_definition(definition, mut out) }
+    ground.push_facts(mut out)
+    for rule in step.rules { writer.push_rule(ground, step, rule, mut out) }
+    for objective in step.objectives { writer.push_objective(ground, step, objective, mut out) }
+    writer.push_directives(ground, step, mut out)
+    for atom in step.theory.atoms {
+        if atom.atom == 0 {
+            writer.push_theory_atom(ground, step, atom, mut out)
+            out.push_str(".\n")
+        }
+    }
+    writer.push_shows(ground, ledger, step, mut out)
+}
+
+priv fn TextWriter.open(ground: Ground, step: clingore.program.Step) -> TextWriter {
+    let count = ground.emitter.atom_count.to_u64() + 1
+    let first = ground.emitter.old_atom_max + 1
+    let writer = TextWriter {
+        places: Vec.filled<AtomPlace>(count, NO_PLACE), theory_atoms: Vec.filled<u32>(count, NOTHING), meanings: [], first
+        prefix: unused_prefix(ground.program.symbols.texts)
+    }
+    for index in 0..ground.relations.len() {
+        if ground.relations[index].is_internal { continue }
+        for row in 0..ground.relations[index].len() {
+            let number = ground.relations[index].atoms[row.to_u64()] >> 1
+            writer.places[number.to_u64()] = AtomPlace { relation: index.to_u32(), row }
+        }
+    }
+    for index in 0..step.theory.atoms.len() { writer.theory_atoms[step.theory.atoms[index].atom.to_u64()] = index.to_u32() }
+    for _ in first.to_u64()..count { writer.meanings.push(Meaning { cases: [] }) }
+    writer
+}
+
+/// Text that no name of the program begins with.
+priv fn unused_prefix(texts: Texts) -> str {
+    let prefix = "_x"
+    while texts.has_prefix(prefix) { prefix = "_$prefix" }
+    prefix
+}
+
+priv fn TextWriter.is_hidden(writer: TextWriter, atom: u32) -> bool {
+    writer.places[atom.to_u64()].relation == NOTHING && writer.theory_atoms[atom.to_u64()] == NOTHING
+}
+
+/// Decides for each hidden atom whether it can be written out. Parts have lower numbers than what they are in, almost always.
+priv fn TextWriter.find_meanings(mut writer: TextWriter, step: clingore.program.Step) {
+    let count = writer.meanings.len()
+    let definitions = Vec.filled<Vec<u32>>(count, [])
+    let needs_name = Vec.filled<bool>(count, false)
+    for index in 0..step.rules.len() {
+        let rule = step.rules[index]
+        let head = step.atoms_of(rule.head)
+        for atom in head {
+            if atom < writer.first || !writer.is_hidden(atom) { continue }
+            let at = (atom - writer.first).to_u64()
+            definitions[at].push(index.to_u32())
+            if head.len() > 1 || rule.kind is .Choice { needs_name[at] = true }
+        }
+    }
+    // What a step without rules for an atom says nothing about, it holds to be false: `Cases` without any case.
+    for at in 0..count {
+        let atom = writer.first + at.to_u32()
+        if !writer.is_hidden(atom) || needs_name[at] { continue }
+        let is_sum = definitions[at].len() == 1 && step.rules[definitions[at][0].to_u64()].body is .AtLeast { .. }
+        if is_sum {
+            let rule = definitions[at][0]
+            writer.meanings[at] = Meaning { shape: .Sum, cases: [], rule }
+            writer.keep_parts(step, rule, atom)
+            continue
+        }
+        let cases: Vec<Vec<Signed>> = []
+        let is_plain = for rule in definitions[at] {
+            let .Every(range) = step.rules[rule.to_u64()].body else { break false }
+            if writer.expanded(step.literals_of(range), atom) is .Some(parts) { cases.push(parts.clone()) }
+        } else {
+            true
+        }
+        if is_plain { writer.meanings[at] = Meaning { shape: .Cases, cases: move cases } }
+    }
+}
+
+priv fn TextWriter.shape(writer: TextWriter, atom: u32) -> Writing {
+    if atom < writer.first { .Atom } else { writer.meanings[(atom - writer.first).to_u64()].shape }
+}
+
+priv fn TextWriter.keep_name(mut writer: TextWriter, atom: u32) {
+    if atom >= writer.first { writer.meanings[(atom - writer.first).to_u64()].shape = .Atom }
+}
+
+/// A body with its hidden atoms written out, `None` when it never holds. `Atom` is what all are that cannot be.
+priv fn TextWriter.expanded(mut writer: TextWriter, body: [clingore.program.Literal], inside: u32) -> Option<Vec<Signed>> {
+    let parts: Vec<Signed> = []
+    for literal in body {
+        let atom = literal.atom()
+        let sign: u32 = if literal.is_negative() { 1 } else { 0 }
+        if atom >= inside || !(writer.shape(atom) is .Cases) {
+            writer.keep_name(atom)
+            parts.push(Signed { atom, negation_count: sign })
+            continue
+        }
+        let cases = writer.meanings[(atom - writer.first).to_u64()].cases.clone()
+        if cases.len() == 0 {
+            if sign == 0 { return .None }
+        } else if cases.len() == 1 && sign == 0 {
+            for part in cases[0] { parts.push(part) }
+        } else if cases.len() == 1 && cases[0].len() == 1 {
+            parts.push(cases[0][0].negated())
+        } else {
+            writer.keep_name(atom)
+            parts.push(Signed { atom, negation_count: sign })
+        }
+    }
+    .Some(move parts)
+}
+
+priv fn Signed.negated(part: Signed) -> Signed {
+    // `not not not a` is `not a`.
+    Signed { atom: part.atom, negation_count: if part.negation_count == 2 { 1 } else { part.negation_count + 1 } }
+}
+
+/// Within the braces of a sum, only conditions can be written out.
+priv fn TextWriter.keep_parts(mut writer: TextWriter, step: clingore.program.Step, rule: u32, inside: u32) {
+    let .AtLeast { weighted, .. } = step.rules[rule.to_u64()].body else { return }
+    for item in step.weighted_of(weighted) {
+        let atom = item.literal.atom()
+        if atom >= inside || !writer.can_be_condition(item.literal) { writer.keep_name(atom) }
+    }
+}
+
+priv fn TextWriter.can_be_condition(writer: TextWriter, literal: clingore.program.Literal) -> bool {
+    if !(writer.shape(literal.atom()) is .Cases) { return false }
+    let cases = writer.meanings[(literal.atom() - writer.first).to_u64()].cases
+    !literal.is_negative() || cases.len() == 1 && cases[0].len() == 1
+}
+
+priv fn TextWriter.push_signed(
+    mut writer: TextWriter, ground: Ground, step: clingore.program.Step, part: Signed, mut out: std.bytes.Bytes,
+) {
+    for _ in 0..part.negation_count { out.push_str("not ") }
+    writer.push_atom(ground, step, part.atom, mut out)
+}
+
+priv fn TextWriter.push_atom(
+    mut writer: TextWriter, ground: Ground, step: clingore.program.Step, atom: u32, mut out: std.bytes.Bytes,
+) {
+    let place = writer.places[atom.to_u64()]
+    if place.relation != NOTHING {
+        ground.push_atom(place, mut out)
+        return
+    }
+    let theory = writer.theory_atoms[atom.to_u64()]
+    if theory != NOTHING {
+        writer.push_theory_atom(ground, step, step.theory.atoms[theory.to_u64()], mut out)
+        return
+    }
+    writer.has_hidden = true
+    out.push_str("${writer.prefix}$atom")
+}
+
+/// The ways in which a literal holds, for a place where only conditions can stand.
+priv fn TextWriter.conditions(writer: TextWriter, literal: clingore.program.Literal) -> Vec<Vec<Signed>> {
+    let plain = Signed { atom: literal.atom(), negation_count: if literal.is_negative() { 1 } else { 0 } }
+    if !writer.can_be_condition(literal) { return [[plain]] }
+    let cases = writer.meanings[(literal.atom() - writer.first).to_u64()].cases
+    if literal.is_negative() { [[cases[0][0].negated()]] } else { cases.clone() }
+}
+
+priv fn TextWriter.push_conjunction(
+    mut writer: TextWriter, ground: Ground, step: clingore.program.Step, parts: Vec<Signed>, separator: str,
+    mut out: std.bytes.Bytes,
+) {
+    for index in 0..parts.len() {
+        if index > 0 { out.push_str(separator) }
+        writer.push_signed(ground, step, parts[index], mut out)
+    }
+}
+
+/// `start` stands before each condition: `3,1` for the tuple of an element.
+priv fn TextWriter.push_element(
+    mut writer: TextWriter, ground: Ground, step: clingore.program.Step, start: str, literal: clingore.program.Literal,
+    mut is_first: bool, mut out: std.bytes.Bytes,
+) {
+    for parts in writer.conditions(literal) {
+        if !is_first { out.push_str("; ") }
+        is_first = false
+        out.push_str(start)
+        if parts.len() > 0 { out.push_str(": ") }
+        writer.push_conjunction(ground, step, parts, ", ", mut out)
+    }
+}
+
+priv fn TextWriter.push_sum(
+    mut writer: TextWriter, ground: Ground, step: clingore.program.Step, body: clingore.program.Body, mut out: std.bytes.Bytes,
+) {
+    let .AtLeast { bound, weighted } = body else {
+        assert false
+        return
+    }
+    let items = step.weighted_of(weighted)
+    let is_count = true
+    for item in items { is_count = is_count && item.weight == 1 }
+    out.push_i64(bound)
+    out.push_str(if is_count { " <= #count { " } else { " <= #sum { " })
+    let is_first = true
+    for index in 0..items.len() {
+        let start = if is_count { "$index" } else { "${items[index].weight},$index" }
+        writer.push_element(ground, step, start, items[index].literal, mut is_first, mut out)
+    }
+    out.push_str(" }")
+}
+
+/// False when the body never holds.
+priv fn TextWriter.push_body(
+    mut writer: TextWriter, ground: Ground, step: clingore.program.Step, body: clingore.program.Body, start: str,
+    mut out: std.bytes.Bytes,
+) -> bool {
+    let .Every(range) = body else {
+        out.push_str(start)
+        writer.push_sum(ground, step, body, mut out)
+        return true
+    }
+    let is_first = true
+    for literal in step.literals_of(range) {
+        let shape = writer.shape(literal.atom())
+        let cases: Vec<Vec<Signed>> = if shape is .Cases {
+            writer.meanings[(literal.atom() - writer.first).to_u64()].cases.clone()
+        } else {
+            []
+        }
+        if shape is .Cases {
+            let always = cases.len() == 0
+            for parts in cases { always = always || parts.len() == 0 }
+            // Without a case it is false, with an empty one true.
+            let is_true = cases.len() > 0
+            if always && is_true == literal.is_negative() { return false }
+            if always || cases.len() == 0 { continue }
+        }
+        out.push_str(if is_first { start } else { "; " })
+        is_first = false
+        if shape is .Sum {
+            if literal.is_negative() { out.push_str("not ") }
+            let rule = writer.meanings[(literal.atom() - writer.first).to_u64()].rule
+            writer.push_sum(ground, step, step.rules[rule.to_u64()].body, mut out)
+        } else if shape is .Atom || writer.can_be_condition(literal) && (literal.is_negative() || cases.len() == 1) {
+            writer.push_conjunction(ground, step, writer.conditions(literal)[0], "; ", mut out)
+        } else {
+            if literal.is_negative() { out.push_str("not ") }
+            out.push_str("1 <= #count { ")
+            let is_first_case = true
+            writer.push_element(
+                ground, step, "0", clingore.program.Literal.positive(literal.atom()), mut is_first_case, mut out
+            )
+            out.push_str(" }")
+        }
+    }
+    true
+}
+
+priv fn TextWriter.push_rule(
+    mut writer: TextWriter, ground: Ground, step: clingore.program.Step, rule: clingore.program.Rule,
+    mut out: std.bytes.Bytes,
+) {
+    let head = step.atoms_of(rule.head)
+    if head.len() == 1 && writer.is_hidden(head[0]) && !(writer.shape(head[0]) is .Atom) { return }
+    let line = std.bytes.Bytes.new()
+    if rule.kind is .Choice { line.push_byte('{') }
+    for index in 0..head.len() {
+        if index > 0 { line.push_str(if rule.kind is .Choice { "; " } else { " | " }) }
+        writer.push_atom(ground, step, head[index], mut line)
+    }
+    if rule.kind is .Choice { line.push_byte('}') }
+    if head.len() == 0 { line.push_str(if rule.kind is .Choice { "" } else { "#false" }) }
+    if !writer.push_body(ground, step, rule.body, " :- ", mut line) { return }
+    out.push_bytes(line.view_of())
+    out.push_str(".\n")
+}
+
+priv fn TextWriter.push_objective(
+    mut writer: TextWriter, ground: Ground, step: clingore.program.Step, objective: clingore.program.Objective,
+    mut out: std.bytes.Bytes,
+) {
+    out.push_str("#minimize { 0@${objective.priority}")
+    let items = step.weighted_of(objective.weighted)
+    let is_first = false
+    for index in 0..items.len() {
+        let start = "${items[index].weight}@${objective.priority},$index"
+        writer.push_element(ground, step, start, items[index].literal, mut is_first, mut out)
+    }
+    out.push_str(" }.\n")
+}
+
+/// ` : condition`, or nothing. False when it never holds.
+priv fn TextWriter.push_condition(
+    mut writer: TextWriter, ground: Ground, step: clingore.program.Step, condition: clingore.program.Range,
+    mut out: std.bytes.Bytes,
+) -> bool { writer.push_body(ground, step, .Every(condition), " : ", mut out) }
+
+priv fn TextWriter.push_directives(
+    mut writer: TextWriter, ground: Ground, step: clingore.program.Step, mut out: std.bytes.Bytes,
+) {
+    for external in step.externals {
+        out.push_str("#external ")
+        writer.push_atom(ground, step, external.atom, mut out)
+        out.push_str(match external.value {
+            .Free => ". [free]\n"
+            .True => ". [true]\n"
+            .False => ".\n"
+            .Released => ". [release]\n"
+        })
+    }
+    for heuristic in step.heuristics {
+        let line = std.bytes.Bytes.new()
+        line.push_str("#heuristic ")
+        writer.push_atom(ground, step, heuristic.atom, mut line)
+        if !writer.push_condition(ground, step, heuristic.condition, mut line) { continue }
+        line.push_str(". [${heuristic.value}@${heuristic.priority},${modifier_name(heuristic.modifier)}]\n")
+        out.push_bytes(line.view_of())
+    }
+    for edge in step.edges {
+        let line = std.bytes.Bytes.new()
+        line.push_str("#edge (${edge.source},${edge.target})")
+        if !writer.push_condition(ground, step, edge.condition, mut line) { continue }
+        line.push_str(".\n")
+        out.push_bytes(line.view_of())
+    }
+    for atom in step.projected {
+        out.push_str("#project ")
+        writer.push_atom(ground, step, atom, mut out)
+        out.push_str(".\n")
+    }
+    // A signature that nothing has: projects to nothing.
+    if step.has_projection && step.projected.len() == 0 { out.push_str("#project ${writer.prefix}/0.\n") }
+}
+
+priv fn modifier_name(modifier: clingore.program.HeuristicModifier) -> str {
+    match modifier {
+        .Level => "level"
+        .Sign => "sign"
+        .Factor => "factor"
+        .Initial => "init"
+        .True => "true"
+        .False => "false"
+    }
+}
+
+/// Facts without a number are in no rule.
+priv fn Ground.push_facts(ground: Ground, mut out: std.bytes.Bytes) {
+    for index in 0..ground.relations.len() {
+        let relation = ground.relations[index]
+        if relation.is_internal { continue }
+        for row in relation.step_start..relation.len() {
+            if relation.atoms[row.to_u64()] != FACT { continue }
+            ground.push_atom(AtomPlace { relation: index.to_u32(), row }, mut out)
+            out.push_str(".\n")
+        }
+    }
+}
+
+priv fn TextWriter.push_shows(
+    mut writer: TextWriter, ground: Ground, ledger: Ledger, step: clingore.program.Step, mut out: std.bytes.Bytes,
+) {
+    for output in step.outputs {
+        let .Symbol(symbol) = output.name else { continue }
+        // Atoms are shown by their signature.
+        if symbol >= ATOM_BASE && symbol < UNDEFINED { continue }
+        let line = std.bytes.Bytes.new()
+        line.push_str("#show ")
+        ground.program.symbols.push(symbol, mut line)
+        if !writer.push_condition(ground, step, output.condition, mut line) { continue }
+        line.push_str(".\n")
+        out.push_bytes(line.view_of())
+    }
+    if !writer.has_hidden && !ground.program.hides_atoms { return }
+    out.push_str("#show.\n")
+    for relation in ground.relations {
+        if relation.is_internal { continue }
+        if ground.program.hides_atoms && !ground.program.shown.contains(relation.signature) { continue }
+        out.push_str("#show ${ground.program.signature_text(relation.signature)}.\n")
+    }
+}
+
+priv fn TextWriter.push_theory_atom(
+    writer: TextWriter, ground: Ground, step: clingore.program.Step, atom: clingore.program.TheoryAtom,
+    mut out: std.bytes.Bytes,
+) {
+    out.push_byte('&')
+    ground.theory.push_term(ground.program.symbols, atom.name, mut out)
+    out.push_str(" { ")
+    let is_first = true
+    for element in step.theory.ids_of(atom.elements) {
+        if !is_first { out.push_str("; ") }
+        is_first = false
+        ground.push_theory_element(writer, step, element, mut out)
+    }
+    out.push_str(" }")
+    if atom.guard is .Some(guard) {
+        out.push_byte(' ')
+        ground.theory.push_term(ground.program.symbols, guard.operator, mut out)
+        out.push_byte(' ')
+        ground.theory.push_term(ground.program.symbols, guard.term, mut out)
+    }
+}
+
+priv fn Ground.push_theory_element(
+    ground: Ground, writer: TextWriter, step: clingore.program.Step, element: u32, mut out: std.bytes.Bytes,
+) {
+    let key = ground.theory.element_key(element)
+    let count = key[0].to_u64()
+    for index in 1..=count {
+        if index > 1 { out.push_str(", ") }
+        ground.theory.push_term(ground.program.symbols, key[index], mut out)
+    }
+    if count == 0 || key.len() > count + 1 { out.push_str(": ") }
+    for index in count + 1..key.len() {
+        if index > count + 1 { out.push_str(", ") }
+        if key[index] & 1 == 1 { out.push_str("not ") }
+        let place = writer.places[(key[index] >> 1).to_u64()]
+        if place.relation == NOTHING { out.push_str("${writer.prefix}${key[index] >> 1}") } else { ground.push_atom(place, mut out) }
+    }
+}
+
+priv fn Ground.push_theory_definition(ground: Ground, theory: TheoryDefinition, mut out: std.bytes.Bytes) {
+    let texts = ground.program.symbols.texts
+    out.push_str("#theory ")
+    out.push_bytes(texts.bytes_of(theory.name))
+    out.push_str(" {")
+    let is_first = true
+    for term in theory.terms {
+        out.push_str(if is_first { "\n    " } else { ";\n    " })
+        is_first = false
+        out.push_bytes(texts.bytes_of(term.name))
+        out.push_str(" { ")
+        for index in 0..term.operators.len() {
+            let operator = term.operators[index]
+            if index > 0 { out.push_str("; ") }
+            out.push_bytes(texts.bytes_of(operator.name))
+            let kind = if operator.is_unary { "unary" } else if operator.is_right { "binary, right" } else { "binary, left" }
+            out.push_str(" : ${operator.priority}, $kind")
+        }
+        out.push_str(" }")
+    }
+    for atom in theory.atoms {
+        out.push_str(if is_first { "\n    &" } else { ";\n    &" })
+        is_first = false
+        ground.push_atom_definition(atom, mut out)
+    }
+    out.push_str("\n}.\n")
+}
+
+priv fn Ground.push_atom_definition(ground: Ground, atom: TheoryAtomDefinition, mut out: std.bytes.Bytes) {
+    let texts = ground.program.symbols.texts
+    out.push_bytes(texts.bytes_of(atom.name))
+    out.push_str("/${atom.arity} : ")
+    out.push_bytes(texts.bytes_of(atom.term))
+    if atom.guard_term != NOTHING {
+        out.push_str(", { ")
+        for index in 0..atom.guard_operators.len() {
+            if index > 0 { out.push_str(", ") }
+            out.push_bytes(texts.bytes_of(atom.guard_operators[index]))
+        }
+        out.push_str(" }, ")
+        out.push_bytes(texts.bytes_of(atom.guard_term))
+    }
+    out.push_str(match atom.place {
+        .Head => ", head"
+        .Body => ", body"
+        .Any => ", any"
+        .Directive => ", directive"
+    })
+}

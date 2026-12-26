@@ -1,0 +1,201 @@
+/// Statements as the grounder sees them: names, constants and sugar are resolved, but variables are still there.
+namespace clingore.grounder
+
+/// Terms are written operands first, so evaluating, copying and substituting are loops over a range of `Rules.codes`.
+@derive(Copy, Eq)
+pub enum Code {
+    Symbol(u32)
+    /// By its number within the statement.
+    Variable(u32)
+    Unary(UnaryOperator)
+    Binary(Operator)
+    /// Takes `arity` operands. A tuple has the name `NO_NAME`.
+    Function { name: u32, arity: u32 }
+    /// `low..high`
+    Interval
+    /// Takes this many operands: `(a;b)`.
+    Pool(u32)
+    /// `_`
+    Anonymous
+    /// `@name(..)`: scripts are not supported, so it never has a value.
+    Script { arity: u32 }
+}
+
+/// Of `Codes.codes`.
+@derive(Copy, Eq)
+pub struct Term {
+    pub start: u32
+    pub end: u32
+}
+
+/// All terms of a program.
+pub struct Codes { pub codes: Vec<Code> }
+
+@derive(Copy)
+pub struct Guard {
+    pub comparator: Comparator
+    pub term: Term
+}
+
+/// `Double` is `not not`.
+@derive(Copy, Eq)
+pub enum Negation { None, Single, Double }
+
+pub enum Literal {
+    Atom { negation: Negation, atom: Term }
+    /// `first < second < third ..`
+    Comparison { negation: Negation, first: Term, rest: Vec<Guard> }
+    Boolean(bool)
+}
+
+pub struct Conditional {
+    pub literal: Literal
+    pub condition: Vec<Literal>
+}
+
+/// Of an aggregate or a choice, in a body or in a head.
+pub struct Element {
+    /// Empty for an element of `{ .. }`, whose `literal` is what tells it from others.
+    pub tuple: Vec<Term>
+    /// Of a head, or of `{ .. }`.
+    pub literal: Option<Literal>
+    pub condition: Vec<Literal>
+}
+
+@derive(Copy, Eq)
+pub enum AggregateFunction { Sum, SumPlus, Count, Minimum, Maximum }
+
+pub struct Aggregate {
+    pub negation: Negation
+    pub function: AggregateFunction
+    /// `{ .. }` counts literals, not tuples.
+    pub is_set: bool
+    /// Read as `value comparator term`, the left one, too.
+    pub guards: Vec<Guard>
+    pub elements: Vec<Element>
+    pub span: clingore.syntax.Span
+}
+
+pub enum BodyItem {
+    Literal(Literal)
+    Conditional(Conditional)
+    Aggregate(Aggregate)
+    Theory(TheoryUse)
+}
+
+pub enum Head {
+    /// Also a single atom, and no atom at all for a constraint.
+    Disjunction(Vec<Conditional>)
+    Aggregate(Aggregate)
+    Theory(TheoryUse)
+    /// `#show term : body.`
+    Show(Term)
+    External { atom: Term, value: Term }
+    /// `#minimize`, with the weight already negated for `#maximize`.
+    Minimize { weight: Term, priority: Term, tuple: Vec<Term> }
+    Edge { source: Term, target: Term }
+    Heuristic { atom: Term, value: Term, priority: Term, modifier: Term }
+    Project(Term)
+}
+
+pub struct SourceRule {
+    pub head: Head
+    pub body: Vec<BodyItem>
+    /// Names, as texts. Those of the program part stand first.
+    pub variables: Vec<u32>
+    /// Of `Program.parts`.
+    pub part: u32
+    pub source: u32
+    pub span: clingore.syntax.Span
+}
+
+/// `#program name(parameters).`
+@derive(Copy)
+pub struct ProgramPart {
+    pub name: u32
+    /// Those that a block names, as texts. Only their number tells parts apart.
+    pub parameter_count: u32
+}
+
+pub fn Codes.new() -> Codes { Codes { codes: [] } }
+
+@inline
+pub fn Codes.mark(codes: Codes) -> u32 { codes.codes.len().to_u32() }
+
+/// Everything since `start` as one term.
+@inline
+pub fn Codes.term_since(codes: Codes, start: u32) -> Term {
+    let end = codes.mark()
+    assert start < end
+    Term { start, end }
+}
+
+pub fn Codes.single(mut codes: Codes, code: Code) -> Term {
+    let start = codes.mark()
+    codes.codes.push(code)
+    codes.term_since(start)
+}
+
+@inline
+pub fn Codes.of(codes: Codes, term: Term) -> [Code] from { codes } {
+    codes.codes.view_of()[term.start.to_u64()..term.end.to_u64()]
+}
+
+pub fn Codes.duplicate(mut codes: Codes, term: Term) {
+    codes.codes.reserve((term.end - term.start).to_u64())
+    for index in term.start..term.end { codes.codes.push(codes.codes[index.to_u64()]) }
+}
+
+/// The code that is evaluated last.
+@inline
+pub fn Codes.top(codes: Codes, term: Term) -> Code { codes.codes[term.end.to_u64() - 1] }
+
+
+/// How many operands a code takes.
+pub fn Code.arity(code: Code) -> u32 {
+    match code {
+        .Symbol(_) | .Variable(_) | .Anonymous => 0
+        .Unary(_) => 1
+        .Binary(_) | .Interval => 2
+        .Function { arity, .. } => arity
+        .Pool(count) => count
+        .Script { arity } => arity
+    }
+}
+
+/// The operands of the last code, from the left.
+pub fn Codes.operands(codes: Codes, term: Term) -> Vec<Term> {
+    let operands: Vec<Term> = []
+    let end = term.end - 1
+    for _ in 0..codes.top(term).arity() {
+        let start = codes.start_of(end)
+        operands.push(Term { start, end })
+        end = start
+    }
+    assert end == term.start
+    operands.reverse()
+    operands
+}
+
+/// Where the operand that ends at `end` begins.
+priv fn Codes.start_of(codes: Codes, end: u32) -> u32 {
+    let missing: u32 = 1
+    let at = end
+    while missing > 0 {
+        at -= 1
+        missing = missing - 1 + codes.codes[at.to_u64()].arity()
+    }
+    at
+}
+
+pub fn Codes.has_variables(codes: Codes, term: Term) -> bool {
+    for code in codes.of(term) {
+        if code is .Variable(_) | .Anonymous { return true }
+    }
+    false
+}
+
+pub fn Negation.of_count(count: u64) -> Negation {
+    assert count <= 2
+    if count == 0 { .None } else if count == 1 { .Single } else { .Double }
+}

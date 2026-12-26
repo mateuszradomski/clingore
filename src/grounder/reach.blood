@@ -1,0 +1,137 @@
+/// All values that a sum can have. There can be exponentially many, so this works in portions and never keeps more than one
+/// bit for each number in between.
+namespace clingore.grounder
+
+pub struct Reach {
+    /// What still has to be added, or left out, one behind the other. All are positive: a negative weight counts from the
+    /// lowest sum, where it is contained already, and leaving it out adds it back.
+    priv distances: Vec<i64>
+    priv passed: u64 = 0
+    /// The lowest sum. All others are kept as their distance from it.
+    priv low: i64
+    /// Larger distances cannot be reached, or are no 32-bit number.
+    priv range: u64
+    /// Those found so far, rising, as long as they are few.
+    priv sums: Vec<i64>
+    priv merged: Vec<i64>
+    /// After that, one bit for each distance up to `range`.
+    priv bits: Vec<u64>
+}
+
+/// Nothing to add: only for the time before the first sum.
+pub fn Reach.empty() -> Reach { Reach { distances: [], low: 0, range: 0, sums: [], merged: [], bits: [] } }
+
+pub fn Reach.of(measure: Measure) -> Reach {
+    let low = measure.fixed_sum
+    let high = measure.fixed_sum
+    let weights: Vec<i64> = []
+    for item in measure.items {
+        if item.weight < 0 { low += item.weight } else { high += item.weight }
+        if item.weight != 0 { weights.push(if item.weight < 0 { -item.weight } else { item.weight }) }
+    }
+    assert low <= high
+    let range = std.num.max(std.num.min(high, std.i32.MAX.to_i64()) - low, 0).to_u64()
+    Reach { distances: distances_of(move weights), low, range, sums: [0], merged: [], bits: [] }
+}
+
+/// Any number of equal weights needs only a few distances: 1, 2 and 4 of them make all sums of 7.
+priv fn distances_of(move weights: Vec<i64>) -> Vec<i64> {
+    weights.sort()
+    let distances: Vec<i64> = []
+    let start: u64 = 0
+    while start < weights.len() {
+        let end = start
+        while end < weights.len() && weights[end] == weights[start] { end += 1 }
+        let left = end - start
+        let taken: u64 = 1
+        while left > 0 {
+            taken = std.num.min(taken, left)
+            distances.push(weights[start] * taken.to_i64())
+            left -= taken
+            taken *= 2
+        }
+        start = end
+    }
+    distances
+}
+
+/// Adds distances until about `work_max` words were looked at. True once there is none left.
+pub fn Reach.advance(mut reach: Reach, work_max: u64, mut work: u64) -> bool {
+    while reach.passed < reach.distances.len() {
+        if work >= work_max { return false }
+        let distance = reach.distances[reach.passed]
+        // A list of 64-bit numbers takes more memory and time than the bits, once it has more numbers than those have words.
+        if reach.bits.len() == 0 && reach.sums.len() > reach.range / 64 { reach.become_dense() }
+        if reach.bits.len() > 0 {
+            merge_shifted(mut reach.bits, distance.to_u64())
+            work += reach.bits.len()
+        } else {
+            reach.merge_sums(distance)
+            work += reach.sums.len()
+        }
+        reach.passed += 1
+    }
+    true
+}
+
+priv fn Reach.become_dense(mut reach: Reach) {
+    assert reach.bits.len() == 0
+    reach.bits = Vec.filled<u64>(reach.range / 64 + 1, 0)
+    for sum in reach.sums { reach.bits[sum.to_u64() / 64] |= 1 << sum.to_u64() % 64 }
+    reach.sums.clear()
+    reach.merged.clear()
+}
+
+/// `bits |= bits << distance`. It goes from the highest word down, so it reads words before it changes them.
+priv fn merge_shifted(mut bits: Vec<u64>, distance: u64) {
+    assert distance > 0
+    let words = distance / 64
+    let rest = distance % 64
+    let target = bits.len()
+    while target > words {
+        target -= 1
+        let source = target - words
+        let shifted = bits[source] << rest
+        if rest > 0 && source > 0 { shifted |= bits[source - 1] >> 64 - rest }
+        bits[target] |= shifted
+    }
+}
+
+/// Merges the sums with their copy that is shifted by `distance`.
+priv fn Reach.merge_sums(mut reach: Reach, distance: i64) {
+    let sums = reach.sums.view_of()
+    let range = reach.range.to_i64()
+    reach.merged.clear()
+    let shifted: u64 = 0
+    for index in 0..=sums.len() {
+        // Those of the shifted list that come before the next one of the plain list.
+        while shifted < sums.len() && (index == sums.len() || sums[shifted] + distance <= sums[index]) {
+            let sum = sums[shifted] + distance
+            let is_new = reach.merged.len() == 0 || reach.merged[reach.merged.len() - 1] != sum
+            if is_new && sum <= range { reach.merged.push(sum) }
+            shifted += 1
+        }
+        if index == sums.len() { break }
+        let is_new = reach.merged.len() == 0 || reach.merged[reach.merged.len() - 1] != sums[index]
+        if is_new { reach.merged.push(sums[index]) }
+    }
+    std.mem.swap(mut reach.sums, mut reach.merged)
+}
+
+/// The sums that are 32-bit numbers, rising.
+pub fn Reach.found(reach: Reach) -> Vec<i32> {
+    assert reach.passed == reach.distances.len()
+    let found: Vec<i32> = []
+    for sum in reach.sums { reach.push_number(mut found, sum) }
+    if reach.bits.len() > 0 {
+        for distance in 0..=reach.range {
+            if reach.bits[distance / 64] >> distance % 64 & 1 == 1 { reach.push_number(mut found, distance.to_i64()) }
+        }
+    }
+    found
+}
+
+priv fn Reach.push_number(reach: Reach, mut found: Vec<i32>, distance: i64) {
+    let sum = reach.low + distance
+    if sum >= std.i32.MIN.to_i64() && sum <= std.i32.MAX.to_i64() { found.push(sum.to_i32()) }
+}

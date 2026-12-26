@@ -1,0 +1,193 @@
+/// Parts of the grounder on their own, and what a program costs: how much is written, and how long a portion takes.
+namespace clingore.grounder
+
+priv fn weights_of(mut t: std.Tape) -> Vec<i64> {
+    let choices: [u64; 3] = [3, 40, 1_000_000_000]
+    let largest = choices[t.pick(3)]
+    let weights: Vec<i64> = []
+    for _ in 0..t.pick(9) { weights.push(t.pick(largest).to_i64() - (largest / 3).to_i64()) }
+    weights
+}
+
+priv fn sums_by_definition(weights: Vec<i64>) -> Vec<i64> {
+    let found: Set<i64> = Set.new()
+    for chosen in 0..1 << weights.len() {
+        let sum: i64 = 0
+        for index in 0..weights.len() { if chosen >> index & 1 == 1 { sum += weights[index] } }
+        if sum >= std.i32.MIN.to_i64() && sum <= std.i32.MAX.to_i64() { let _ = found.insert(sum) }
+    }
+    let sums = found.items_view().to_vec()
+    sums.sort()
+    sums
+}
+
+priv fn mistake_in_sums(mut t: std.Tape) -> str {
+    let weights = weights_of(mut t)
+    let measure = Measure { function: .Sum, items: [], fixed_sum: 0, fixed_value: 0 }
+    for weight in weights { measure.items.push(Contribution { literal: 2, value: 0, weight }) }
+    let expected = sums_by_definition(weights)
+    let reach = Reach.of(measure)
+    let is_done = false
+    while !is_done {
+        let work: u64 = 0
+        is_done = reach.advance(1, mut work)
+    }
+    let sums: Vec<i64> = reach.found().map { sum => sum.to_i64() }
+    if sums == expected { "" } else { "sums of $weights: $sums" }
+}
+
+test "a sum can have the values of all choices of its elements" (seed: u64) {
+    clingore.testing.assert_holds("sums", seed, 2_000, mistake_in_sums)
+}
+
+priv fn random_symbol(mut t: std.Tape, mut symbols: Symbols, known: Vec<u32>) -> u32 {
+    let text = clingore.testing.one_of(mut t, ["a", "b", "aa", ""])
+    let name = symbols.texts.intern(std.bytes.of_str(text))
+    match t.pick(5) {
+        0 => symbols.number(t.pick(5).to_i32() - 2)
+        1 => symbols.number([std.i32.MIN, std.i32.MAX, 1 << 29, -(1 << 29) - 1][t.pick(4)])
+        2 => [SUPREMUM, INFIMUM][t.pick(2)]
+        3 => symbols.string(std.bytes.of_str(text))
+        _ => {
+            let arguments: Vec<u32> = []
+            for _ in 0..t.pick(3) { if known.len() > 0 { arguments.push(known[t.pick(known.len())]) } }
+            symbols.function(name, !text.is_empty() && t.pick(3) == 0, arguments)
+        }
+    }
+}
+
+priv fn mistake_in_order(mut t: std.Tape) -> str {
+    let symbols = Symbols.new()
+    let known: Vec<u32> = []
+    for _ in 0..8 { known.push(random_symbol(mut t, mut symbols, known)) }
+    let names: Vec<str> = known.map { symbol =>
+        let out = std.bytes.Bytes.new()
+        symbols.push(symbol, mut out)
+        std.text.from_utf8_lossy(out)
+    }
+    for first in 0..known.len() {
+        for second in 0..known.len() {
+            let order = symbols.compare(known[first], known[second])
+            if order != 0 - symbols.compare(known[second], known[first]) { return "${names[first]} and ${names[second]}" }
+            // Equal terms are one symbol, and nothing else is written like them.
+            if (order == 0) != (known[first] == known[second]) { return "${names[first]} equals ${names[second]}" }
+            if (order == 0) != (names[first] == names[second]) { return "${names[first]} looks like ${names[second]}" }
+            for third in 0..known.len() {
+                if order > 0 || symbols.compare(known[second], known[third]) > 0 { continue }
+                if symbols.compare(known[first], known[third]) > 0 { return "${names[first]}, ${names[second]}, ${names[third]}" }
+            }
+        }
+    }
+    ""
+}
+
+test "terms have a total order" (seed: u64) {
+    clingore.testing.assert_holds("order", seed, 1_000, mistake_in_order)
+}
+
+/// One step of a collector, and of the map that it has to agree with.
+priv fn mistake_in_collector(mut t: std.Tape) -> str {
+    let collector = Collector.new()
+    let expected: Map<str, (u32, bool)> = Map.new()
+    for _ in 0..t.pick(60) {
+        if t.pick(30) == 0 {
+            collector.clear()
+            expected = Map.new()
+        }
+        let key: Vec<u32> = []
+        for _ in 0..t.pick(3) { key.push(t.pick(4).to_u32()) }
+        let is_certain = t.pick(3) == 0
+        let entry = collector.entry(key)
+        let condition: Vec<u32> = if is_certain { [] } else { [2] }
+        collector.add_condition(entry, condition)
+        let known = expected.lookup("$key") ?? (expected.len().to_u32(), false)
+        if known.0 != entry { return "$key is $entry" }
+        let _ = expected.insert("$key", (entry, known.1 || is_certain))
+        if collector.is_certain(entry) != (known.1 || is_certain) { return "$key is not as certain" }
+        if collector.key(entry) != key.view_of() { return "$key has changed" }
+        if collector.len().to_u64() != expected.len() { return "${collector.len()} entries" }
+    }
+    ""
+}
+
+test "a collector keeps each tuple once" (seed: u64) {
+    clingore.testing.assert_holds("collector", seed, 1_000, mistake_in_collector)
+}
+
+/// Programs that never end, or not soon.
+priv const ENDLESS: [str; 8] = [
+    "p(0). p(X+1) :- p(X)."
+    "p(0). p(f(X)) :- p(X)."
+    "{p(0)}. {p(X+1)} :- p(X)."
+    "p(1..100000000)."
+    "d(1..3000). {p(X,Y) : d(X), d(Y)}."
+    "d(1..3000). {p(X) : d(X)}. :- #sum{X*Y,X,Y : p(X), p(Y)} > 7."
+    "{p(1..1500)}. q(S) :- S = #sum{X : p(X)}."
+    "{p(1..1500)}. q(S) :- S = #sum{X*X*X,X : p(X)}."
+]
+
+test "a portion ends, however long the program takes" {
+    for source in ENDLESS {
+        let .Some(grounder) = grounder_of(source, .Solver) else {
+            assert source == ""
+            continue
+        }
+        let step = clingore.program.Step.new()
+        grounder.begin([base_part()])
+        for _ in 0..100 {
+            let before = size_of(step)
+            assert grounder.advance(1_000, mut step) is .Working
+            // Only one rule can be larger than the portion, and it has an element for each of what was grounded before.
+            assert size_of(step) - before < 20_000
+        }
+    }
+}
+
+/// The words of its rules.
+priv fn size_of(step: clingore.program.Step) -> u64 {
+    step.rules.len() + step.atoms.len() + step.literals.len() + step.weighted.len()
+}
+
+priv fn size_of_ground(source: str) -> u64 {
+    let .Some(grounder) = grounder_of(source, .Solver) else {
+        assert source == ""
+        return 0
+    }
+    let step = clingore.program.Step.new()
+    ground_step(mut grounder, [base_part()], 1_000_000, mut step)
+    size_of(step)
+}
+
+/// The size of the ground program must grow with the number of atoms, not with its square: 4 times as many atoms may give
+/// 5 times the size.
+test "rules are not repeated for values that do not matter" {
+    for (domain, rules) in [
+        ("d(1..5). z(1..20).", ":- p(X,Y), #count{Z : p(X,Z)} > 1.")
+        ("d(1..5). z(1..20).", ":- p(X,_), p(Y,_), X+1 < Y.")
+        ("d(1..5). z(1..20).", "{a(X,Y) : d(Y)} = 1 :- p(X,_).")
+        ("d(1..5). z(1..20).", "a(X) :- p(X,Y), b(Z) : d(Z). {b(X)} :- d(X).")
+    ] {
+        let small = size_of_ground("$domain {p(X,Y)} :- d(X), z(Y). $rules")
+        let large = size_of_ground("${domain.replace("20", "80")} {p(X,Y)} :- d(X), z(Y). $rules")
+        assert small > 0
+        assert large < 5 * small
+    }
+}
+
+priv fn messages_of(source: str) -> str {
+    let grounder = Grounder.new(.Solver)
+    grounder.add_text("test", std.bytes.Bytes.from_vec(std.bytes.of_str(source)))
+    let files: Map<str, str> = Map.new()
+    let is_ready = provide { SourceFiles.Memory(files) } { grounder.prepare() }
+    let texts: Vec<str> = [if is_ready { "ready" } else { "failed" }]
+    for message in grounder.messages { texts.push(message.diagnostic.message.clone()) }
+    std.text.join(texts, "; ")
+}
+
+test "mistakes are explained" {
+    assert messages_of("a(X) :- not b(X). b(1).") == "failed; nothing gives a value to: X"
+    assert messages_of("a. b :- c.") == "ready; no rule has c/0 in its head"
+    assert messages_of("#include \"none.lp\".").starts_with("failed; ")
+    assert messages_of("a :- b c.").starts_with("failed; ")
+    assert messages_of("#const n=1. #const n=2.").starts_with("failed; ")
+}

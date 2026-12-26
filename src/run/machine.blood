@@ -1,0 +1,42 @@
+/// What the runner asks of its surroundings, besides `std.sys.Clock`, `std.sys.Stdio` and `SourceFiles`.
+namespace clingore.run
+
+pub service Machine {
+    /// Whether somebody wants the search to end. Asked every few milliseconds, so it must not wait.
+    fn is_interrupted() -> bool;
+    /// Processor time so far. `None` where nobody knows.
+    fn cpu_ns() -> Option<u64>;
+}
+
+/// Nobody interrupts: for WebAssembly without threads, where no event can arrive during the search, and for tests.
+pub layer Machine.Alone: Machine {
+    fn is_interrupted() -> bool { false }
+    fn cpu_ns() -> Option<u64> { .None }
+}
+
+/// While it is there, signals do not end the process, but only ask it to finish.
+layer Machine.Native: Machine needs { std.sys.Signals, std.sys.Fs } fails { std.sys.IoError } {
+    let watcher: std.sys.SignalWatcher = watch_signals()?
+    defer close_watcher(move watcher)?
+
+    fn is_interrupted() -> bool {
+        let signal = std.sys.Signals.try_recv(watcher) catch { std.sys.IoError { .. } => return false }
+        signal is .Some(_)
+    }
+
+    /// Linux only. The first number is nanoseconds, and there is only one thread.
+    fn cpu_ns() -> Option<u64> {
+        let text = std.sys.Fs.read_text("/proc/self/schedstat") catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => return .None
+        }
+        (try std.num.parse_u64(text.split(" ")[0])).ok()
+    }
+}
+
+priv fn watch_signals() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { std.sys.IoError } {
+    std.sys.Signals.open([.Int, .Term, .Hup, .Quit, .Usr1])?
+}
+
+priv fn close_watcher(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } fails { std.sys.IoError } {
+    std.sys.Signals.close(move watcher)?
+}

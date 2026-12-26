@@ -1,0 +1,152 @@
+/// One step of a ground program: what the grounder writes and the solver reads. A program that is not incremental has
+/// exactly one. Everything of one kind stands in one array, and lists of any length are ranges of a shared pool, so a
+/// step costs few allocations, and none once it was cleared and is filled again.
+namespace clingore.program
+
+/// Part of a pool of the step it belongs to.
+@derive(Copy, Eq)
+pub struct Range {
+    pub start: u32
+    pub end: u32
+}
+
+@derive(Copy, Eq)
+pub enum Body {
+    /// Of `literals`: all of them.
+    Every(Range)
+    /// Of `weighted`: the weights of those that hold reach `bound`. No weight is negative, which makes the sum monotone.
+    AtLeast { bound: i64, weighted: Range }
+}
+
+@derive(Copy)
+pub struct Rule {
+    pub kind: HeadKind
+    /// Of `atoms`.
+    pub head: Range
+    pub body: Body
+}
+
+/// The weights of the literals that hold are a cost. Several with one priority add up, also over the steps.
+@derive(Copy)
+pub struct Objective {
+    /// Higher ones matter more.
+    pub priority: i32
+    /// Of `weighted`. Weights may be negative here.
+    pub weighted: Range
+}
+
+@derive(Copy)
+pub enum Name {
+    /// Of the grounder, which writes it out only when an answer is printed.
+    Symbol(u32)
+    /// Of `texts`.
+    Text(Range)
+}
+
+/// A term that an answer shows when all of the `condition` holds. Two of one name are shown twice.
+@derive(Copy)
+pub struct Output {
+    pub name: Name
+    /// Of `literals`.
+    pub condition: Range
+}
+
+@derive(Copy)
+pub struct External {
+    pub atom: u32
+    pub value: ExternalValue
+}
+
+@derive(Copy)
+pub struct Heuristic {
+    pub atom: u32
+    pub modifier: HeuristicModifier
+    pub value: i32
+    pub priority: u32
+    /// Of `literals`.
+    pub condition: Range
+}
+
+/// No answer may have a cycle of edges whose conditions hold.
+@derive(Copy)
+pub struct Edge {
+    pub source: i32
+    pub target: i32
+    /// Of `literals`.
+    pub condition: Range
+}
+
+pub struct Step {
+    pub rules: Vec<Rule>
+    pub objectives: Vec<Objective>
+    pub outputs: Vec<Output>
+    /// In the order they were stated: the last one about an atom counts.
+    pub externals: Vec<External>
+    pub heuristics: Vec<Heuristic>
+    pub edges: Vec<Edge>
+    pub projected: Vec<u32>
+    /// Tells a program that projects to nothing from one that does not project.
+    pub has_projection: bool = false
+    pub assumptions: Vec<Literal>
+    pub theory: Theory
+
+    pub atoms: Vec<u32>
+    pub literals: Vec<Literal>
+    pub weighted: Vec<WeightedLiteral>
+    pub texts: Vec<u8>
+
+    /// The largest atom this step mentions.
+    pub atom_max: u32 = 0
+}
+
+pub fn Step.new() -> Step {
+    Step {
+        rules: [], objectives: [], outputs: [], externals: [], heuristics: [], edges: [], projected: []
+        assumptions: [], theory: Theory.new(), atoms: [], literals: [], weighted: [], texts: []
+    }
+}
+
+/// Makes room for the next step and keeps the memory.
+pub fn Step.clear(mut step: Step) {
+    step.rules.clear()
+    step.objectives.clear()
+    step.outputs.clear()
+    step.externals.clear()
+    step.heuristics.clear()
+    step.edges.clear()
+    step.projected.clear()
+    step.has_projection = false
+    step.assumptions.clear()
+    step.theory.clear()
+    step.atoms.clear()
+    step.literals.clear()
+    step.weighted.clear()
+    step.texts.clear()
+    step.atom_max = 0
+}
+
+@inline
+pub fn Range.length(range: Range) -> u64 {
+    assert range.start <= range.end
+    (range.end - range.start).to_u64()
+}
+
+@inline
+pub fn Step.atoms_of(step: Step, range: Range) -> [u32] from { step } {
+    step.atoms.view_of()[range.start.to_u64()..range.end.to_u64()]
+}
+
+@inline
+pub fn Step.literals_of(step: Step, range: Range) -> [Literal] from { step } {
+    step.literals.view_of()[range.start.to_u64()..range.end.to_u64()]
+}
+
+@inline
+pub fn Step.weighted_of(step: Step, range: Range) -> [WeightedLiteral] from { step } {
+    step.weighted.view_of()[range.start.to_u64()..range.end.to_u64()]
+}
+
+@inline
+pub fn Step.text_of(step: Step, range: Range) -> [u8] from { step } {
+    step.texts.view_of()[range.start.to_u64()..range.end.to_u64()]
+}

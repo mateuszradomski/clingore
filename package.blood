@@ -4,10 +4,9 @@ Package {
     version: "0.1.0"
     src: "."
     entry: "clingore.main"
-    // What `src/wasm/exports.blood` exports, and the processor time from the C library.
+    // What `src/wasm/exports.blood` exports.
     ffi: Ffi {
-        symbols: ["clingore_format", "clingore_lint", "clock", "mallopt", "malloc", "free", "sbrk", "madvise"]
-        macos: Link { c_sources: ["src/run/macos/mallopt.c"] }
+        symbols: ["clingore_format", "clingore_lint"]
     }
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

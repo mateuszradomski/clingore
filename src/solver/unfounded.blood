@@ -1,0 +1,92 @@
+/// A small unfounded set around one atom, and why nothing outside of it can found it.
+namespace clingore.solver
+
+/// Fills `members` with atoms that only support each other, `first` among them, and `reason` with false literals: were they
+/// all false again, the members would be unfounded again.
+pub fn Founded.collect_unfounded(mut founded: Founded, mut search: Search, first: u32) {
+    founded.members.clear()
+    founded.reason.clear()
+    founded.add_member(first)
+    let next: u64 = 0
+    while next < founded.members.len() {
+        let supports = founded.atoms[founded.members[next].to_u64()].supports
+        next += 1
+        for link in supports.start..supports.end { founded.pull_need(mut search, founded.links[link.to_u64()]) }
+    }
+    for index in 0..founded.members.len() {
+        let supports = founded.atoms[founded.members[index].to_u64()].supports
+        for link in supports.start..supports.end { founded.explain_support(mut search, founded.links[link.to_u64()]) }
+    }
+    for member in founded.members { founded.is_member[member.to_u64()] = false }
+}
+
+priv fn Founded.add_member(mut founded: Founded, atom: u32) {
+    assert founded.atoms[atom.to_u64()].source == NO_SOURCE
+    if founded.is_member[atom.to_u64()] { return }
+    founded.is_member[atom.to_u64()] = true
+    founded.members.push(atom)
+}
+
+/// A body that may still hold cannot found a member because it needs an atom without a source, which joins them. A sum may
+/// lack several.
+priv fn Founded.pull_need(mut founded: Founded, mut search: Search, body: u32) {
+    let record = founded.bodies[body.to_u64()]
+    if search.is_false(record.literal) { return }
+    search.work += (record.needs.end - record.needs.start).to_u64()
+    if record.bound > 0 {
+        for index in record.needs.start..record.needs.end {
+            let term = founded.terms[index.to_u64()]
+            if term.atom == OUTSIDE || search.is_false(term.literal) { continue }
+            if founded.atoms[term.atom.to_u64()].source == NO_SOURCE { founded.add_member(term.atom) }
+        }
+        return
+    }
+    let found = NO_SOURCE
+    for index in record.needs.start..record.needs.end {
+        let atom = founded.links[index.to_u64()]
+        // Already a reason, or false since a moment ago, which is one, too.
+        if founded.is_member[atom.to_u64()] || search.is_false(founded.atoms[atom.to_u64()].literal) { return }
+        if found == NO_SOURCE && founded.atoms[atom.to_u64()].source == NO_SOURCE { found = atom }
+    }
+    assert found != NO_SOURCE
+    founded.add_member(found)
+}
+
+/// Adds what keeps the body from founding a member, unless it is that it needs one.
+priv fn Founded.explain_support(mut founded: Founded, mut search: Search, body: u32) {
+    let record = founded.bodies[body.to_u64()]
+    search.work += (record.needs.end - record.needs.start).to_u64()
+    if record.bound > 0 {
+        if search.is_false(record.literal) { founded.reason.push(record.literal) } else { founded.explain_sum_support(search, record) }
+        return
+    }
+    let false_need = NO_LITERAL
+    for index in record.needs.start..record.needs.end {
+        let atom = founded.links[index.to_u64()]
+        if founded.is_member[atom.to_u64()] { return }
+        if search.is_false(founded.atoms[atom.to_u64()].literal) { false_need = founded.atoms[atom.to_u64()].literal }
+    }
+    if search.is_false(record.literal) {
+        founded.reason.push(record.literal)
+    } else {
+        assert false_need != NO_LITERAL
+        founded.reason.push(false_need)
+    }
+}
+
+/// The sum could hold, but without the members and what is false it stays below the bound.
+priv fn Founded.explain_sum_support(mut founded: Founded, search: Search, body: FoundedBody) {
+    let weight: i64 = 0
+    for index in body.needs.start..body.needs.end {
+        let term = founded.terms[index.to_u64()]
+        if term.atom == OUTSIDE || !founded.is_member[term.atom.to_u64()] { weight += term.weight.to_i64() }
+    }
+    for index in body.needs.start..body.needs.end {
+        if weight < body.bound { break }
+        let term = founded.terms[index.to_u64()]
+        if term.atom != OUTSIDE && founded.is_member[term.atom.to_u64()] || !search.is_false(term.literal) { continue }
+        founded.reason.push(term.literal)
+        weight -= term.weight.to_i64()
+    }
+    assert weight < body.bound
+}

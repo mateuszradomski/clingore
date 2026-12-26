@@ -1,0 +1,218 @@
+/// Unit propagation. `visit_watches` is where the solver spends most of its time: a function on plain slices, that stops when
+/// a list has to grow, because the pool may move then.
+namespace clingore.solver
+
+@derive(Copy, Eq)
+priv enum VisitEnd {
+    Done
+    /// All literals of `reference` and `other` are false.
+    Conflict
+    /// The list of `full` has to grow, then it goes on.
+    ListFull
+}
+
+/// Where the visit stands: in the list of the literal that is next on the trail.
+@derive(Copy)
+priv struct Visit {
+    /// On the trail: all before are done.
+    head: u64
+    trail_length: u64
+    /// How far the list was read, and how many of its entries stay. Both are 0 between two lists.
+    read: u64 = 0
+    kept: u64 = 0
+    reference: u32 = 0
+    other: u32 = 0
+    full: u32 = 0
+    work: u64 = 0
+}
+
+/// The first literal that is not false, from where the last search has ended and around; the size if there is none.
+priv fn find_replacement(literals: [u32], flags: u32, values: [u8]) -> u64 {
+    let size = literals.len()
+    let hint = ((flags & CLAUSE_PLACE) / CLAUSE_PLACE_ONE).to_u64()
+    let start = if hint >= 2 && hint < size { hint } else { 2 }
+    let place = start
+    while place < size && values[literals[place].to_u64()] == FALSE { place += 1 }
+    if place < size { return place }
+    place = 2
+    while place < start && values[literals[place].to_u64()] == FALSE { place += 1 }
+    if place < start { place } else { size }
+}
+
+/// Finds another literal for the clause at `start` instead of `lost`: a true one, which stays where it is, or an open one, which
+/// goes to the second place to be watched. `None` if all but the first are false.
+@inline(always)
+priv fn exchange_watch(mut arena: [u32], start: u64, implied: u32, lost: u32, values: [u8]) -> Option<u32> {
+    let size = arena[start - HEADER_WORDS].to_u64()
+    let place: u64 = 2
+    if size < SIZE_WITH_PLACE {
+        while place < size && values[arena[start + place].to_u64()] == FALSE { place += 1 }
+    } else {
+        place = find_replacement(arena[start..start + size], arena[start - 1], values)
+        let kept = std.num.min(place, CLAUSE_PLACE_MAX.to_u64()).to_u32() * CLAUSE_PLACE_ONE
+        arena[start - 1] = arena[start - 1] & ~CLAUSE_PLACE | kept
+    }
+    if place >= size { return .None }
+    let found = arena[start + place]
+    // While a true one lasts, `lost` stays false, or both are taken back: nothing has to move.
+    if values[found.to_u64()] == TRUE { return .Some(found) }
+    arena[start] = implied
+    arena[start + 1] = found
+    arena[start + place] = lost
+    .Some(found)
+}
+
+/// False if the list is full.
+@inline
+priv fn give_watch(list: u32, other: u32, reference: u32, mut heads: [ListHead], mut pool: [Watch]) -> bool {
+    let head = heads[list.to_u64()]
+    if head.length == head.capacity { return false }
+    pool[(head.start + head.length).to_u64()] = Watch { other, reference }
+    heads[list.to_u64()].length = head.length + 1
+    true
+}
+
+/// Moves what stands from `read` to `end` down to `write`, and returns where it ends now.
+@inline
+priv fn move_down(mut pool: [Watch], read: u64, write: u64, end: u64) -> u64 {
+    for index in 0..end - read { pool[write + index] = pool[read + index] }
+    write + end - read
+}
+
+/// Goes through the clauses that lose a literal because one on the trail became true, up to its end, which moves on meanwhile.
+@inline(never)
+priv fn visit_watches(
+    level: u32, mut visit: Visit, mut values: [u8], mut causes: [Cause], mut trail: [u32], mut heads: [ListHead]
+    mut pool: [Watch], mut arena: [u32],
+) -> VisitEnd {
+    assert values.len() == heads.len()
+    while visit.head < visit.trail_length {
+        let trigger = trail[visit.head]
+        let head = heads[trigger.to_u64()]
+        let start = head.start.to_u64()
+        let end = start + head.length.to_u64()
+        let outcome = visit_list(
+            trigger, start, end, level, mut visit, mut values, mut causes, mut trail, mut heads, mut pool, mut arena,
+        )
+        if outcome is .ListFull { return outcome }
+        if visit.kept != visit.read {
+            let kept = move_down(mut pool, start + visit.read, start + visit.kept, end)
+            heads[trigger.to_u64()].length = (kept - start).to_u32()
+        }
+        visit.work += end - start + 1
+        visit.read = 0
+        visit.kept = 0
+        visit.head += 1
+        if outcome is .Conflict { return outcome }
+    }
+    .Done
+}
+
+/// The list of one literal. Watches that stay move down in it.
+@inline(always)
+priv fn visit_list(
+    trigger: u32, start: u64, end: u64, level: u32, mut visit: Visit, mut values: [u8], mut causes: [Cause]
+    mut trail: [u32], mut heads: [ListHead], mut pool: [Watch], mut arena: [u32],
+) -> VisitEnd {
+    let lost = trigger ^ 1
+    let read = start + visit.read
+    let write = start + visit.kept
+    let trail_length = visit.trail_length
+    let outcome: VisitEnd = .Done
+    while read < end {
+        let watch = pool[read]
+        read += 1
+        let implied = watch.other
+        let reason = REASON_BINARY | lost
+        let known = values[implied.to_u64()]
+        if known != TRUE && watch.reference != BINARY {
+            let literals = watch.reference.to_u64() + HEADER_WORDS
+            implied = arena[literals] ^ arena[literals + 1] ^ lost
+            reason = watch.reference
+            known = values[implied.to_u64()]
+            if known != TRUE {
+                if exchange_watch(mut arena, literals, implied, lost, values) is .Some(found) {
+                    if values[found.to_u64()] == TRUE {
+                        implied = found
+                        known = TRUE
+                    } else {
+                        if give_watch(found ^ 1, implied, watch.reference, mut heads, mut pool) { continue }
+                        // The exchange took place, so the clause belongs nowhere until the caller adds it there.
+                        visit.full = found ^ 1
+                        visit.other = implied
+                        visit.reference = watch.reference
+                        outcome = .ListFull
+                        break
+                    }
+                }
+            }
+        }
+        pool[write] = Watch { other: implied, reference: watch.reference }
+        write += 1
+        if known == TRUE { continue }
+        if known == FALSE {
+            visit.reference = watch.reference
+            visit.other = implied
+            outcome = .Conflict
+            break
+        }
+        values[implied.to_u64()] = TRUE
+        values[(implied ^ 1).to_u64()] = FALSE
+        causes[(implied >> 1).to_u64()] = Cause { level, reason, position: trail_length.to_u32() }
+        trail[trail_length] = implied
+        trail_length += 1
+    }
+    visit.trail_length = trail_length
+    visit.read = read - start
+    visit.kept = write - start
+    outcome
+}
+
+/// Whether there is no conflict in the clauses that the trail touches from `clause_head` on.
+priv fn Search.visit_clauses(mut search: Search) -> bool {
+    let visit = Visit { head: search.clause_head, trail_length: search.trail_length }
+    let level = search.level()
+    let outcome: VisitEnd = .ListFull
+    while outcome is .ListFull {
+        outcome = visit_watches(
+            level, mut visit, mut search.values, mut search.causes, mut search.trail, mut search.watches.heads
+            mut search.watches.pool, mut search.arena,
+        )
+        if outcome is .ListFull {
+            assert visit.full != search.trail[visit.head]
+            search.watches.push(visit.full, Watch { other: visit.other, reference: visit.reference })
+        }
+    }
+    search.trail_length = visit.trail_length
+    search.clause_head = visit.head
+    search.work += visit.work
+    if outcome is .Done { return true }
+    search.conflict.clear()
+    if visit.reference == BINARY {
+        search.conflict.push(visit.other)
+        search.conflict.push(search.trail[visit.head - 1] ^ 1)
+    } else {
+        let start = visit.reference.to_u64() + HEADER_WORDS
+        let size = search.clause_size(visit.reference)
+        push_all(mut search.conflict, search.arena.view_of()[start..start + size])
+        search.conflict_reference = visit.reference
+    }
+    false
+}
+
+/// Makes everything true that follows on this level from clauses and sums. False on a conflict, which is in `conflict` then.
+pub fn Search.propagate(mut search: Search) -> bool {
+    let start = search.trail_length
+    let ok = true
+    search.conflict_reference = NO_REASON
+    while ok && search.sum_head < search.trail_length {
+        if search.clause_head < search.trail_length { ok = search.visit_clauses() }
+        if ok && search.sum_head < search.trail_length {
+            let trigger = search.trail[search.sum_head]
+            search.sum_head += 1
+            ok = search.visit_sums(trigger)
+        }
+    }
+    search.statistics.propagation_count += search.trail_length - start
+    ok
+}

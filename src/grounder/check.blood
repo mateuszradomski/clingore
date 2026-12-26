@@ -1,0 +1,209 @@
+/// What can be said about the rules before they are ground.
+namespace clingore.grounder
+
+/// A variable that nothing binds could be anything.
+pub fn check_safety(mut ground: Ground, rule: NormalRule) {
+    let planner = RulePlanner.new(ground.program, rule)
+    let _ = planner.plan(mut ground.program, mut ground.relations, rule, PlanRequest.whole(rule, 0))
+    if planner.unsafe_variables.len() == 0 { return }
+    let names: Vec<str> = []
+    for variable in planner.unsafe_variables {
+        let name = rule.variables[variable.to_u64()]
+        let text = if name == NOTHING { "_" } else { std.text.from_utf8_lossy(ground.program.symbols.texts.bytes_of(name)) }
+        if !names.contains(text) { names.push(text) }
+    }
+    names.sort()
+    let list = std.text.join(names, ", ")
+    ground.program.fail_at(rule.place, "nothing gives a value to: $list")
+}
+
+/// An atom without any rule is more often a typing error than not.
+pub fn warn_undefined_atoms(mut program: Program, rules: Vec<NormalRule>) {
+    let is_known = Vec.filled<bool>(program.predicates.len(), false)
+    for block in program.facts { is_known[block.predicate.to_u64()] = true }
+    for signature in program.defined {
+        let predicate = program.predicates.find(signature)
+        if predicate != NOTHING { is_known[predicate.to_u64()] = true }
+    }
+    for rule in rules {
+        for predicate in Dependencies.of_rule(rule).heads { is_known[predicate.to_u64()] = true }
+    }
+    for rule in rules {
+        let found = Dependencies.of_rule(rule)
+        for predicates in [found.positive, found.negative] {
+            for predicate in predicates {
+                if is_known[predicate.to_u64()] { continue }
+                is_known[predicate.to_u64()] = true
+                let name = program.signature_text(program.predicates.signatures[predicate.to_u64()])
+                program.warn_at(WARN_UNDEFINED_ATOM, rule.place, "no rule has $name in its head")
+            }
+        }
+    }
+}
+
+/// `{ a(X) : c(X) } :- b.` is one rule for each element, `{ a(X) } :- b, c(X).`, when conditions depend on the choice.
+pub fn split_recursive_choices(mut program: Program, mut rules: Vec<NormalRule>) {
+    let edges: Vec<Edge> = []
+    for rule in rules {
+        let found = Dependencies.of_rule(rule)
+        for source in found.heads {
+            for target in found.positive { edges.push(Edge { source, target }) }
+            for target in found.heads { edges.push(Edge { source, target }) }
+        }
+    }
+    let component = Graph.new(program.predicates.len(), edges).components()
+    let result: Vec<NormalRule> = []
+    for rule in rules {
+        let is_recursive = false
+        if rule.head is .Choice(aggregate) {
+            for element in aggregate.elements {
+                let .Some(atom) = element.atom else { continue }
+                let found = Dependencies { heads: [], positive: [], negative: [] }
+                found.see_goals(element.goals)
+                for predicate in found.positive {
+                    is_recursive = is_recursive || component[predicate.to_u64()] == component[atom.predicate.to_u64()]
+                }
+            }
+        }
+        if is_recursive { split_choice(mut program, mut result, rule) } else { result.push(rule.clone()) }
+    }
+    rules = move result
+}
+
+/// `{ a : c } :- b.` is `{ a } :- b, c.`, also for what is safe.
+pub fn split_single_choices(mut program: Program, mut rules: Vec<NormalRule>) {
+    let result: Vec<NormalRule> = []
+    for rule in rules {
+        // Pools may have made several of one element, or none.
+        if rule.head is .Choice(aggregate) && aggregate.is_single_choice && aggregate.elements.len() == 1 {
+            split_choice(mut program, mut result, rule)
+        } else {
+            result.push(rule.clone())
+        }
+    }
+    rules = move result
+}
+
+priv fn split_choice(mut program: Program, mut result: Vec<NormalRule>, rule: NormalRule) {
+    let .Choice(aggregate) = rule.head else {
+        assert false
+        return
+    }
+    let scoping = Scoping.of_rule(program.codes, rule)
+    for element in aggregate.elements {
+        let .Some(atom) = element.atom else { continue }
+        // What was local to the element must not meet a variable of the same name elsewhere in the rule.
+        let renamed: Vec<u32> = []
+        let variables = rule.variables.clone()
+        for variable in 0..rule.variables.len() {
+            if scoping.is_global[variable] {
+                renamed.push(variable.to_u32())
+            } else {
+                renamed.push(variables.len().to_u32())
+                variables.push(rule.variables[variable])
+            }
+        }
+        let goals = rule.goals.clone()
+        for goal in element.goals { goals.push(renamed_goal(mut program.codes, goal, renamed)) }
+        let split = rule.clone()
+        split.head = .ChoiceAtom(renamed_atom(mut program.codes, atom, renamed))
+        split.goals = move goals
+        split.variables = move variables
+        split.moved = element.goals.clone()
+        result.push(move split)
+    }
+}
+
+/// In `{ a(X) : b(X) } :- #sum { X : c(X) } > 2.` clingo moves `b(X)` into the body, where its X and that of the set are the
+/// same variable by accident. So the set has only those X for which there is a `b(X)`. This comes after the check for
+/// safety, in which they are still two.
+pub fn restrict_sets_to_moved(mut codes: Codes, mut rules: Vec<NormalRule>) {
+    for rule in mut rules {
+        if rule.moved.len() == 0 || rule.aggregates.len() == 0 { continue }
+        let moved = Scoping.of_goals(codes, rule, rule.moved)
+        let scoping = Scoping.of_rule(codes, rule)
+        for at in 0..rule.aggregates.len() {
+            let set = Scoping.of_elements(codes, rule, rule.aggregates[at].elements)
+            let domain = domain_of(mut codes, mut rule, scoping, set)
+            for index in 0..rule.aggregates[at].elements.len() {
+                let used = Scoping.of_goals(codes, rule, rule.aggregates[at].elements[index].goals)
+                let is_shared = false
+                for variable in 0..moved.uses.len() {
+                    let is_common = used.uses[variable] > 0 && moved.uses[variable] > 0
+                    is_shared = is_shared || is_common && !scoping.is_global[variable]
+                }
+                if !is_shared { continue }
+                for goal in domain { rule.aggregates[at].elements[index].goals.push(goal.clone()) }
+            }
+        }
+    }
+}
+
+/// The moved goals as far as they say which values there are, not which hold. The set stays the same for all instances of
+/// the rule for which it was the same before, so variables of the rule that it does not have become others.
+priv fn domain_of(mut codes: Codes, mut rule: NormalRule, scoping: Scoping, set: Scoping) -> Vec<Goal> {
+    let renamed: Vec<u32> = []
+    let count = scoping.uses.len()
+    for variable in 0..count {
+        let is_other = scoping.is_global[variable] && set.uses[variable] == 0
+        renamed.push(if is_other { rule.variables.len().to_u32() } else { variable.to_u32() })
+        if is_other { rule.variables.push(NOTHING) }
+    }
+    let goals: Vec<Goal> = []
+    for goal in rule.moved {
+        if goal is .Atom { negation: .None, atom, .. } {
+            goals.push(.Atom { negation: .None, atom: renamed_atom(mut codes, atom, renamed), is_silent: true })
+            continue
+        }
+        if !(goal is .Interval { .. }) && !is_part_of_atom(codes, rule, goal) { continue }
+        let single: Vec<Goal> = [goal.clone()]
+        let uses = Scoping.of_goals(codes, rule, single).uses
+        let is_known = true
+        for variable in 0..count { is_known = is_known && (uses[variable] == 0 || renamed[variable] == variable.to_u32()) }
+        if is_known { goals.push(goal.clone()) }
+    }
+    goals
+}
+
+/// Whether the goal comes from an interval, or from a calculation in an argument as in `p(X+1)`. Those are the equations with
+/// variables that have no name.
+priv fn is_part_of_atom(codes: Codes, rule: NormalRule, goal: Goal) -> bool {
+    let .Compare { left, right, .. } = goal else { return false }
+    for side in [left, right] {
+        if codes.top(side) is .Variable(variable) && rule.variables[variable.to_u64()] == NOTHING { return true }
+    }
+    false
+}
+
+/// Elements of a choice have only simple goals.
+priv fn renamed_goal(mut codes: Codes, goal: Goal, renamed: Vec<u32>) -> Goal {
+    match goal {
+        .Atom { negation, atom, is_silent } => .Atom { negation, atom: renamed_atom(mut codes, atom, renamed), is_silent }
+        .Compare { comparator, left, right } => .Compare {
+            comparator, left: renamed_term(mut codes, left, renamed), right: renamed_term(mut codes, right, renamed)
+        }
+        .Interval { variable, low, high } => .Interval {
+            variable: renamed[variable.to_u64()], low: renamed_term(mut codes, low, renamed)
+            high: renamed_term(mut codes, high, renamed)
+        }
+        _ => {
+            assert goal is .False
+            .False
+        }
+    }
+}
+
+priv fn renamed_atom(mut codes: Codes, atom: NormalAtom, renamed: Vec<u32>) -> NormalAtom {
+    let arguments: Vec<Term> = []
+    for argument in atom.arguments { arguments.push(renamed_term(mut codes, argument, renamed)) }
+    NormalAtom { predicate: atom.predicate, arguments: move arguments }
+}
+
+priv fn renamed_term(mut codes: Codes, term: Term, renamed: Vec<u32>) -> Term {
+    let start = codes.mark()
+    for index in term.start..term.end {
+        let code = codes.codes[index.to_u64()]
+        codes.codes.push(if code is .Variable(variable) { .Variable(renamed[variable.to_u64()]) } else { code })
+    }
+    codes.term_since(start)
+}

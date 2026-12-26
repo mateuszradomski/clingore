@@ -4,8 +4,6 @@ namespace clingore.sort
 
 /// Up to here moving the items one by one is faster, and allocates nothing.
 priv const INSERTION_LEN_MAX: u64 = 16
-priv const DIGIT_BITS: u64 = 8
-priv const DIGITS: u64 = 256
 
 /// Equal items keep their order.
 pub fn sort_by<T>(mut items: Vec<T>, compare: |T, T| -> Ordering) {
@@ -90,58 +88,4 @@ priv fn merge(
     }
     assert left == middle
     assert right == end
-}
-
-/// Digit by digit, from the lowest, because the keys of all variables of a problem are many.
-pub fn sort_numbers(mut numbers: Vec<u64>) {
-    if numbers.len() <= INSERTION_LEN_MAX * 4 { return insert_numbers(mut numbers) }
-    let differing: u64 = 0
-    let is_sorted = true
-    for i in 1..numbers.len() {
-        differing |= numbers[i] ^ numbers[0]
-        if numbers[i] < numbers[i - 1] { is_sorted = false }
-    }
-    if is_sorted { return }
-    let target: Vec<u64> = Vec.filled(numbers.len(), 0)
-    let shift: u64 = 0
-    while shift < 64 {
-        if differing >> shift & (DIGITS - 1) != 0 {
-            sort_by_digit(numbers, mut target, shift)
-            std.mem.swap(mut numbers, mut target)
-        }
-        shift += DIGIT_BITS
-    }
-}
-
-priv fn insert_numbers(mut numbers: Vec<u64>) {
-    for i in 1..numbers.len() {
-        let moving = numbers[i]
-        let at = i
-        while at > 0 && numbers[at - 1] > moving {
-            numbers[at] = numbers[at - 1]
-            at -= 1
-        }
-        numbers[at] = moving
-    }
-}
-
-priv fn sort_by_digit(source: Vec<u64>, mut target: Vec<u64>, shift: u64) {
-    assert source.len() == target.len()
-    let starts: Vec<u64> = Vec.filled(DIGITS + 1, 0)
-    for number in source { starts[(number >> shift & (DIGITS - 1)) + 1] += 1 }
-    for digit in 1..=DIGITS { starts[digit] += starts[digit - 1] }
-    assert starts[DIGITS] == source.len()
-    for number in source {
-        let digit = number >> shift & (DIGITS - 1)
-        target[starts[digit]] = number
-        starts[digit] += 1
-    }
-}
-
-/// For numbers of atoms, which are seldom many at once.
-pub fn sort_indices(mut indices: Vec<u32>) {
-    let wide: Vec<u64> = Vec.with_capacity(indices.len())
-    for index in indices { wide.push(index.to_u64()) }
-    sort_numbers(mut wide)
-    for i in 0..wide.len() { indices[i] = wide[i].to_u32() }
 }

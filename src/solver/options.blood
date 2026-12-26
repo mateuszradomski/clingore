@@ -1,0 +1,48 @@
+/// What a user of the language can ask of the solver. How it searches is its own business.
+namespace clingore.solver
+
+@derive(Copy, Eq)
+pub enum OptimizationMode {
+    /// Better and better answers until one is optimal.
+    Optimum
+    /// All answers that cost at most `cost_bounds`.
+    WithinBounds
+    /// The optimum first, then all answers that are as good.
+    AllOptimal
+    Ignore
+}
+
+@derive(Copy, Eq)
+pub enum EnumerationMode {
+    Answers
+    /// What some answer has. Each event brings a larger set, the last one is it.
+    Brave
+    /// What all answers have. Each event brings a smaller set, the last one is it.
+    Cautious
+}
+
+@derive(Copy, Eq)
+pub enum Projection {
+    None
+    /// Answers that agree on all outputs count as one.
+    Outputs
+    /// Answers that agree on the atoms of `Step.projected` count as one.
+    Projected
+}
+
+pub struct Options {
+    /// 0 for all. With an optimization, clingo counts the better and better answers, too; so do we.
+    pub answers_max: u64 = 1
+    pub optimization: OptimizationMode = .Optimum
+    /// By falling priority. Fewer than there are priorities leave the rest unbounded.
+    pub cost_bounds: Vec<i64>
+    pub enumeration: EnumerationMode = .Answers
+    pub projection: Projection = .None
+    /// Same seed, same search. From `SEED_HURRIED` on, what usually waits until a search has taken long happens almost at once,
+    /// so that tests with small programs reach it.
+    pub seed: u64 = 0
+}
+
+pub const SEED_HURRIED: u64 = 1_000_000
+
+pub fn Options.new() -> Options { Options { cost_bounds: [] } }

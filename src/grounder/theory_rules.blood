@@ -1,0 +1,188 @@
+/// Theory atoms in rules: checked against their definitions, and with every operator in its place.
+namespace clingore.grounder
+
+pub struct NormalTheory {
+    pub negation: Negation
+    pub name: u32
+    /// The arguments of the name, then the variables of the guard.
+    pub terms: Vec<Term>
+    pub argument_count: u32
+    pub elements: Vec<NormalTheoryElement>
+    pub guard_operator: u32
+    pub guard: Option<TheoryTree>
+    /// It says something to the theory, but is neither true nor false.
+    pub is_directive: bool
+}
+
+pub struct NormalTheoryElement {
+    pub trees: Vec<TheoryTree>
+    /// The variables of the trees, in the order in which they occur there.
+    pub variables: Vec<Term>
+    pub goals: Vec<Goal>
+}
+
+pub fn normalize_theory(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, theory: TheoryUse, atom: NormalAtom,
+    is_head: bool,
+) -> NormalTheory {
+    let result = NormalTheory {
+        negation: theory.negation, name: program.predicates.signatures[atom.predicate.to_u64()].name
+        terms: atom.arguments.clone(), argument_count: atom.arguments.len().to_u32(), elements: []
+        guard_operator: NOTHING, guard: .None, is_directive: false
+    }
+    let place = Place { source: draft.place.source, span: theory.span }
+    let .Some((at, index)) = program.find_theory_atom(result.name, result.argument_count) else {
+        program.fail_at(place, "no theory defines this atom")
+        return result
+    }
+    let definition = program.theories[at].atoms[index].clone()
+    result.is_directive = definition.place is .Directive
+    let is_misplaced = if is_head { definition.place is .Body } else { definition.place is .Head | .Directive }
+    if is_misplaced { program.fail_at(place, "this theory atom does not belong here") }
+    let .Some(operators) = program.theory_operators(at, definition.term) else {
+        program.fail_at(place, "the terms of this theory atom have no definition")
+        return result
+    }
+    for element in theory.elements {
+        let trees: Vec<TheoryTree> = []
+        let variables: Vec<Term> = []
+        for tree in element.terms { trees.push(order_tree(mut program, operators, tree, place, mut variables)) }
+        for goals in normalize_condition(mut program, mut normal, mut draft, element.condition) {
+            if has_undefined(goals) { continue }
+            result.elements.push(NormalTheoryElement { trees: trees.clone(), variables: variables.clone(), goals: goals.clone() })
+        }
+    }
+    if theory.guard is .Some(guard) {
+        if !definition.guard_operators.contains(guard.operator) {
+            program.fail_at(place, "this theory atom does not take this guard")
+            return result
+        }
+        let .Some(guard_operators) = program.theory_operators(at, definition.guard_term) else {
+            program.fail_at(place, "the guard of this theory atom has no definition")
+            return result
+        }
+        result.guard_operator = guard.operator
+        result.guard = .Some(order_tree(mut program, guard_operators, guard.term, place, mut result.terms))
+    }
+    result
+}
+
+priv fn Program.find_theory_atom(program: Program, name: u32, arity: u32) -> Option<(u64, u64)> {
+    for theory in 0..program.theories.len() {
+        for index in 0..program.theories[theory].atoms.len() {
+            let atom = program.theories[theory].atoms[index]
+            if atom.name == name && atom.arity == arity { return .Some((theory, index)) }
+        }
+    }
+    .None
+}
+
+priv fn Program.theory_operators(program: Program, theory: u64, term: u32) -> Option<Vec<TheoryOperator>> {
+    for definition in program.theories[theory].terms {
+        if definition.name == term { return .Some(definition.operators.clone()) }
+    }
+    .None
+}
+
+/// Replaces each `Run` by operations. Variables get numbers in the order in which they occur, and go to `variables`.
+priv fn order_tree(
+    mut program: Program, operators: Vec<TheoryOperator>, tree: TheoryTree, place: Place, mut variables: Vec<Term>,
+) -> TheoryTree {
+    // The codes of each operand that is still to be used.
+    let stack: Vec<Vec<TheoryCode>> = []
+    for code in tree.codes {
+        let first = stack.len() - code.arity().to_u64()
+        let joined: Vec<TheoryCode> = []
+        if code is .Run { start, end, .. } {
+            let run = tree.layout.view_of()[start.to_u64()..end.to_u64()]
+            let .Some(ordered) = order_run(operators, run, stack.view_of()[first..]) else {
+                program.fail_at(place, "a theory operator has no definition here")
+                return TheoryTree { codes: [], layout: [] }
+            }
+            joined = move ordered
+        } else {
+            for operand in stack[first..] {
+                for inner in operand { joined.push(inner) }
+            }
+            joined.push(code)
+        }
+        stack.truncate(first)
+        stack.push(move joined)
+    }
+    assert stack.len() == 1
+    let codes = stack[0].clone()
+    for code in mut codes {
+        if code is .Variable(variable) {
+            code = .Variable(variables.len().to_u32())
+            variables.push(program.codes.single(.Variable(variable)))
+        }
+    }
+    TheoryTree { codes: move codes, layout: [] }
+}
+
+/// Operator precedence with two stacks. `None` when an operator is not defined.
+priv fn order_run(operators: Vec<TheoryOperator>, run: [u32], operands: [Vec<TheoryCode>]) -> Option<Vec<TheoryCode>> {
+    let values: Vec<Vec<TheoryCode>> = []
+    let pending: Vec<TheoryOperator> = []
+    let used: u64 = 0
+    let is_operand_next = true
+    for word in run {
+        if word == NOTHING {
+            values.push(operands[used].clone())
+            used += 1
+            is_operand_next = false
+            continue
+        }
+        let .Some(operator) = find_operator(operators, word, is_operand_next) else { return .None }
+        while !operator.is_unary && pending.len() > 0 {
+            let top = pending[pending.len() - 1]
+            let is_tighter = top.priority > operator.priority || top.priority == operator.priority && !operator.is_right
+            if !is_tighter { break }
+            pending.truncate(pending.len() - 1)
+            apply_theory_operator(mut values, top)
+        }
+        pending.push(operator)
+        is_operand_next = true
+    }
+    while pending.try_pop() is .Some(operator) { apply_theory_operator(mut values, operator) }
+    assert values.len() == 1
+    .Some(values[0].clone())
+}
+
+priv fn find_operator(operators: Vec<TheoryOperator>, name: u32, is_unary: bool) -> Option<TheoryOperator> {
+    for operator in operators {
+        if operator.name == name && operator.is_unary == is_unary { return .Some(operator) }
+    }
+    .None
+}
+
+priv fn apply_theory_operator(mut values: Vec<Vec<TheoryCode>>, operator: TheoryOperator) {
+    let arity: u64 = if operator.is_unary { 1 } else { 2 }
+    let first = values.len() - arity
+    let joined: Vec<TheoryCode> = []
+    for operand in values[first..] {
+        for code in operand { joined.push(code) }
+    }
+    joined.push(.Operation { name: operator.name, arity: arity.to_u32() })
+    values.truncate(first)
+    values.push(move joined)
+}
+
+/// Constants also stand in theory terms.
+pub fn TheoryUse.replace_constants(mut theory: TheoryUse, replaced: Vec<u32>) {
+    for element in mut theory.elements {
+        for tree in mut element.terms { tree.replace_constants(replaced) }
+    }
+    let guard = std.mem.replace(mut theory.guard, .None)
+    if move guard is .Some(found) {
+        let term = found.term.clone()
+        term.replace_constants(replaced)
+        theory.guard = .Some(TheoryUseGuard { operator: found.operator, term: move term })
+    }
+}
+
+priv fn TheoryTree.replace_constants(mut tree: TheoryTree, replaced: Vec<u32>) {
+    for code in mut tree.codes {
+        if code is .Symbol(symbol) { code = .Symbol(replace(replaced, symbol)) }
+    }
+}

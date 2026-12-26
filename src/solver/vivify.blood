@@ -1,0 +1,132 @@
+/// Makes learnt clauses shorter: assume their literals false one after the other; if a few of them lead to a conflict already,
+/// or make another one true, these few are the clause (Piette, Hamadi & Saïs 2008). Only for clauses that are likely to stay.
+namespace clingore.solver
+
+/// The part of all work that goes into it.
+priv const WORK_DIVISOR: u64 = 10
+
+/// How a clause fared.
+@derive(Copy, Eq)
+priv enum Trial {
+    Same
+    Shorter
+    /// It holds for good.
+    Satisfied
+}
+
+/// On level 0. `spent` is the work of all calls so far.
+pub fn Search.vivify(mut search: Search, mut spent: u64) {
+    assert search.level() == 0
+    let work_start = search.work
+    let candidates = search.vivify_candidates()
+    search.forget_reasons()
+    let phases = search.phases.clone()
+    let shorter: Vec<u32> = []
+    for reference in candidates {
+        if search.is_contradictory { break }
+        if (spent + search.work - work_start) * WORK_DIVISOR > search.work { break }
+        search.arena[reference.to_u64() + 1] |= CLAUSE_VIVIFIED
+        let trial = search.try_shorter(reference, mut shorter)
+        search.backtrack(0)
+        if trial is .Same { continue }
+        let lbd = search.clause_flags(reference) & CLAUSE_LBD
+        search.kill(reference)
+        if trial is .Shorter { search.add_shorter(shorter, lbd) }
+    }
+    search.phases = move phases
+    search.sweep()
+    spent += search.work - work_start
+}
+
+/// Better ones first, of equal ones the younger.
+priv fn Search.vivify_candidates(search: Search) -> Vec<u32> {
+    let candidates: Vec<Candidate> = []
+    for reference in search.learnt {
+        let flags = search.clause_flags(reference)
+        let lbd = flags & CLAUSE_LBD
+        if lbd > LBD_USEFUL || flags & CLAUSE_VIVIFIED != 0 { continue }
+        candidates.push(Candidate { reference, lbd, size: search.clause_size(reference).to_u32() })
+    }
+    candidates.sort_by { a, b => compare_candidates(a, b) }
+    let references: Vec<u32> = []
+    for candidate in candidates { references.push(candidate.reference) }
+    references
+}
+
+/// Fills `shorter` if the clause follows from fewer of its literals.
+priv fn Search.try_shorter(mut search: Search, reference: u32, mut shorter: Vec<u32>) -> Trial {
+    let literals: Vec<u32> = []
+    push_all(mut literals, search.clause_literals(reference))
+    for literal in literals {
+        if search.is_true(literal) { return .Satisfied }
+    }
+    let scores = search.order.scores
+    literals.sort_by { a, b => compare_scores(scores, a, b) }
+    shorter.clear()
+    for literal in literals {
+        if search.is_false(literal) { continue }
+        if search.is_true(literal) {
+            // The clause itself says so when all others are false; then those that were not assumed are not needed.
+            if search.causes[(literal >> 1).to_u64()].reason != reference {
+                search.conflict.clear()
+                search.conflict.push(literal ^ 1)
+                search.trace_decisions(mut shorter)
+            }
+            shorter.push(literal)
+            break
+        }
+        shorter.push(literal)
+        search.decide(literal ^ 1)
+        if search.propagate() { continue }
+        search.trace_decisions(mut shorter)
+        break
+    }
+    assert shorter.len() > 0
+    if shorter.len() < literals.len() { .Shorter } else { .Same }
+}
+
+priv fn compare_scores(scores: [f64], left: u32, right: u32) -> std.Ordering {
+    let left_score = scores[(left >> 1).to_u64()]
+    let right_score = scores[(right >> 1).to_u64()]
+    if left_score != right_score { return if left_score > right_score { .Less } else { .Greater } }
+    left.cmp(right)
+}
+
+priv fn Search.add_shorter(mut search: Search, literals: [u32], lbd: u32) {
+    if literals.len() > 1 {
+        let reference = search.add_learnt(literals, std.num.min(lbd, literals.len().to_u32() - 1))
+        if literals.len() > 2 { search.arena[reference.to_u64() + 1] |= CLAUSE_VIVIFIED }
+        return
+    }
+    search.imply(literals[0], NO_REASON)
+    search.is_contradictory = !search.propagate()
+}
+
+/// Fills `decisions` with the negations of all decisions that `conflict`, false literals, goes back to.
+pub fn Search.trace_decisions(mut search: Search, mut decisions: Vec<u32>) {
+    assert search.level() > 0
+    assert search.analysis.marked.is_empty()
+    decisions.clear()
+    search.mark_false(search.conflict.clone())
+    let index = search.trail_length
+    while index > search.level_starts[0].to_u64() {
+        index -= 1
+        let literal = search.trail[index]
+        if search.analysis.marks[(literal >> 1).to_u64()] == MARK_NONE { continue }
+        if search.causes[(literal >> 1).to_u64()].reason == NO_REASON {
+            decisions.push(literal ^ 1)
+            continue
+        }
+        search.explain(literal)
+        search.mark_false(search.analysis.reason.clone())
+    }
+    for variable in search.analysis.marked { search.analysis.marks[variable.to_u64()] = MARK_NONE }
+    search.analysis.marked.clear()
+}
+
+priv fn Search.mark_false(mut search: Search, literals: [u32]) {
+    for literal in literals {
+        assert search.is_false(literal)
+        if search.level_of(literal) > 0 { search.mark(literal >> 1, MARK_SEEN) }
+    }
+}

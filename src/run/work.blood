@@ -1,0 +1,36 @@
+namespace clingore.run
+
+/// For `--stats`: the size of the ground program, and what it took to solve it.
+pub struct Work {
+    pub atom_count: u64 = 0
+    pub rule_count: u64 = 0
+    pub solver: clingore.solver.Statistics
+}
+
+struct WorkField {
+    name: str
+    count: u64
+}
+
+pub fn Work.new() -> Work { Work { solver: clingore.solver.Statistics {} } }
+
+/// Before the step goes to the solver.
+fn Work.add_step(mut work: Work, step: clingore.program.Step) {
+    work.atom_count = std.num.max(work.atom_count, step.atom_max.to_u64())
+    work.rule_count += step.rules.len()
+}
+
+fn Work.fields(work: Work) -> [WorkField; 10] {
+    [
+        WorkField { name: "Atoms", count: work.atom_count },
+        WorkField { name: "Rules", count: work.rule_count },
+        WorkField { name: "Variables", count: work.solver.variable_count },
+        WorkField { name: "Constraints", count: work.solver.constraint_count },
+        WorkField { name: "Decisions", count: work.solver.decision_count },
+        WorkField { name: "Propagations", count: work.solver.propagation_count },
+        WorkField { name: "Conflicts", count: work.solver.conflict_count },
+        WorkField { name: "Restarts", count: work.solver.restart_count },
+        WorkField { name: "Learnt", count: work.solver.learnt_count },
+        WorkField { name: "Loops", count: work.solver.loop_count },
+    ]
+}

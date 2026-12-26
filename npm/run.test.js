@@ -28,7 +28,25 @@ test('takes arguments and files', () => {
   assert.deepEqual(answers[0].atoms.sort(), ['a(1)', 'a(2)', 'b'])
   const printed = run(['x.lp', '--verbose=0'], { files: { 'x.lp': 'a.' } })
   assert.deepEqual(printed, { exitStatus: 30, output: 'a\nSATISFIABLE\n', messages: '' })
-  assert.equal(run(['--mode=gringo', '--text'], { input: 'a(1..2).' }).output, 'a(1).\na(2).\n')
+})
+
+test('finds all answers', () => {
+  const { answers } = solve('{a; b}.', { arguments: ['0'] })
+  const texts = answers.map(({ atoms }) => atoms.sort().join(' '))
+  assert.deepEqual(texts.sort(), ['', 'a', 'a b', 'b'])
+})
+
+test('includes a file once, whatever path leads to it', () => {
+  const files = { 'data/a.lp': '#include "../data/b.lp". #include "./b.lp".', 'data/b.lp': 'b.' }
+  const { answers, messages } = solve('#include "./data/a.lp".', { files })
+  assert.deepEqual(answers[0].atoms, ['b'])
+  assert.match(messages, /file was read already/)
+  assert.throws(() => solve('#include "toString".', { files }), ClingoreError)
+})
+
+test('writes ground programs', () => {
+  const { output } = run(['--mode=gringo', '--text'], { input: 'a(1..2).' })
+  assert.deepEqual(output.trimEnd().split('\n').sort(), ['a(1).', 'a(2).'])
 })
 
 test('solves step by step', () => {
@@ -39,14 +57,14 @@ test('solves step by step', () => {
 
 test('says what is wrong', () => {
   const refused = (text) => (error) => error instanceof ClingoreError && error.message.includes(text)
-  assert.throws(() => solve('a :- '), refused('-:1:6: error: syntax error'))
+  assert.throws(() => solve('a :- '), refused('<stdin>:1:6 parse'))
   assert.throws(() => solve('#include "x.lp".'), refused('file could not be opened'))
   assert.throws(() => solve('a.', { arguments: ['--no-such-option'] }), refused('no-such-option'))
   assert.throws(() => solve('a.', { arguments: ['--help'] }), refused('nothing to solve'))
   assert.throws(() => solve('a.', { models: 0 }), refused('there is no option `models`'))
   assert.throws(() => solve(5), TypeError)
   assert.throws(() => run(['a\0b']), TypeError)
-  assert.match(solve('a :- b.').messages, /info: atom does not occur in any rule head/)
+  assert.match(solve('a :- b.').messages, /no rule has b\/0 in its head/)
   assert.equal(run(['missing.lp']).exitStatus, 65)
 })
 

@@ -1,0 +1,35 @@
+/// What the outputs of all steps are called. A step is cleared once the solver has it, but its names are needed for as
+/// long as there are answers to print.
+namespace clingore.program
+
+pub struct Names {
+    /// By the number of the output, counted over all steps from 0.
+    priv names: Vec<Name>
+    priv texts: Vec<u8>
+}
+
+pub fn Names.new() -> Names { Names { names: [], texts: [] } }
+
+/// Call it for every step, in order, before the step is cleared.
+pub fn Names.extend(mut names: Names, step: Step) {
+    let offset = names.texts.len()
+    assert offset + step.texts.len() < std.u32.MAX.to_u64()
+    for byte in step.texts { names.texts.push(byte) }
+    for output in step.outputs {
+        let name: Name = match output.name {
+            .Symbol(symbol) => .Symbol(symbol)
+            .Text(range) => .Text(Range { start: range.start + offset.to_u32(), end: range.end + offset.to_u32() })
+        }
+        names.names.push(name)
+    }
+}
+
+/// `push_symbol` is what the grounder offers for this; a program read from `aspif` has no symbols.
+pub fn Names.push(
+    names: Names, output: u32, mut out: std.bytes.Bytes, push_symbol: (u32, mut std.bytes.Bytes) -> (),
+) {
+    match names.names[output.to_u64()] {
+        .Symbol(symbol) => push_symbol(symbol, mut out)
+        .Text(range) => out.push_bytes(names.texts.view_of()[range.start.to_u64()..range.end.to_u64()])
+    }
+}

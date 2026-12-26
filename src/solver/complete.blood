@@ -1,0 +1,256 @@
+/// Clark's completion: an atom holds exactly when one of the bodies that support it does. Atoms that are the same as a body
+/// or as another literal get no variable of their own, which saves about half of all variables.
+namespace clingore.solver
+
+/// While the literal of an atom is looked for.
+priv const IN_PROGRESS: u32 = std.u32.MAX - 1
+
+pub struct Completion {
+    pub set: RuleSet
+    /// By atom: it has a variable of its own that the clauses have to tie to its bodies.
+    pub is_own: Vec<bool>
+    /// By body: something else than a constraint refers to it.
+    pub is_used: Vec<bool>
+    /// From the content of sums to the first body that has it, so that different bounds share the counters.
+    priv sum_table: BodyTable
+    /// By body: the sum of the search.
+    priv sums: Vec<u32>
+}
+
+pub fn Completion.new(move set: RuleSet, atom_count: u64) -> Completion {
+    let count = set.bodies.len()
+    Completion {
+        set: move set, is_own: Vec.filled(atom_count, false), is_used: Vec.filled(count, false)
+        sum_table: BodyTable.new(count), sums: Vec.filled(count, std.u32.MAX)
+    }
+}
+
+/// Gives every atom that the step defines its literal.
+pub fn Completion.assign_literals(
+    mut completion: Completion, mut program: Program, mut search: Search, truths: Truths,
+) {
+    let path: Vec<u32> = []
+    for atom in 1..truths.values.len() {
+        let known = program.literals[atom]
+        if known != NO_LITERAL {
+            // External up to now: other constraints know it by its literal already.
+            if truths.is_free[atom] { continue }
+            if truths.values[atom] == TRUE { search.add_clause([known]) } else { completion.is_own[atom] = true }
+            continue
+        }
+        if truths.values[atom] == TRUE {
+            program.literals[atom] = TRUE_LITERAL
+        } else if truths.is_free[atom] {
+            program.literals[atom] = search.add_variable()
+        } else if truths.support_counts[atom] > 0 {
+            completion.resolve(mut program, mut search, truths, atom.to_u32(), mut path)
+        }
+    }
+}
+
+/// Follows atoms that are the same as one literal of another atom, to one that is not or that is known.
+priv fn Completion.resolve(
+    mut completion: Completion, mut program: Program, mut search: Search, truths: Truths, first: u32, mut path: Vec<u32>,
+) {
+    path.clear()
+    let atom = first
+    while program.literals[atom.to_u64()] == NO_LITERAL {
+        if completion.same_literal(atom) is .Some(literal) {
+            assert truths.of(literal) == OPEN
+            program.literals[atom.to_u64()] = IN_PROGRESS
+            path.push(atom)
+            atom = literal.atom()
+        } else {
+            program.literals[atom.to_u64()] = completion.base_literal(mut search, truths, atom)
+        }
+    }
+    // The path is a cycle: one atom of it needs a variable, and its rule becomes a clause.
+    if program.literals[atom.to_u64()] == IN_PROGRESS {
+        program.literals[atom.to_u64()] = search.add_variable()
+        completion.is_own[atom.to_u64()] = true
+    }
+    while path.try_pop() is .Some(same) {
+        if program.literals[same.to_u64()] != IN_PROGRESS { continue }
+        let .Some(literal) = completion.same_literal(same) else { assert false }
+        program.literals[same.to_u64()] = program.literal(literal)
+    }
+}
+
+/// The only literal of the only body of the atom.
+priv fn Completion.same_literal(completion: Completion, atom: u32) -> Option<clingore.program.Literal> {
+    let supports = completion.set.supports_of(atom)
+    if supports.len() != 1 || supports[0].is_choice { return .None }
+    let body = completion.set.bodies[supports[0].body.to_u64()]
+    if !(body.kind is .Every) || body.end - body.start != 1 { return .None }
+    .Some(completion.set.literals[body.start.to_u64()])
+}
+
+/// The literal of an atom that is not the same as another one.
+priv fn Completion.base_literal(
+    mut completion: Completion, mut search: Search, truths: Truths, atom: u32,
+) -> u32 {
+    assert truths.values[atom.to_u64()] != TRUE
+    if truths.is_free[atom.to_u64()] { return search.add_variable() }
+    let supports = completion.set.supports_of(atom)
+    if supports.is_empty() { return FALSE_LITERAL }
+    if supports.len() == 1 && !supports[0].is_choice {
+        let body = supports[0].body.to_u64()
+        if completion.set.bodies[body].literal == NO_LITERAL {
+            completion.set.bodies[body].literal = search.add_variable()
+        }
+        return completion.set.bodies[body].literal
+    }
+    completion.is_own[atom.to_u64()] = true
+    search.add_variable()
+}
+
+/// Turns bodies, supports and constraints into clauses and sums.
+pub fn Completion.emit(mut completion: Completion, program: Program, mut search: Search) {
+    let clause: Vec<u32> = []
+    for body in 0..completion.set.bodies.len() {
+        if completion.is_used[body] { completion.define_body(program, mut search, body, mut clause) }
+    }
+    for atom in 1..completion.is_own.len() {
+        if !completion.is_own[atom] { continue }
+        let literal = program.literals[atom]
+        clause.clear()
+        clause.push(literal ^ 1)
+        for support in completion.set.supports_of(atom.to_u32()) {
+            let body = completion.set.bodies[support.body.to_u64()].literal
+            assert body != NO_LITERAL
+            clause.push(body)
+            if !support.is_choice { search.add_clause([body ^ 1, literal]) }
+        }
+        search.add_clause(clause)
+    }
+    for body in completion.set.constraints { completion.forbid(program, mut search, body.to_u64(), mut clause) }
+}
+
+/// Before `emit`: finds the bodies that need a literal.
+pub fn Completion.mark_used(mut completion: Completion) {
+    for support in completion.set.supports {
+        completion.is_used[support.body.to_u64()] = true
+        let body = completion.set.bodies[support.body.to_u64()]
+        if body.kind is .Shift { completion.is_used[body.base.to_u64()] = true }
+    }
+}
+
+priv fn Completion.define_body(
+    mut completion: Completion, program: Program, mut search: Search, index: u64, mut clause: Vec<u32>,
+) {
+    let body = completion.set.bodies[index]
+    if body.kind is .Sum { return completion.define_sum(program, mut search, index) }
+    clause.clear()
+    if body.kind is .Every {
+        for literal in completion.set.literals_of(body) { clause.push(program.literal(literal)) }
+    } else {
+        let base = completion.set.bodies[body.base.to_u64()].literal
+        assert base != NO_LITERAL
+        clause.push(base)
+        for place in body.start..body.end {
+            clause.push(program.literals[completion.set.head_atoms[place.to_u64()].to_u64()] ^ 1)
+        }
+    }
+    if body.literal == NO_LITERAL {
+        completion.set.bodies[index].literal = search.conjunction(clause)
+    } else if clause.len() == 0 {
+        search.add_clause([body.literal])
+    } else {
+        search.define_conjunction(body.literal, clause)
+    }
+}
+
+/// A sum that any one of its literals reaches is a clause, a small count some clauses; all others are counted.
+priv fn Completion.define_sum(mut completion: Completion, program: Program, mut search: Search, index: u64) {
+    let body = completion.set.bodies[index]
+    let literal = if body.literal == NO_LITERAL { search.add_variable() } else { body.literal }
+    completion.set.bodies[index].literal = literal
+    if completion.is_disjunction(body) {
+        let clause: Vec<u32> = [literal ^ 1]
+        for item in completion.set.literals_of(body) {
+            clause.push(program.literal(item))
+            search.add_clause([program.literal(item) ^ 1, literal])
+        }
+        search.add_clause(clause)
+        return
+    }
+    if completion.is_small_count(body) {
+        let literals: Vec<u32> = []
+        for item in completion.set.literals_of(body) { literals.push(program.literal(item)) }
+        return search.define_count(literal, literals, body.bound.to_u64())
+    }
+    let sum = completion.sum_of(program, mut search, index.to_u32())
+    let found = search.add_bound(sum, body.bound, literal)
+    if found != literal { search.add_equality(found, literal) }
+}
+
+pub fn Search.add_equality(mut search: Search, left: u32, right: u32) {
+    search.add_clause([left ^ 1, right])
+    search.add_clause([left, right ^ 1])
+}
+
+priv fn Completion.is_disjunction(completion: Completion, body: RuleBody) -> bool {
+    for place in body.start..body.end {
+        if completion.set.weights[place.to_u64()].to_i64() < body.bound { return false }
+    }
+    true
+}
+
+priv fn Completion.is_small_count(completion: Completion, body: RuleBody) -> bool {
+    for place in body.start..body.end {
+        if completion.set.weights[place.to_u64()] != 1 { return false }
+    }
+    is_small_count((body.end - body.start).to_u64(), body.bound.to_u64())
+}
+
+/// The sum with the content of the body. Its weights were cut to the bound, but that only keeps some sums apart.
+priv fn Completion.sum_of(mut completion: Completion, program: Program, mut search: Search, index: u32) -> u32 {
+    let body = completion.set.bodies[index.to_u64()]
+    let hash = hash_literals(completion.set.literals_of(body), 0)
+    let slot = completion.sum_table.first_slot(hash)
+    while completion.sum_table.body_at(slot) is .Some(other) {
+        if completion.sum_table.hash_at(slot) == hash {
+            if completion.has_same_content(body, completion.set.bodies[other.to_u64()]) { return completion.sums[other.to_u64()] }
+        }
+        slot = completion.sum_table.next_slot(slot)
+    }
+    completion.sum_table.put(slot, hash, index)
+    let entries: Vec<SumEntry> = []
+    for place in body.start..body.end {
+        let literal = program.literal(completion.set.literals[place.to_u64()])
+        entries.push(SumEntry { literal, weight: completion.set.weights[place.to_u64()] })
+    }
+    completion.sums[index.to_u64()] = search.add_sum(entries)
+    completion.sums[index.to_u64()]
+}
+
+priv fn Completion.has_same_content(completion: Completion, left: RuleBody, right: RuleBody) -> bool {
+    if left.end - left.start != right.end - right.start { return false }
+    for offset in 0..left.end - left.start {
+        let left_place = (left.start + offset).to_u64()
+        let right_place = (right.start + offset).to_u64()
+        if completion.set.literals[left_place] != completion.set.literals[right_place] { return false }
+        if completion.set.weights[left_place] != completion.set.weights[right_place] { return false }
+    }
+    true
+}
+
+/// A constraint needs no literal for its body, unless there is one for another reason.
+priv fn Completion.forbid(
+    mut completion: Completion, program: Program, mut search: Search, index: u64, mut clause: Vec<u32>,
+) {
+    let body = completion.set.bodies[index]
+    if body.literal != NO_LITERAL {
+        search.add_clause([body.literal ^ 1])
+        return
+    }
+    if body.kind is .Sum {
+        completion.set.bodies[index].literal = FALSE_LITERAL
+        completion.define_sum(program, mut search, index)
+        return
+    }
+    completion.set.bodies[index].literal = FALSE_LITERAL
+    clause.clear()
+    for literal in completion.set.literals_of(body) { clause.push(program.literal(literal) ^ 1) }
+    search.add_clause(clause)
+}

@@ -1,0 +1,297 @@
+/// From the parser's tree to `Code`. The tree has children before their parents, just as a `Term` has its operands first, so
+/// one loop over a node's descendants does it.
+namespace clingore.grounder
+
+/// Where a statement stands, and the variables it has so far.
+pub struct Scope {
+    pub part: u32 = BASE_PART
+    pub source: u32
+    /// Names of the part's parameters, as texts.
+    pub parameters: Vec<u32>
+    /// Of the statement; the parameters first.
+    pub variables: Vec<u32>
+}
+
+pub fn Scope.new(source: u32) -> Scope { Scope { source, parameters: [], variables: [] } }
+
+pub fn Scope.start_statement(mut scope: Scope) {
+    scope.variables.clear()
+    for parameter in scope.parameters { scope.variables.push(parameter) }
+}
+
+pub fn Scope.variable(mut scope: Scope, name: u32) -> u32 {
+    for index in 0..scope.variables.len() {
+        if scope.variables[index] == name { return index.to_u32() }
+    }
+    scope.variables.push(name)
+    scope.variables.len().to_u32() - 1
+}
+
+@inline
+pub fn token_text(tree: clingore.syntax.Tree, source: [u8], token: u32) -> [u8] from { source } {
+    clingore.syntax.text_of(source, tree.token(token).span)
+}
+
+pub fn node_span(tree: clingore.syntax.Tree, node: u32) -> clingore.syntax.Span {
+    let found = tree.node(node)
+    clingore.syntax.Span { start: tree.token(found.token_start).span.start, end: tree.token(found.token_end - 1).span.end }
+}
+
+pub fn Program.lower_term(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> Term {
+    let start = program.codes.mark()
+    for index in tree.extents[node.to_u64()].first_descendant..=node { lower_node(mut program, mut scope, tree, source, index) }
+    program.codes.term_since(start)
+}
+
+/// Like `lower_term`, but the name of an atom is not a constant, and must not become one symbol with its arguments:
+/// `#const p=1. p.` is still the atom `p`.
+pub fn Program.lower_atom(
+    mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], node: u32,
+) -> Term {
+    let term = program.lower_term(mut scope, tree, source, node)
+    let atoms: Vec<Term> = [term]
+    let folded: Vec<u32> = []
+    while atoms.try_pop() is .Some(next) {
+        match program.codes.top(next) {
+            .Unary(_) | .Pool(_) => {
+                for operand in program.codes.operands(next) { atoms.push(operand) }
+            }
+            .Symbol(symbol) if program.symbols.kind(symbol) is .Function => folded.push(next.start)
+            // Neither is it a parameter: clingo fails with an internal error once the part is ground.
+            .Variable(_) => folded.push(next.start)
+            _ => ()
+        }
+    }
+    if folded.len() == 0 { return term }
+    let start = program.codes.mark()
+    for index in term.start..term.end {
+        let code = program.codes.codes[index.to_u64()]
+        if code is .Symbol(symbol) && has_word(folded, index) {
+            let arguments = program.symbols.arguments_of(symbol)
+            for argument in arguments { program.codes.codes.push(.Symbol(argument)) }
+            program.codes.codes.push(.Function { name: program.symbols.name(symbol), arity: arguments.len().to_u32() })
+            if program.symbols.is_negative(symbol) { program.codes.codes.push(.Unary(.Negate)) }
+        } else if code is .Variable(variable) && has_word(folded, index) {
+            program.codes.codes.push(.Function { name: scope.variables[variable.to_u64()], arity: 0 })
+        } else {
+            program.codes.codes.push(code)
+        }
+    }
+    program.codes.term_since(start)
+}
+
+pub fn lower_node(mut program: Program, mut scope: Scope, tree: clingore.syntax.Tree, source: [u8], index: u32) {
+    let node = tree.node(index)
+    match node.kind {
+        .NameTerm => {
+            let is_script = tree.token(node.token_start).kind is .At
+            if is_script {
+                program.codes.codes.push(.Script { arity: 0 })
+            } else {
+                push_name(mut program, scope, token_text(tree, source, node.token_start))
+            }
+        }
+        .VariableTerm => {
+            let name = program.symbols.texts.intern(token_text(tree, source, node.token_start))
+            program.codes.codes.push(.Variable(scope.variable(name)))
+        }
+        .AnonymousTerm => program.codes.codes.push(.Anonymous)
+        .ConstantTerm => push_constant(mut program, tree, source, node.token_start)
+        .PlaceholderTerm => program.fail_at(Place { source: scope.source, span: node_span(tree, index) }, "a template placeholder is not a term")
+        .TermList => finish_arguments(mut program, tree, source, index)
+        .FunctionTerm => {
+            let is_script = tree.token(node.token_start).kind is .At
+            let name_token = if is_script { node.token_start + 1 } else { node.token_start }
+            let name = program.symbols.texts.intern(token_text(tree, source, name_token))
+            finish_pool(mut program, tree, node.first_child, name, is_script)
+        }
+        .TupleTerm | .AbsoluteTerm => finish_pool(mut program, tree, index, NO_NAME, false)
+        .UnaryTerm => {
+            let is_minus = tree.token(node.token_start).kind is .Minus
+            push_unary(mut program, if is_minus { .Negate } else { .Complement })
+        }
+        .BinaryTerm => push_binary(mut program, operator_of(tree.token(tree.node(node.first_child).token_end).kind))
+        .IntervalTerm => program.codes.codes.push(.Interval)
+        _ => assert node.kind is .ArgumentList
+    }
+}
+
+priv fn operator_of(kind: clingore.syntax.TokenKind) -> Operator {
+    match kind {
+        .Plus => .Add
+        .Minus => .Subtract
+        .Star => .Multiply
+        .Slash => .Divide
+        .Backslash => .Modulo
+        .StarStar => .Power
+        .Ampersand => .And
+        .Question => .Or
+        _ => {
+            assert kind is .Caret
+            .ExclusiveOr
+        }
+    }
+}
+
+/// A parameter of the part, or a constant term.
+priv fn push_name(mut program: Program, scope: Scope, text: [u8]) {
+    let name = program.symbols.texts.intern(text)
+    for index in 0..scope.parameters.len() {
+        if scope.parameters[index] == name {
+            program.codes.codes.push(.Variable(index.to_u32()))
+            return
+        }
+    }
+    let nothing: Vec<u32> = []
+    program.codes.codes.push(.Symbol(program.symbols.function(name, false, nothing)))
+}
+
+priv fn push_constant(mut program: Program, tree: clingore.syntax.Tree, source: [u8], token: u32) {
+    let text = token_text(tree, source, token)
+    let symbol = match tree.token(token).kind {
+        .KeywordInfimum => INFIMUM
+        .KeywordSupremum => SUPREMUM
+        .String => {
+            let content = unquoted(text)
+            program.symbols.string(content)
+        }
+        _ => {
+            assert tree.token(token).kind is .Number
+            program.symbols.number(number_of_text(text))
+        }
+    }
+    program.codes.codes.push(.Symbol(symbol))
+}
+
+pub fn unquoted(text: [u8]) -> Vec<u8> {
+    assert text.len() >= 2
+    let content: Vec<u8> = []
+    let at: u64 = 1
+    while at < text.len() - 1 {
+        let byte = text[at]
+        if byte == '\\' {
+            at += 1
+            byte = if text[at] == 'n' { '\n' } else { text[at] }
+        }
+        content.push(byte)
+        at += 1
+    }
+    content
+}
+
+/// Decimal, `0x`, `0o` or `0b`. Digits beyond 32 bits are lost, as in clingo.
+@overflow(wrap)
+pub fn number_of_text(text: [u8]) -> i32 {
+    let base: u32 = 10
+    let start: u64 = 0
+    if text.len() > 2 && text[0] == '0' {
+        base = match text[1] {
+            'x' => 16
+            'o' => 8
+            'b' => 2
+            _ => 10
+        }
+        if base != 10 { start = 2 }
+    }
+    let value: u32 = 0
+    for index in start..text.len() {
+        let byte = text[index].to_u32()
+        let digit = if byte >= 97 { byte - 87 } else if byte >= 65 { byte - 55 } else { byte - 48 }
+        value = value * base + digit
+    }
+    value.to_i32()
+}
+
+/// One alternative of a pool, or all arguments when there is no pool.
+priv fn finish_arguments(mut program: Program, tree: clingore.syntax.Tree, source: [u8], index: u32) {
+    let node = tree.node(index)
+    let parent = tree.node(node.parent)
+    if parent.kind is .AbsoluteTerm {
+        push_unary(mut program, .Absolute)
+        return
+    }
+    let count = tree.child_count(index).to_u32()
+    if parent.kind is .TupleTerm {
+        let has_comma = tree.token(node.token_end - 1).kind is .Comma
+        if count != 1 || has_comma { push_function(mut program, NO_NAME, count) }
+        return
+    }
+    if !(parent.kind is .ArgumentList) { return }
+    let function = tree.node(parent.parent)
+    assert function.kind is .FunctionTerm
+    if tree.token(function.token_start).kind is .At {
+        program.codes.codes.push(.Script { arity: count })
+    } else {
+        push_function(mut program, program.symbols.texts.intern(token_text(tree, source, function.token_start)), count)
+    }
+}
+
+/// `list` has one child for every alternative that is not empty. `f(;a)` is `f` and `f(a)`.
+priv fn finish_pool(mut program: Program, tree: clingore.syntax.Tree, list: u32, name: u32, is_script: bool) {
+    let written = tree.child_count(list).to_u32()
+    let alternatives = 1 + own_semicolons(tree, list)
+    assert written <= alternatives
+    for _ in written..alternatives {
+        if is_script { program.codes.codes.push(.Script { arity: 0 }) } else { push_function(mut program, name, 0) }
+    }
+    if alternatives > 1 { program.codes.codes.push(.Pool(alternatives)) }
+}
+
+/// Those of the node itself, not of its children.
+priv fn own_semicolons(tree: clingore.syntax.Tree, index: u32) -> u32 {
+    let node = tree.node(index)
+    let count: u32 = 0
+    let child = node.first_child
+    let token = node.token_start
+    while token < node.token_end {
+        if child != clingore.syntax.NONE && tree.node(child).token_start == token {
+            token = tree.node(child).token_end
+            child = tree.node(child).next_sibling
+            continue
+        }
+        if tree.token(token).kind is .Semicolon { count += 1 }
+        token += 1
+    }
+    count
+}
+
+/// Ground terms become one symbol at once. Facts depend on that to be cheap.
+pub fn push_function(mut program: Program, name: u32, arity: u32) {
+    let end = program.codes.codes.len()
+    let start = end - arity.to_u64()
+    let arguments: Vec<u32> = []
+    for index in start..end {
+        let .Symbol(symbol) = program.codes.codes[index] else {
+            program.codes.codes.push(.Function { name, arity })
+            return
+        }
+        arguments.push(symbol)
+    }
+    program.codes.codes.truncate(start)
+    program.codes.codes.push(.Symbol(program.symbols.function(name, false, arguments)))
+}
+
+/// Constants may still get another value, so only numbers can be calculated with already.
+priv fn push_unary(mut program: Program, operator: UnaryOperator) {
+    let last = program.codes.codes.len() - 1
+    if program.codes.codes[last] is .Symbol(symbol) && program.symbols.number_of(symbol) is .Some(_) {
+        program.codes.codes[last] = .Symbol(apply_unary(mut program.symbols, operator, symbol))
+        return
+    }
+    program.codes.codes.push(.Unary(operator))
+}
+
+priv fn push_binary(mut program: Program, operator: Operator) {
+    let last = program.codes.codes.len() - 1
+    if program.codes.codes[last] is .Symbol(right) && program.codes.codes[last - 1] is .Symbol(left) {
+        let result = apply(mut program.symbols, operator, left, right)
+        if result != UNDEFINED {
+            program.codes.codes.truncate(last)
+            program.codes.codes[last - 1] = .Symbol(result)
+            return
+        }
+    }
+    program.codes.codes.push(.Binary(operator))
+}

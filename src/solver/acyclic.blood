@@ -1,0 +1,163 @@
+/// `#edge`: the edges whose conditions hold must not make a cycle.
+namespace clingore.solver
+
+@derive(Copy)
+priv struct GraphEdge {
+    source: u32
+    target: u32
+    condition: u32
+}
+
+pub struct Acyclic {
+    priv edges: Vec<GraphEdge>
+    /// By node: numbers of edges, sorted by node, and where each node begins.
+    priv outgoing: Vec<u32>
+    priv outgoing_starts: Vec<u32>
+    priv incoming: Vec<u32>
+    priv incoming_starts: Vec<u32>
+    /// Edges by the literal of their condition, sorted.
+    priv by_condition: Vec<u32>
+    priv head: u64
+    /// By node: the edge over which the current walk has come, plus 1.
+    priv ahead: Vec<u32>
+    priv behind: Vec<u32>
+    priv queue: Vec<u32>
+}
+
+pub fn Acyclic.new() -> Acyclic {
+    Acyclic {
+        edges: [], outgoing: [], outgoing_starts: [], incoming: [], incoming_starts: [], by_condition: [], head: 0
+        ahead: [], behind: [], queue: []
+    }
+}
+
+pub fn Acyclic.rewind(mut acyclic: Acyclic, trail_length: u64) { acyclic.head = std.num.min(acyclic.head, trail_length) }
+
+/// Builds the graph of all steps anew.
+pub fn Acyclic.build(mut acyclic: Acyclic, arcs: [Arc]) {
+    if acyclic.edges.len() == arcs.len() { return }
+    let numbers: Map<i32, u32> = Map.new()
+    acyclic.edges.clear()
+    acyclic.by_condition.clear()
+    for arc in arcs {
+        for name in [arc.source, arc.target] {
+            if !numbers.contains(name) { numbers.insert(name, numbers.len().to_u32()) }
+        }
+        let source = numbers.lookup(arc.source) ?? 0
+        let target = numbers.lookup(arc.target) ?? 0
+        acyclic.by_condition.push(acyclic.edges.len().to_u32())
+        acyclic.edges.push(GraphEdge { source, target, condition: arc.condition })
+    }
+    let count = numbers.len()
+    acyclic.ahead = Vec.filled(count, 0u32)
+    acyclic.behind = Vec.filled(count, 0u32)
+    let edges = acyclic.edges.clone()
+    acyclic.by_condition.sort_by { a, b => edges[a.to_u64()].condition.cmp(edges[b.to_u64()].condition) }
+    let sources = edges.map { edge => edge.source }
+    let targets = edges.map { edge => edge.target }
+    sort_edges(sources, count, mut acyclic.outgoing, mut acyclic.outgoing_starts)
+    sort_edges(targets, count, mut acyclic.incoming, mut acyclic.incoming_starts)
+    acyclic.head = 0
+}
+
+/// Counting sort of the edges by the node that `nodes` gives for each.
+priv fn sort_edges(nodes: [u32], count: u64, mut sorted: Vec<u32>, mut starts: Vec<u32>) {
+    starts = Vec.filled(count + 1, 0u32)
+    for node in nodes { starts[node.to_u64() + 1] += 1 }
+    for node in 1..count + 1 { starts[node] += starts[node - 1] }
+    let ends = starts.clone()
+    sorted = Vec.filled(nodes.len(), 0u32)
+    for edge in 0..nodes.len() {
+        let node = nodes[edge].to_u64()
+        sorted[ends[node].to_u64()] = edge.to_u32()
+        ends[node] += 1
+    }
+}
+
+/// Forbids edges that would close a cycle. False on a conflict, which is in `search.conflict` then.
+pub fn Acyclic.propagate(mut acyclic: Acyclic, mut search: Search) -> bool {
+    if acyclic.edges.is_empty() { return true }
+    while acyclic.head < search.trail_length {
+        let literal = search.trail[acyclic.head]
+        acyclic.head += 1
+        let index = acyclic.first_with(literal)
+        while index < acyclic.by_condition.len() {
+            let edge = acyclic.by_condition[index]
+            if acyclic.edges[edge.to_u64()].condition != literal { break }
+            if !acyclic.add_edge(mut search, edge) { return false }
+            index += 1
+        }
+    }
+    true
+}
+
+priv fn Acyclic.first_with(acyclic: Acyclic, condition: u32) -> u64 {
+    let low: u64 = 0
+    let high = acyclic.by_condition.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if acyclic.edges[acyclic.by_condition[middle].to_u64()].condition < condition { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Walks from the edge in both directions. An open edge from what is ahead to what is behind would close a cycle.
+priv fn Acyclic.add_edge(mut acyclic: Acyclic, mut search: Search, edge: u32) -> bool {
+    let added = acyclic.edges[edge.to_u64()]
+    acyclic.walk(mut search, added.target, true)
+    acyclic.walk(mut search, added.source, false)
+    if added.source == added.target || acyclic.ahead[added.source.to_u64()] != 0 {
+        search.conflict.clear()
+        search.conflict.push(added.condition ^ 1)
+        acyclic.push_path(added.source, added.target, true, mut search.conflict)
+        return false
+    }
+    for index in 0..acyclic.edges.len() {
+        let other = acyclic.edges[index]
+        if !search.is_open(other.condition) { continue }
+        let is_ahead = other.source == added.target || acyclic.ahead[other.source.to_u64()] != 0
+        let is_behind = other.target == added.source || acyclic.behind[other.target.to_u64()] != 0
+        if !is_ahead || !is_behind { continue }
+        let reason: Vec<u32> = [added.condition ^ 1]
+        acyclic.push_path(other.source, added.target, true, mut reason)
+        acyclic.push_path(other.target, added.source, false, mut reason)
+        let shared = if search.level() == 0 { NO_REASON } else { search.add_shared_reason(reason) }
+        search.imply(other.condition ^ 1, shared)
+    }
+    search.work += acyclic.edges.len()
+    true
+}
+
+/// Notes for every node that can be reached over true edges, but for `start`, the edge to it.
+priv fn Acyclic.walk(mut acyclic: Acyclic, mut search: Search, start: u32, is_forward: bool) {
+    for node in 0..acyclic.ahead.len() { if is_forward { acyclic.ahead[node] = 0 } else { acyclic.behind[node] = 0 } }
+    acyclic.queue.clear()
+    acyclic.queue.push(start)
+    while acyclic.queue.try_pop() is .Some(node) {
+        let place = node.to_u64()
+        let first = if is_forward { acyclic.outgoing_starts[place] } else { acyclic.incoming_starts[place] }
+        let last = if is_forward { acyclic.outgoing_starts[place + 1] } else { acyclic.incoming_starts[place + 1] }
+        search.work += (last - first).to_u64()
+        for index in first..last {
+            let number = if is_forward { acyclic.outgoing[index.to_u64()] } else { acyclic.incoming[index.to_u64()] }
+            let edge = acyclic.edges[number.to_u64()]
+            let next = if is_forward { edge.target } else { edge.source }
+            let known = if is_forward { acyclic.ahead[next.to_u64()] } else { acyclic.behind[next.to_u64()] }
+            if known != 0 || next == start || !search.is_true(edge.condition) { continue }
+            if is_forward { acyclic.ahead[next.to_u64()] = number + 1 } else { acyclic.behind[next.to_u64()] = number + 1 }
+            acyclic.queue.push(next)
+        }
+    }
+}
+
+/// The negated conditions on the way that a walk from `start` has taken to `node`.
+priv fn Acyclic.push_path(acyclic: Acyclic, node: u32, start: u32, is_forward: bool, mut literals: Vec<u32>) {
+    let current = node
+    while current != start {
+        let number = if is_forward { acyclic.ahead[current.to_u64()] } else { acyclic.behind[current.to_u64()] }
+        assert number > 0
+        let edge = acyclic.edges[number.to_u64() - 1]
+        literals.push(edge.condition ^ 1)
+        current = if is_forward { edge.source } else { edge.target }
+    }
+}

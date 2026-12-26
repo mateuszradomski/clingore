@@ -1,0 +1,80 @@
+/// The solutions of sets and conditions for values that a rule comes across again. In `:- p(X, Y), #count { Z : p(X, Z) } > 1`
+/// all Y with the same X share one set. Without this, both the time and the rules would grow with the square of their number.
+namespace clingore.grounder
+
+/// Rules where values never come again are common, too. After this many without any, it is not worth to go on.
+priv const UNSHARED_MAX: u32 = 64
+
+pub struct Remembered {
+    /// A goal of the rule and the values that its set depends on.
+    priv keys: Collector
+    /// Where the solutions of each key begin. They end where those of the next one begin.
+    priv starts: Vec<u32>
+    priv solutions: Vec<Solution>
+    priv key: Vec<u32>
+    priv is_shared: bool = false
+}
+
+pub fn Remembered.new() -> Remembered { Remembered { keys: Collector.new(), starts: [], solutions: [], key: [] } }
+
+/// Before another rule, or when relations have changed.
+pub fn Remembered.clear(mut remembered: Remembered) {
+    remembered.keys.clear()
+    remembered.starts.clear()
+    remembered.solutions.clear()
+    remembered.is_shared = false
+}
+
+priv fn Remembered.is_useful(remembered: Remembered) -> bool {
+    remembered.is_shared || remembered.keys.len() < UNSHARED_MAX
+}
+
+priv fn Remembered.set_key(mut remembered: Remembered, frame: Frame, rule: NormalRule, plan: RulePlan, goal: u32) {
+    remembered.key.clear()
+    remembered.key.push(goal)
+    match rule.goals[goal.to_u64()] {
+        .Aggregate(at) => {
+            let set = plan.aggregates[at.to_u64()]
+            for variable in set.needs { remembered.key.push(frame.registers[variable.to_u64()]) }
+            for index in 0..set.guards.len() {
+                if !set.is_assigned[index] { remembered.key.push(frame.registers[set.guards[index].to_u64()]) }
+            }
+        }
+        .Conditional(at) => {
+            for variable in plan.conditionals[at.to_u64()].needs { remembered.key.push(frame.registers[variable.to_u64()]) }
+        }
+        _ => ()
+    }
+}
+
+/// Adds the solutions of the goal to `solutions` if it had the same values before.
+pub fn Remembered.recall(
+    mut remembered: Remembered, frame: Frame, rule: NormalRule, plan: RulePlan, goal: u32, mut solutions: Vec<Solution>,
+) -> bool {
+    if rule.goals[goal.to_u64()] is .Theory(_) { return false }
+    if !remembered.is_useful() { return false }
+    remembered.set_key(frame, rule, plan, goal)
+    let entry = remembered.keys.find(remembered.key)
+    if entry == NOTHING { return false }
+    remembered.is_shared = true
+    let start = remembered.starts[entry.to_u64()].to_u64()
+    let is_last = entry + 1 == remembered.keys.len()
+    let end = if is_last { remembered.solutions.len() } else { remembered.starts[entry.to_u64() + 1].to_u64() }
+    for index in start..end { solutions.push(remembered.solutions[index]) }
+    true
+}
+
+/// Keeps what `solutions` has from `start` on. `recall` has just not found it.
+pub fn Remembered.keep(
+    mut remembered: Remembered, frame: Frame, rule: NormalRule, plan: RulePlan, goal: u32, solutions: Vec<Solution>, start: u64,
+) {
+    if rule.goals[goal.to_u64()] is .Theory(_) { return }
+    if !remembered.is_useful() { return }
+    // The literals of open solutions are not known yet.
+    if start < solutions.len() && solutions[start].is_open { return }
+    remembered.set_key(frame, rule, plan, goal)
+    let entry = remembered.keys.entry(remembered.key)
+    assert entry.to_u64() == remembered.starts.len()
+    remembered.starts.push(remembered.solutions.len().to_u32())
+    for index in start..solutions.len() { remembered.solutions.push(solutions[index]) }
+}

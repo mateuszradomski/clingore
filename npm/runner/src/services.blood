@@ -24,23 +24,33 @@ layer JavaScriptClock: std.sys.Clock needs { JavaScript } {
     fn sleep(_duration: std.time.Duration) {}
 }
 
-/// One thread that never waits is as busy as time goes by.
-layer WallProcessClock: clingore.run.ProcessClock needs { std.sys.Clock } {
-    fn used_ns() -> u64 { std.sys.Clock.now() }
+/// Looks where the native program looks: at the path as written, then next to the file with the `#include`.
+layer JavaScriptFiles: clingore.grounder.SourceFiles needs { JavaScript } {
+    fn read(path: str, including: str) -> clingore.grounder.SourceFile fails { clingore.grounder.Unreadable } {
+        let candidates: Vec<str> = [path.clone(), std.path.normalize(path)]
+        if !including.is_empty() {
+            if (try std.path.parent(including)).ok() is .Some(directory) {
+                candidates.push(std.path.normalize(std.path.join(directory, path)))
+            }
+        }
+        for candidate in candidates {
+            if read_file(candidate) is .Some(bytes) {
+                // The same file by another path has to get the same name.
+                let identity = std.path.normalize(candidate)
+                return clingore.grounder.SourceFile { path: move identity, text: std.bytes.Bytes.from_vec(move bytes) }
+            }
+        }
+        fail clingore.grounder.Unreadable { path: path.clone() }
+    }
 }
 
-layer JavaScriptFiles: clingore.ground.ProgramFiles needs { JavaScript } {
-    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
-        let name = std.bytes.of_str(path)
-        let size = JavaScript.file_size(name)
-        if size < 0 { fail std.sys.io(.NotFound, path) }
-        let bytes: Vec<u8> = Vec.filled(size.to_u64(), 0)
-        JavaScript.read_file(name, mut bytes)
-        bytes
-    }
-    fn canonical(path: str) -> Option<str> {
-        if JavaScript.file_size(std.bytes.of_str(path)) < 0 { .None } else { .Some(std.path.normalize(path)) }
-    }
+priv fn read_file(path: str) -> Option<Vec<u8>> needs { JavaScript } {
+    let name = std.bytes.of_str(path)
+    let size = JavaScript.file_size(name)
+    if size < 0 { return .None }
+    let bytes: Vec<u8> = Vec.filled(size.to_u64(), 0)
+    JavaScript.read_file(name, mut bytes)
+    .Some(move bytes)
 }
 
 priv const INPUT_BYTES: u64 = 64 << 10

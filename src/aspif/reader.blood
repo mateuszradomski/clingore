@@ -1,0 +1,321 @@
+/// Reads ground programs in the documented `aspif` format, one step at a time.
+namespace clingore.aspif
+
+pub struct AspifError {
+    /// From 1.
+    pub line: u64
+    pub message: str
+}
+
+/// Any number of the format fits, and adding a digit to one that is too large cannot overflow.
+priv const NUMBER_MAX: i64 = 1 << 40
+priv const HEADER: str = "asp 1 0 0"
+priv const HEADER_TAG: str = " incremental"
+
+pub struct Reader {
+    pub is_incremental: bool = false
+    priv position: u64 = 0
+    priv line: u64 = 1
+    // The lists of the statement at hand, kept for the next one.
+    priv numbers: Vec<u32>
+    priv literals: Vec<clingore.program.Literal>
+    priv weighted: Vec<clingore.program.WeightedLiteral>
+}
+
+/// `source` has to be the same in every call for one reader.
+pub fn Reader.open(source: [u8]) -> Reader fails { AspifError } {
+    let reader = Reader { numbers: [], literals: [], weighted: [] }
+    if !reader.skip_text(source, HEADER) { fail reader.error("not a program in aspif format, version 1.0.0") }
+    reader.is_incremental = reader.skip_text(source, HEADER_TAG)
+    reader.end_line(source)?
+    reader
+}
+
+/// Fills `step`, which has to be empty. False when there are no more steps.
+pub fn Reader.next_step(mut reader: Reader, source: [u8], mut step: clingore.program.Step) -> bool fails { AspifError } {
+    assert step.rules.len() == 0
+    assert step.atom_max == 0
+    if reader.position == source.len() { return false }
+    while true {
+        let kind = reader.count(source)?
+        if kind == 0 { break }
+        if kind == 10 {
+            reader.skip_line(source)
+            continue
+        }
+        reader.expect_space(source)?
+        read_statement(mut reader, source, mut step, kind)?
+        reader.end_line(source)?
+    }
+    reader.end_line(source)?
+    if !reader.is_incremental && reader.position < source.len() { fail reader.error("more than one step") }
+    true
+}
+
+priv fn read_statement(mut reader: Reader, source: [u8], mut step: clingore.program.Step, kind: u64) fails { AspifError } {
+    match kind {
+        1 => read_rule(mut reader, source, mut step)?
+        2 => {
+            let priority = reader.integer(source)?
+            reader.expect_space(source)?
+            read_weighted(mut reader, source)?
+            step.add_objective(priority, reader.weighted)
+        }
+        3 => {
+            read_atoms(mut reader, source)?
+            step.add_projection(reader.numbers)
+        }
+        4 => read_output(mut reader, source, mut step)?
+        5 => {
+            let atom = reader.atom(source)?
+            let .Some(value) = clingore.program.ExternalValue.from_code(reader.next_count(source)?) else {
+                fail reader.error("unknown value of an external atom")
+            }
+            step.add_external(atom, value)
+        }
+        6 => {
+            read_literals(mut reader, source)?
+            step.add_assumptions(reader.literals)
+        }
+        7 => read_heuristic(mut reader, source, mut step)?
+        8 => {
+            let edge_source = reader.integer(source)?
+            let edge_target = reader.next_integer(source)?
+            reader.expect_space(source)?
+            read_literals(mut reader, source)?
+            step.add_edge(edge_source, edge_target, reader.literals)
+        }
+        9 => read_theory(mut reader, source, mut step)?
+        _ => fail reader.error("unknown statement $kind")
+    }
+}
+
+priv fn read_rule(mut reader: Reader, source: [u8], mut step: clingore.program.Step) fails { AspifError } {
+    let kind: clingore.program.HeadKind = match reader.count(source)? {
+        0 => .Disjunction
+        1 => .Choice
+        _ => fail reader.error("unknown kind of head")
+    }
+    reader.expect_space(source)?
+    read_atoms(mut reader, source)?
+    match reader.next_count(source)? {
+        0 => {
+            reader.expect_space(source)?
+            read_literals(mut reader, source)?
+            step.add_rule(kind, reader.numbers, reader.literals)
+        }
+        1 => {
+            reader.expect_space(source)?
+            let bound = reader.number(source)?
+            reader.expect_space(source)?
+            read_weighted(mut reader, source)?
+            for item in reader.weighted {
+                if item.weight < 0 { fail reader.error("negative weight in a rule") }
+            }
+            step.add_sum_rule(kind, reader.numbers, bound, reader.weighted)
+        }
+        _ => fail reader.error("unknown kind of body")
+    }
+}
+
+priv fn read_output(mut reader: Reader, source: [u8], mut step: clingore.program.Step) fails { AspifError } {
+    let text = read_text(mut reader, source)?
+    reader.expect_space(source)?
+    read_literals(mut reader, source)?
+    let range = step.add_text(source[text.0..text.1])
+    step.add_output(.Text(range), reader.literals)
+}
+
+priv fn read_heuristic(mut reader: Reader, source: [u8], mut step: clingore.program.Step) fails { AspifError } {
+    let .Some(modifier) = clingore.program.HeuristicModifier.from_code(reader.count(source)?) else {
+        fail reader.error("unknown heuristic modifier")
+    }
+    reader.expect_space(source)?
+    let atom = reader.atom(source)?
+    let value = reader.next_integer(source)?
+    let priority = reader.next_id(source)?
+    reader.expect_space(source)?
+    read_literals(mut reader, source)?
+    step.add_heuristic(atom, modifier, value, priority, reader.literals)
+}
+
+priv fn read_theory(mut reader: Reader, source: [u8], mut step: clingore.program.Step) fails { AspifError } {
+    let kind = reader.count(source)?
+    let id = reader.next_id(source)?
+    reader.expect_space(source)?
+    match kind {
+        0 => step.add_theory_number(id, reader.integer(source)?)
+        1 => {
+            let text = read_text(mut reader, source)?
+            step.add_theory_text(id, source[text.0..text.1])
+        }
+        2 => {
+            let function = reader.integer(source)?
+            if function < clingore.program.THEORY_LIST { fail reader.error("unknown kind of theory term") }
+            reader.expect_space(source)?
+            read_ids(mut reader, source)?
+            step.add_theory_compound(id, function, reader.numbers)
+        }
+        4 => {
+            read_ids(mut reader, source)?
+            reader.expect_space(source)?
+            read_literals(mut reader, source)?
+            step.add_theory_element(id, reader.numbers, reader.literals)
+        }
+        5 | 6 => {
+            if id > clingore.program.ATOM_MAX { fail reader.error("atom out of range") }
+            let name = reader.id(source)?
+            reader.expect_space(source)?
+            read_ids(mut reader, source)?
+            let guard: Option<clingore.program.TheoryGuard> = .None
+            if kind == 6 {
+                let operator = reader.next_id(source)?
+                let term = reader.next_id(source)?
+                guard = .Some(clingore.program.TheoryGuard { operator, term })
+            }
+            step.add_theory_atom(id, name, reader.numbers, guard)
+        }
+        _ => fail reader.error("unknown theory statement")
+    }
+}
+
+/// `3 abc`: the length in bytes comes first, so the text may hold anything.
+priv fn read_text(mut reader: Reader, source: [u8]) -> (u64, u64) fails { AspifError } {
+    let length = reader.count(source)?
+    reader.expect_space(source)?
+    let start = reader.position
+    if length > source.len() - start { fail reader.error("text longer than the file") }
+    for byte in source[start..start + length] {
+        if byte == '\n' { reader.line += 1 }
+    }
+    reader.position += length
+    (start, start + length)
+}
+
+priv fn read_ids(mut reader: Reader, source: [u8]) fails { AspifError } {
+    reader.numbers.clear()
+    for _ in 0..reader.count(source)? { reader.numbers.push(reader.next_id(source)?) }
+}
+
+priv fn read_atoms(mut reader: Reader, source: [u8]) fails { AspifError } {
+    reader.numbers.clear()
+    for _ in 0..reader.count(source)? {
+        reader.expect_space(source)?
+        reader.numbers.push(reader.atom(source)?)
+    }
+}
+
+priv fn read_literals(mut reader: Reader, source: [u8]) fails { AspifError } {
+    reader.literals.clear()
+    for _ in 0..reader.count(source)? {
+        reader.expect_space(source)?
+        reader.literals.push(reader.literal(source)?)
+    }
+}
+
+priv fn read_weighted(mut reader: Reader, source: [u8]) fails { AspifError } {
+    reader.weighted.clear()
+    for _ in 0..reader.count(source)? {
+        reader.expect_space(source)?
+        let literal = reader.literal(source)?
+        let weight = reader.next_integer(source)?
+        reader.weighted.push(clingore.program.WeightedLiteral { literal, weight })
+    }
+}
+
+priv fn Reader.error(reader: Reader, message: str) -> AspifError { AspifError { line: reader.line, message: message.clone() } }
+
+priv fn Reader.skip_text(mut reader: Reader, source: [u8], text: str) -> bool {
+    if source.len() - reader.position < text.len() { return false }
+    for index in 0..text.len() {
+        if source[reader.position + index] != text.byte(index) { return false }
+    }
+    reader.position += text.len()
+    true
+}
+
+priv fn Reader.skip_line(mut reader: Reader, source: [u8]) {
+    while reader.position < source.len() && source[reader.position] != '\n' { reader.position += 1 }
+    if reader.position < source.len() { reader.position += 1 }
+    reader.line += 1
+}
+
+@inline
+priv fn Reader.end_line(mut reader: Reader, source: [u8]) fails { AspifError } {
+    if reader.position == source.len() { return }
+    if source[reader.position] == '\r' { reader.position += 1 }
+    if reader.position == source.len() || source[reader.position] != '\n' { fail reader.error("expected the end of the line") }
+    reader.position += 1
+    reader.line += 1
+}
+
+@inline
+priv fn Reader.expect_space(mut reader: Reader, source: [u8]) fails { AspifError } {
+    if reader.position == source.len() || source[reader.position] != ' ' { fail reader.error("expected a space") }
+    reader.position += 1
+}
+
+priv fn Reader.number(mut reader: Reader, source: [u8]) -> i64 fails { AspifError } {
+    let is_negative = reader.position < source.len() && source[reader.position] == '-'
+    if is_negative { reader.position += 1 }
+    let start = reader.position
+    let number: i64 = 0
+    while reader.position < source.len() {
+        let byte = source[reader.position]
+        if byte < '0' || byte > '9' { break }
+        number = number * 10 + (byte - '0').to_i64()
+        if number > NUMBER_MAX { fail reader.error("number out of range") }
+        reader.position += 1
+    }
+    if reader.position == start { fail reader.error("expected a number") }
+    if is_negative { 0 - number } else { number }
+}
+
+priv fn Reader.integer(mut reader: Reader, source: [u8]) -> i32 fails { AspifError } {
+    let number = reader.number(source)?
+    if number < std.i32.MIN.to_i64() { fail reader.error("number out of range") }
+    if number > std.i32.MAX.to_i64() { fail reader.error("number out of range") }
+    number.to_i32()
+}
+
+priv fn Reader.next_integer(mut reader: Reader, source: [u8]) -> i32 fails { AspifError } {
+    reader.expect_space(source)?
+    reader.integer(source)?
+}
+
+/// How many there are of something, or which kind it is.
+priv fn Reader.count(mut reader: Reader, source: [u8]) -> u64 fails { AspifError } {
+    let number = reader.number(source)?
+    if number < 0 { fail reader.error("expected a number that is not negative") }
+    number.to_u64()
+}
+
+priv fn Reader.next_count(mut reader: Reader, source: [u8]) -> u64 fails { AspifError } {
+    reader.expect_space(source)?
+    reader.count(source)?
+}
+
+priv fn Reader.id(mut reader: Reader, source: [u8]) -> u32 fails { AspifError } {
+    let id = reader.count(source)?
+    if id > std.i32.MAX.to_u64() { fail reader.error("number out of range") }
+    id.to_u32()
+}
+
+priv fn Reader.next_id(mut reader: Reader, source: [u8]) -> u32 fails { AspifError } {
+    reader.expect_space(source)?
+    reader.id(source)?
+}
+
+priv fn Reader.atom(mut reader: Reader, source: [u8]) -> u32 fails { AspifError } {
+    let atom = reader.count(source)?
+    if atom == 0 { fail reader.error("atom out of range") }
+    if atom > clingore.program.ATOM_MAX.to_u64() { fail reader.error("atom out of range") }
+    atom.to_u32()
+}
+
+priv fn Reader.literal(mut reader: Reader, source: [u8]) -> clingore.program.Literal fails { AspifError } {
+    let is_negative = reader.position < source.len() && source[reader.position] == '-'
+    if is_negative { reader.position += 1 }
+    let positive = clingore.program.Literal.positive(reader.atom(source)?)
+    if is_negative { positive.negated() } else { positive }
+}

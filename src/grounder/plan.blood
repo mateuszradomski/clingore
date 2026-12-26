@@ -1,0 +1,130 @@
+/// A plan is a conjunction as a list of operations over numbered registers, in the order in which they run. The variables
+/// of a rule are its first registers, in every plan of the rule.
+namespace clingore.grounder
+
+/// Which rows of a relation a literal ranges over. All but `All` only matter within a recursive component.
+@derive(Copy, Eq)
+pub enum Rows { All, Old, New }
+
+@derive(Copy, Eq)
+pub struct Span { pub start: u32, pub end: u32 }
+
+/// Registers are numbers into `Frame.registers`, spans of them lists in `Plan.lists`.
+@derive(Copy)
+pub enum Operation {
+    /// Every row.
+    Scan { relation: u32, rows: Rows, loads: Span, is_once: bool }
+    /// Every row with the values of `keys` in the columns of the index.
+    Probe { relation: u32, index: u32, rows: Rows, keys: Span, loads: Span, is_once: bool }
+    /// The one row with these arguments.
+    Lookup { relation: u32, rows: Rows, keys: Span }
+    /// Only for a relation that is complete.
+    Negative { relation: u32, keys: Span }
+    /// `target` takes every number from `low` to `high`.
+    Count { target: u32, low: u32, high: u32 }
+    /// Whether `value` is such a number.
+    Within { value: u32, low: u32, high: u32 }
+    /// Takes a function term apart, or fails.
+    Unpack { source: u32, name: u32, loads: Span, arity: u32 }
+    Build { name: u32, arguments: Span, target: u32 }
+    Calculate { operator: Operator, left: u32, right: u32, target: u32 }
+    CalculateUnary { operator: UnaryOperator, operand: u32, target: u32 }
+    /// Like `CalculateUnary` with a minus, but a term without a negative is no mistake, it just does not match.
+    Unnegate { source: u32, target: u32 }
+    /// `source = factor * target + offset`
+    Solve { source: u32, target: u32, factor: i32, offset: i32 }
+    Compare { comparator: Comparator, left: u32, right: u32 }
+    Same { left: u32, right: u32 }
+    Copy { source: u32, target: u32 }
+    /// A term that never has a value.
+    Undefined
+    /// A negated atom that may still come, or `not not a`: the caller finds a literal for it.
+    Open { relation: u32, is_double: bool, keys: Span }
+    /// What else the interpreter leaves to its caller, by its index among the goals of the rule.
+    Special { goal: u32 }
+    Never
+}
+
+/// What to do with one column of a row or one argument of a term.
+@derive(Copy)
+pub struct Load {
+    pub column: u32
+    pub register: u32
+    /// Compare with the register instead of writing to it.
+    pub is_check: bool
+}
+
+@derive(Copy)
+pub struct Constant {
+    pub register: u32
+    pub symbol: u32
+}
+
+pub struct Plan {
+    pub operations: Vec<Operation>
+    /// For each operation, how many come before it and including the last one before it that can go on to another match.
+    pub retreats: Vec<u32>
+    /// Operations that contribute a literal to the body of the ground rule.
+    pub literals: Vec<u32>
+    pub lists: Vec<u32>
+    pub loads: Vec<Load>
+    pub constants: Vec<Constant>
+    pub register_count: u32
+    /// What the caller asked for with `Planner.output`.
+    pub outputs: Vec<u32>
+}
+
+pub fn Plan.new(variable_count: u32) -> Plan {
+    Plan {
+        operations: [], retreats: [], literals: [], lists: [], loads: [], constants: [], register_count: variable_count
+        outputs: []
+    }
+}
+
+@inline(always)
+pub fn Plan.list(plan: Plan, span: Span) -> [u32] from { plan } {
+    plan.lists.view_of()[span.start.to_u64()..span.end.to_u64()]
+}
+
+pub fn Plan.fresh(mut plan: Plan) -> u32 {
+    plan.register_count += 1
+    plan.register_count - 1
+}
+
+pub fn Plan.constant(mut plan: Plan, symbol: u32) -> u32 {
+    for known in plan.constants {
+        if known.symbol == symbol { return known.register }
+    }
+    let register = plan.fresh()
+    plan.constants.push(Constant { register, symbol })
+    register
+}
+
+pub fn Plan.add_list(mut plan: Plan, registers: Vec<u32>) -> Span {
+    let start = plan.lists.len().to_u32()
+    for register in registers { plan.lists.push(register) }
+    Span { start, end: plan.lists.len().to_u32() }
+}
+
+pub fn Plan.add_loads(mut plan: Plan, loads: Vec<Load>) -> Span {
+    let start = plan.loads.len().to_u32()
+    for load in loads { plan.loads.push(load) }
+    Span { start, end: plan.loads.len().to_u32() }
+}
+
+/// Whether the operation can succeed more than once for the same registers.
+pub fn Operation.repeats(operation: Operation) -> bool {
+    operation is .Scan { .. } | .Probe { .. } | .Count { .. } | .Special { .. }
+}
+
+pub fn Plan.add(mut plan: Plan, operation: Operation) {
+    let index = plan.operations.len().to_u32()
+    let retreat: u32 = if index == 0 { 0 } else { plan.retreats[index.to_u64() - 1] }
+    // `Special` may have several solutions, as `X = #sum { .. }` has.
+    plan.operations.push(operation)
+    plan.retreats.push(if operation.repeats() { index + 1 } else { retreat })
+}
+
+/// Where to go back to when the operation at `index` fails: just behind the operation that may have another match.
+@inline(always)
+pub fn Plan.retreat_from(plan: Plan, index: u32) -> u32 { if index == 0 { 0 } else { plan.retreats[index.to_u64() - 1] } }

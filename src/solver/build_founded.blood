@@ -1,0 +1,223 @@
+/// The positive cycles of a step, as flat arrays that only know what matters for foundedness.
+namespace clingore.solver
+
+priv struct GraphBuilder {
+    /// By atom of the program: its number among the founded atoms.
+    numbers: Vec<u32>
+    /// By body: the node made last for it, and for which component.
+    nodes: Vec<u32>
+    node_components: Vec<u32>
+    /// The same by disjunctive rule, for components where all heads of a rule share a node.
+    joint_nodes: Vec<u32>
+    joint_components: Vec<u32>
+    /// The founded atoms of the step, those of a component together.
+    atoms: Vec<u32>
+    first_atom: u64
+    first_body: u64
+    /// By new node: the body it stands for.
+    body_of_node: Vec<u32>
+}
+
+pub fn Founded.add_components(
+    mut founded: Founded, set: RuleSet, components: Components, program: Program, mut search: Search,
+) -> Vec<Check> {
+    if components.count == 0 { return [] }
+    let builder = GraphBuilder {
+        numbers: Vec.filled(components.of_atom.len(), OUTSIDE), nodes: Vec.filled(set.bodies.len(), 0u32)
+        node_components: Vec.filled(set.bodies.len(), NO_COMPONENT), atoms: sorted_by_component(components)
+        joint_nodes: Vec.filled(set.disjunctive.len(), 0u32)
+        joint_components: Vec.filled(set.disjunctive.len(), NO_COMPONENT)
+        first_atom: founded.atoms.len(), first_body: founded.bodies.len(), body_of_node: []
+    }
+    builder.add_atoms(mut founded, set, components, program, mut search)
+    builder.link_heads(mut founded)
+    for node in 0..builder.body_of_node.len() { builder.add_needs(mut founded, set, components, program, node) }
+    builder.link_uses(mut founded)
+    founded.start(builder.first_atom, builder.first_body)
+    builder.build_checks(set, components, program)
+}
+
+/// One check for each component that needs it.
+priv fn GraphBuilder.build_checks(
+    mut builder: GraphBuilder, set: RuleSet, components: Components, program: Program,
+) -> Vec<Check> {
+    let checks: Vec<Check> = []
+    let start: u64 = 0
+    let numbers: Vec<u32> = Vec.filled(components.of_atom.len(), OUTSIDE)
+    while start < builder.atoms.len() {
+        let component = components.of_atom[builder.atoms[start].to_u64()]
+        let end = start
+        while end < builder.atoms.len() && components.of_atom[builder.atoms[end].to_u64()] == component { end += 1 }
+        if components.is_hard[component.to_u64()] {
+            let atoms = builder.atoms.view_of()[start..end]
+            for index in 0..atoms.len() { numbers[atoms[index].to_u64()] = index.to_u32() }
+            checks.push(Check.build(set, program, atoms, numbers))
+            for atom in atoms { numbers[atom.to_u64()] = OUTSIDE }
+        }
+        start = end
+    }
+    checks
+}
+
+priv fn sorted_by_component(components: Components) -> Vec<u32> {
+    let starts: Vec<u32> = Vec.filled(components.count.to_u64() + 2, 0u32)
+    for component in components.of_atom { starts[component.to_u64() + 1] += 1 }
+    for index in 1..starts.len() { starts[index] += starts[index - 1] }
+    let trivial = starts[1]
+    let sorted: Vec<u32> = Vec.filled(components.of_atom.len() - trivial.to_u64(), 0u32)
+    for atom in 0..components.of_atom.len() {
+        let component = components.of_atom[atom].to_u64()
+        if component == NO_COMPONENT.to_u64() { continue }
+        sorted[(starts[component] - trivial).to_u64()] = atom.to_u32()
+        starts[component] += 1
+    }
+    sorted
+}
+
+/// Atoms with their supports, and a node for each body and component that they meet.
+priv fn GraphBuilder.add_atoms(
+    mut builder: GraphBuilder, mut founded: Founded, set: RuleSet, components: Components, program: Program
+    mut search: Search,
+) {
+    for atom in builder.atoms {
+        let component = components.of_atom[atom.to_u64()]
+        let start = founded.links.len().to_u32()
+        for support in set.supports_of(atom) {
+            let body = support.body.to_u64()
+            if components.is_hard[component.to_u64()] && set.bodies[body].kind is .Shift {
+                let rule = set.bodies[body].bound.to_u64()
+                if builder.joint_components[rule] != component {
+                    builder.joint_components[rule] = component
+                    builder.joint_nodes[rule] = founded.bodies.len().to_u32()
+                    builder.body_of_node.push(support.body)
+                    let literal = joint_literal(set, set.disjunctive[rule], components, component, program, mut search)
+                    founded.bodies.push(empty_node(literal))
+                }
+                founded.links.push(builder.joint_nodes[rule])
+                continue
+            }
+            if builder.node_components[body] != component {
+                builder.node_components[body] = component
+                builder.nodes[body] = founded.bodies.len().to_u32()
+                builder.body_of_node.push(support.body)
+                assert set.bodies[body].literal != NO_LITERAL
+                founded.bodies.push(empty_node(set.bodies[body].literal))
+            }
+            founded.links.push(builder.nodes[body])
+        }
+        builder.numbers[atom.to_u64()] = founded.atoms.len().to_u32()
+        founded.atoms.push(FoundedAtom {
+            literal: program.literals[atom.to_u64()], source: NO_SOURCE
+            supports: Span { start, end: founded.links.len().to_u32() }, uses: Span { start: 0, end: 0 }
+        })
+    }
+}
+
+priv fn empty_node(literal: u32) -> FoundedBody {
+    let nothing = Span { start: 0, end: 0 }
+    FoundedBody { literal, heads: nothing, needs: nothing, bound: 0, missing: 0, source_count: 0 }
+}
+
+/// Holds when the rule can found atoms of the component: several at once, so only its heads elsewhere have to be false.
+priv fn joint_literal(
+    set: RuleSet, rule: Disjunctive, components: Components, component: u32, program: Program, mut search: Search,
+) -> u32 {
+    let literals: Vec<u32> = [set.bodies[rule.body.to_u64()].literal]
+    for index in rule.heads.start..rule.heads.end {
+        let atom = set.head_atoms[index.to_u64()].to_u64()
+        if components.of_atom[atom] != component { literals.push(program.literals[atom] ^ 1) }
+    }
+    search.conjunction(literals)
+}
+
+/// Turns counts of items into the spans that will hold them in `links`. All spans are empty then, and grow as they are filled.
+priv fn reserve_spans(mut links: Vec<u32>, counts: [u32]) -> Vec<Span> {
+    let spans: Vec<Span> = Vec.with_capacity(counts.len())
+    for count in counts {
+        let start = links.len().to_u32()
+        for _ in 0..count { links.push(0) }
+        spans.push(Span { start, end: start })
+    }
+    spans
+}
+
+priv fn GraphBuilder.link_heads(builder: GraphBuilder, mut founded: Founded) {
+    let counts: Vec<u32> = Vec.filled(builder.body_of_node.len(), 0u32)
+    for atom in builder.first_atom..founded.atoms.len() {
+        let supports = founded.atoms[atom].supports
+        for link in supports.start..supports.end { counts[founded.links[link.to_u64()].to_u64() - builder.first_body] += 1 }
+    }
+    let spans = reserve_spans(mut founded.links, counts)
+    for atom in builder.first_atom..founded.atoms.len() {
+        let supports = founded.atoms[atom].supports
+        for link in supports.start..supports.end {
+            let node = founded.links[link.to_u64()].to_u64() - builder.first_body
+            founded.links[spans[node].end.to_u64()] = atom.to_u32()
+            spans[node].end += 1
+        }
+    }
+    for node in 0..spans.len() { founded.bodies[builder.first_body + node].heads = spans[node] }
+}
+
+/// The atoms of the component that the body needs. A sum keeps all its literals, because their weights matter.
+priv fn GraphBuilder.add_needs(
+    builder: GraphBuilder, mut founded: Founded, set: RuleSet, components: Components, program: Program, node: u64,
+) {
+    let body = builder.body_of_node[node]
+    let base = set.base_of(body)
+    let component = builder.component_of(founded, components, node)
+    let place = builder.first_body + node
+    let is_sum = base.kind is .Sum
+    let start = if is_sum { founded.terms.len() } else { founded.links.len() }
+    for index in base.start..base.end {
+        let literal = set.literals[index.to_u64()]
+        let is_inside = !literal.is_negative() && components.of_atom[literal.atom().to_u64()] == component
+        let atom = if is_inside { builder.numbers[literal.atom().to_u64()] } else { OUTSIDE }
+        if is_sum {
+            founded.terms.push(Term {
+                atom, literal: program.literal(literal), weight: set.weights[index.to_u64()], is_relied_on: false
+            })
+        } else if is_inside {
+            founded.links.push(atom)
+        }
+    }
+    let end = if is_sum { founded.terms.len() } else { founded.links.len() }
+    founded.bodies[place].needs = Span { start: start.to_u32(), end: end.to_u32() }
+    founded.bodies[place].bound = if is_sum { base.bound } else { 0 }
+    founded.bodies[place].missing = if is_sum { 0 } else { (end - start).to_u32() }
+}
+
+/// All heads of a node are of one component.
+priv fn GraphBuilder.component_of(builder: GraphBuilder, founded: Founded, components: Components, node: u64) -> u32 {
+    let heads = founded.bodies[builder.first_body + node].heads
+    assert heads.start < heads.end
+    let atom = founded.links[heads.start.to_u64()].to_u64() - builder.first_atom
+    components.of_atom[builder.atoms[atom].to_u64()]
+}
+
+priv fn GraphBuilder.link_uses(builder: GraphBuilder, mut founded: Founded) {
+    let counts: Vec<u32> = Vec.filled(builder.atoms.len(), 0u32)
+    let needs: Vec<HeadUse> = []
+    for body in builder.first_body..founded.bodies.len() {
+        let record = founded.bodies[body]
+        for index in record.needs.start..record.needs.end {
+            let atom = if record.bound > 0 { founded.terms[index.to_u64()].atom } else { founded.links[index.to_u64()] }
+            if atom == OUTSIDE { continue }
+            counts[atom.to_u64() - builder.first_atom] += 1
+            needs.push(HeadUse { atom, body: body.to_u32() })
+        }
+    }
+    let spans = reserve_spans(mut founded.links, counts)
+    for need in needs {
+        let place = need.atom.to_u64() - builder.first_atom
+        founded.links[spans[place].end.to_u64()] = need.body
+        spans[place].end += 1
+    }
+    for place in 0..spans.len() { founded.atoms[builder.first_atom + place].uses = spans[place] }
+}
+
+@derive(Copy)
+priv struct HeadUse {
+    atom: u32
+    body: u32
+}

@@ -1,0 +1,116 @@
+/// What all rules of a program share while they are ground: the atoms so far, and what writes the rules about them.
+namespace clingore.grounder
+
+pub struct Ground {
+    pub program: Program
+    /// By predicate.
+    pub relations: Vec<Relation>
+    pub emitter: Emitter
+    pub theory: TheoryLedger
+}
+
+/// The atom of a row: its number, or 0 for a fact without one.
+@derive(Copy)
+pub struct Derived {
+    pub number: u32
+    pub is_fact: bool
+}
+
+/// New predicates came with new rules.
+pub fn Ground.add_relations(mut ground: Ground) {
+    for index in ground.relations.len()..ground.program.predicates.len() {
+        let signature = ground.program.predicates.signatures[index]
+        ground.relations.push(Relation.new(signature, ground.program.is_projection(signature)))
+    }
+}
+
+/// The atom may hold. Its number is what the rules about it use.
+pub fn Ground.derive(mut ground: Ground, predicate: u32, arguments: [u32]) -> Derived {
+    let relation = predicate.to_u64()
+    let row = ground.relations[relation].find(arguments)
+    if row != NOTHING {
+        let code = ground.relations[relation].atoms[row.to_u64()]
+        let number = code >> 1
+        if number <= ground.emitter.old_atom_max && number > 0 { let _ = ground.emitter.reopened.insert(number) }
+        return Derived { number, is_fact: code & FACT == FACT }
+    }
+    let number = ground.relations[relation].mentioned(arguments)
+    if number == 0 { number = ground.emitter.fresh_atom() }
+    let _ = ground.relations[relation].add(arguments, number << 1)
+    Derived { number, is_fact: false }
+}
+
+/// The atom holds in every answer. Rules that know it by a number have to be told.
+pub fn Ground.derive_fact(
+    mut ground: Ground, predicate: u32, arguments: [u32], mut step: clingore.program.Step,
+) {
+    let relation = predicate.to_u64()
+    let row = ground.relations[relation].find(arguments)
+    let number: u32 = 0
+    if row == NOTHING {
+        number = ground.relations[relation].mentioned(arguments)
+        let _ = ground.relations[relation].add(arguments, number << 1 | FACT)
+    } else {
+        let code = ground.relations[relation].atoms[row.to_u64()]
+        if code & FACT == FACT { return }
+        number = code >> 1
+        ground.relations[relation].atoms[row.to_u64()] = code | FACT
+    }
+    let nothing: [u32; 0] = []
+    if number > 0 { ground.emitter.rule(mut step, number, nothing) }
+}
+
+/// The literal for `not a` or `not not a` when `a` may still come. False when it can never hold.
+pub fn Ground.decide_open(
+    mut ground: Ground, mut frame: Frame, relation: u32, is_double: bool, keys: [u32], mut step: clingore.program.Step,
+) -> bool {
+    let at = relation.to_u64()
+    let position = frame.position.to_u64()
+    frame.literals[position] = NO_LITERAL
+    let row = frame.find_row(ground.relations[at], keys)
+    let number: u32 = 0
+    if row != NOTHING {
+        let code = ground.relations[at].atoms[row.to_u64()]
+        if code & FACT == FACT { return is_double }
+        number = code >> 1
+    } else {
+        if !ground.relations[at].is_open { return !is_double }
+        let arguments: Vec<u32> = []
+        for key in keys { arguments.push(frame.registers[key.to_u64()]) }
+        number = ground.relations[at].mentioned(arguments)
+        if number == 0 {
+            number = ground.emitter.fresh_atom()
+            ground.relations[at].mention(arguments, number)
+        }
+    }
+    let literal = number << 1 | 1
+    frame.literals[position] = if is_double { ground.emitter.doubly_negated(mut step, literal ^ 1) } else { literal }
+    true
+}
+
+/// Indices are only complete up to the last time they were used.
+pub fn Ground.extend_indices(mut ground: Ground, plan: Plan) {
+    for operation in plan.operations {
+        if operation is .Probe { relation, index, .. } { ground.relations[relation.to_u64()].extend_index(index) }
+    }
+}
+
+/// What was written as a fact does not have to become a rule. A part gives the same ones whenever it is ground, so its
+/// facts are only needed once.
+pub fn Ground.add_facts(mut ground: Ground, instances: Vec<PartInstance>, mut step: clingore.program.Step) {
+    for index in 0..ground.program.facts.len() {
+        let is_wanted = false
+        for instance in instances { is_wanted = is_wanted || instance.part == ground.program.facts[index].part }
+        if !is_wanted { continue }
+        let cells = std.mem.replace(mut ground.program.facts[index].cells, [])
+        let predicate = ground.program.facts[index].predicate
+        let count = ground.program.facts[index].count
+        ground.program.facts[index].count = 0
+        if ground.relations[predicate.to_u64()].len() == 0 {
+            ground.relations[predicate.to_u64()].fill(cells, count)
+            continue
+        }
+        let arity = ground.relations[predicate.to_u64()].signature.arity.to_u64()
+        for row in 0..count { ground.derive_fact(predicate, cells.view_of()[row * arity..(row + 1) * arity], mut step) }
+    }
+}

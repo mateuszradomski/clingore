@@ -1,0 +1,49 @@
+/// A ground program may state one text several times, each with its own condition.
+namespace clingore.program
+
+/// Makes the outputs of one text a single one, shown when any of their conditions holds. New atoms stand for these
+/// alternatives, so no later step may follow, which could use the same atoms. False if no atoms are left.
+pub fn Step.merge_outputs(mut step: Step) -> bool {
+    let positions: Map<str, u64> = Map.new()
+    let merged: Vec<Output> = []
+    // By position: whether an atom already stands for the condition.
+    let is_shared: Vec<bool> = []
+    for output in step.outputs.clone() {
+        let text = std.text.from_utf8_lossy(text_of_output(step, output))
+        let .Some(position) = positions.lookup(text) else {
+            let _ = positions.insert(text, merged.len())
+            merged.push(output)
+            is_shared.push(false)
+            continue
+        }
+        if !is_shared[position] {
+            if step.atom_max == ATOM_MAX { return false }
+            merged[position].condition = share_condition(mut step, merged[position].condition)
+            is_shared[position] = true
+        }
+        let shared = step.literals_of(merged[position].condition)[0]
+        let alternative = step.literals_of(output.condition).to_vec()
+        step.add_rule(.Disjunction, [shared.atom()], alternative)
+    }
+    assert merged.len() == positions.len()
+    assert merged.len() <= step.outputs.len()
+    step.outputs = merged
+    true
+}
+
+priv fn text_of_output(step: Step, output: Output) -> [u8] from { step } {
+    let is_text = output.name is .Text(_)
+    assert is_text
+    let range = if output.name is .Text(text) { text } else { Range { start: 0, end: 0 } }
+    step.text_of(range)
+}
+
+/// The condition that a new atom holds, which follows from the old one.
+priv fn share_condition(mut step: Step, condition: Range) -> Range {
+    let atom = step.atom_max + 1
+    let body = step.literals_of(condition).to_vec()
+    step.add_rule(.Disjunction, [atom], body)
+    let shared = add_literals(mut step, [Literal.positive(atom)])
+    assert shared.length() == 1
+    shared
+}

@@ -1,0 +1,175 @@
+/// What there is to print, as plain data. Nothing here knows how it looks, or where it comes from.
+namespace clingore.run
+
+/// Texts one behind the other, so that an answer costs no allocation once its buffers have grown.
+pub struct Values {
+    pub texts: std.bytes.Bytes
+    /// Where each of them ends.
+    pub ends: Vec<u64>
+}
+
+@derive(Copy, Eq)
+pub struct Consequences {
+    /// Known to be consequences.
+    pub sure_count: u64
+    /// Still to be decided.
+    pub open_count: u64
+}
+
+pub struct Answer {
+    /// From 1. The optimal answers of `--opt-mode=optN` are counted on their own.
+    pub number: u64 = 0
+    /// Since the start of the program.
+    pub time_ns: u64 = 0
+    pub values: Values
+    /// Empty without an objective.
+    pub costs: Vec<i64>
+    pub consequences: Option<Consequences> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Interruption { Signal, TimeLimit }
+
+@derive(Copy)
+pub struct Times {
+    pub total_ns: u64 = 0
+    pub solving_ns: u64 = 0
+    /// From the start of solving to the first answer.
+    pub first_answer_ns: u64 = 0
+    /// From the last answer until it was clear that there is no other one.
+    pub proof_ns: u64 = 0
+    pub cpu_ns: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Certainty { Yes, Unknown }
+
+@derive(Copy)
+pub struct Conclusions {
+    pub enumeration: clingore.solver.EnumerationMode
+    pub consequences: Consequences
+}
+
+/// Of one call of the solver, or of all of them.
+pub struct Outcome {
+    pub answer_count: u64 = 0
+    /// Of the last call, which alone decides about the verdict.
+    pub is_satisfiable: bool = false
+    /// There are no more answers.
+    pub is_exhausted: bool = false
+    pub interruption: Option<Interruption> = .None
+    /// Of the last answer. Empty without an answer or an objective.
+    pub costs: Vec<i64>
+    /// Whether the costs were to be made small. If not, they belong to answers, not to the outcome.
+    pub is_optimization: bool = false
+    pub is_optimum: bool = false
+    pub optimal_count: u64 = 0
+    pub conclusions: Option<Conclusions> = .None
+    pub times: Times
+}
+
+pub fn Values.new() -> Values { Values { texts: std.bytes.Bytes.new(), ends: [] } }
+
+pub fn Values.clear(mut values: Values) {
+    values.texts.clear()
+    values.ends.clear()
+}
+
+pub fn Values.len(values: Values) -> u64 { values.ends.len() }
+
+/// What was pushed to `texts` since the last call becomes a value.
+pub fn Values.end_value(mut values: Values) {
+    let end = values.texts.len()
+    if values.ends.len() > 0 { assert values.ends[values.ends.len() - 1] <= end }
+    values.ends.push(end)
+}
+
+pub fn Values.text(values: Values, index: u64) -> [u8] from { values } {
+    assert index < values.ends.len()
+    let start = if index == 0 { 0 } else { values.ends[index - 1] }
+    values.texts.view_of()[start..values.ends[index]]
+}
+
+pub fn Answer.new() -> Answer { Answer { values: Values.new(), costs: [] } }
+
+pub fn Outcome.new() -> Outcome { Outcome { costs: [], times: Times {} } }
+
+/// Adds a later call. Answers add up; for the rest the last call decides.
+pub fn Outcome.add(mut total: Outcome, call: Outcome) {
+    let answer_count = total.answer_count + call.answer_count
+    let first_answer_ns = if total.answer_count > 0 { total.times.first_answer_ns } else { call.times.first_answer_ns }
+    let solving_ns = total.times.solving_ns + call.times.solving_ns
+    total = call.clone()
+    total.answer_count = answer_count
+    total.times.first_answer_ns = first_answer_ns
+    total.times.solving_ns = solving_ns
+}
+
+@derive(Copy, Eq)
+pub enum Verdict { Unknown, Unsatisfiable, Satisfiable, Optimum }
+
+pub fn Outcome.verdict(outcome: Outcome) -> Verdict {
+    if !outcome.is_satisfiable { return if outcome.is_exhausted { .Unsatisfiable } else { .Unknown } }
+    if outcome.costs.len() > 0 && outcome.is_optimum { .Optimum } else { .Satisfiable }
+}
+
+pub fn Outcome.exit_code(outcome: Outcome) -> u8 {
+    let found = if outcome.is_satisfiable { clingore.program.EXIT_SATISFIABLE } else { clingore.program.EXIT_UNKNOWN }
+    let exhausted = if outcome.is_exhausted { clingore.program.EXIT_EXHAUSTED } else { 0 }
+    let interrupted = if outcome.interruption is .Some(_) { clingore.program.EXIT_INTERRUPTED } else { 0 }
+    found + exhausted + interrupted
+}
+
+pub fn Verdict.name(verdict: Verdict) -> str {
+    match verdict {
+        .Unknown => "UNKNOWN"
+        .Unsatisfiable => "UNSATISFIABLE"
+        .Satisfiable => "SATISFIABLE"
+        .Optimum => "OPTIMUM FOUND"
+    }
+}
+
+fn Interruption.name(interruption: Interruption) -> str {
+    match interruption {
+        .Signal => "INTERRUPTED"
+        .TimeLimit => "TIME LIMIT"
+    }
+}
+
+fn Certainty.name(certainty: Certainty) -> str {
+    match certainty {
+        .Yes => "yes"
+        .Unknown => "unknown"
+    }
+}
+
+priv fn certainty_of(is_certain: bool) -> Certainty { if is_certain { .Yes } else { .Unknown } }
+
+priv fn consequence_name(enumeration: clingore.solver.EnumerationMode) -> str {
+    assert !(enumeration is .Answers)
+    if enumeration is .Brave { "Brave" } else { "Cautious" }
+}
+
+priv const NS_PER_S: u64 = 1_000_000_000
+
+/// In seconds with this many decimals, cut off.
+priv fn push_seconds(mut out: std.bytes.Bytes, time_ns: u64, decimals: u64) {
+    assert decimals > 0
+    assert decimals <= 9
+    out.push_u64(time_ns / NS_PER_S)
+    out.push_byte('.')
+    let rest_ns = time_ns % NS_PER_S
+    let unit_ns = NS_PER_S / 10
+    for _ in 0..decimals {
+        out.push_byte('0' + (rest_ns / unit_ns).to_u8())
+        rest_ns = rest_ns % unit_ns
+        unit_ns /= 10
+    }
+}
+
+priv fn push_costs(mut out: std.bytes.Bytes, costs: [i64], separator: str) {
+    for index in 0..costs.len() {
+        if index > 0 { out.push_str(separator) }
+        out.push_i64(costs[index])
+    }
+}

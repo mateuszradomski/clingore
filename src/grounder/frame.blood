@@ -1,0 +1,346 @@
+/// Runs a plan. It is one loop with a position: forwards while operations succeed, back to the last one that may have another
+/// match when one fails. It can stop anywhere and go on later.
+namespace clingore.grounder
+
+/// The literal of an operation: twice the atom, plus 1 when negated; `NO_LITERAL` for what always holds.
+pub const NO_LITERAL: u32 = 0
+/// The literal that never holds.
+pub const FALSE_LITERAL: u32 = 1
+
+@derive(Copy, Eq)
+pub enum Outcome {
+    /// All operations hold. The registers and literals say how.
+    Match
+    /// The operation at `Frame.position` is the caller's. It goes on with `Frame.resume`.
+    Special
+    /// The budget is used up. Call `run` again.
+    Paused
+    Finished
+}
+
+pub struct Frame {
+    pub registers: Vec<u32>
+    /// For each operation.
+    pub literals: Vec<u32>
+    /// A second one for special operations: `X = 3` for a sum says two things about it.
+    pub second_literals: Vec<u32>
+    /// For each operation that repeats: the next row or number, or whatever a special one needs.
+    pub cursors: Vec<u32>
+    /// How many numbers a `Count` has, or where the solutions of a special operation begin.
+    pub counts: Vec<u32>
+    pub position: u32 = 0
+    is_forward: bool = true
+    /// Whether some operation had no value, so that an instance was dropped.
+    pub has_undefined: bool = false
+    /// Rows and numbers looked at.
+    pub work: u64 = 0
+}
+
+pub fn Frame.new() -> Frame { Frame { registers: [], literals: [], second_literals: [], cursors: [], counts: [] } }
+
+/// Prepares to run a plan from its beginning. The registers of variables that are bound from outside have to be set after this.
+pub fn Frame.start(mut frame: Frame, plan: Plan) {
+    let count = plan.operations.len()
+    grow(mut frame.registers, plan.register_count.to_u64())
+    grow(mut frame.literals, count)
+    grow(mut frame.second_literals, count)
+    for index in 0..count { frame.second_literals[index] = NO_LITERAL }
+    grow(mut frame.cursors, count)
+    grow(mut frame.counts, count)
+    for constant in plan.constants { frame.registers[constant.register.to_u64()] = constant.symbol }
+    frame.rewind()
+}
+
+/// Starts over with the same plan.
+@inline
+pub fn Frame.rewind(mut frame: Frame) {
+    frame.position = 0
+    frame.is_forward = true
+}
+
+priv fn grow(mut words: Vec<u32>, count: u64) {
+    for _ in words.len()..count { words.push(0) }
+}
+
+/// The caller has decided on the special operation, or on the match: go on to the next operation, or look for another way.
+@inline
+pub fn Frame.resume(mut frame: Frame, holds: bool) {
+    if holds { frame.position += 1 }
+    frame.is_forward = holds
+}
+
+@inline(always)
+pub fn row_literal(atom: u32) -> u32 { if atom & FACT == FACT { NO_LITERAL } else { atom } }
+
+/// Looks for the next match. After `Match`, calling it again goes on to the one after.
+pub fn Frame.run(
+    mut frame: Frame, plan: Plan, relations: Vec<Relation>, mut symbols: Symbols, work_max: u64,
+) -> Outcome {
+    let operations = plan.operations.view_of()
+    let at = frame.position
+    let is_forward = frame.is_forward
+    while true {
+        if is_forward {
+            if at.to_u64() == operations.len() {
+                frame.position = at
+                frame.is_forward = false
+                return .Match
+            }
+            let operation = operations[at.to_u64()]
+            if operation is .Special { .. } | .Open { .. } {
+                frame.position = at
+                frame.is_forward = true
+                return .Special
+            }
+            is_forward = frame.enter(plan, relations, mut symbols, at, operation)
+        } else {
+            if at == 0 {
+                frame.position = 0
+                return .Finished
+            }
+            at -= 1
+            let operation = operations[at.to_u64()]
+            if operation is .Special { .. } {
+                frame.position = at
+                frame.is_forward = false
+                return .Special
+            }
+            is_forward = frame.advance(plan, relations, mut symbols, at, operation)
+        }
+        if is_forward { at += 1 } else { at = plan.retreat_from(at) }
+        if frame.work >= work_max {
+            frame.position = at
+            frame.is_forward = is_forward
+            return .Paused
+        }
+    }
+    .Finished
+}
+
+/// Whether the caller sees a special operation for the first time, and not to find another solution.
+@inline
+pub fn Frame.is_entering(frame: Frame) -> bool { frame.is_forward }
+
+@inline(always)
+priv fn Frame.keys(frame: Frame, keys: [u32], mut values: Vec<u32>) {
+    values.clear()
+    for key in keys { values.push(frame.registers[key.to_u64()]) }
+}
+
+@inline(always)
+priv fn first_row(relation: Relation, rows: Rows) -> u32 { if rows is .New { relation.old_end } else { 0 } }
+
+@inline(always)
+priv fn end_row(relation: Relation, rows: Rows) -> u32 { if rows is .Old { relation.old_end } else { relation.new_end } }
+
+/// Runs an operation for new inputs.
+@inline(always)
+priv fn Frame.enter(
+    mut frame: Frame, plan: Plan, relations: Vec<Relation>, mut symbols: Symbols, at: u32, operation: Operation,
+) -> bool {
+    match operation {
+        .Scan { relation, rows, .. } => {
+            frame.cursors[at.to_u64()] = first_row(relations[relation.to_u64()], rows)
+            frame.advance(plan, relations, mut symbols, at, operation)
+        }
+        .Probe { relation, index, keys, .. } => {
+            let found = relations[relation.to_u64()].first_match(index, frame.registers, plan.list(keys))
+            frame.work += 1
+            frame.cursors[at.to_u64()] = found
+            found != NOTHING && frame.advance(plan, relations, mut symbols, at, operation)
+        }
+        .Calculate { operator, left, right, target } => {
+            let result = apply(mut symbols, operator, frame.registers[left.to_u64()], frame.registers[right.to_u64()])
+            frame.registers[target.to_u64()] = result
+            frame.is_defined(result)
+        }
+        .Compare { comparator, left, right } => {
+            comparator.holds(symbols.compare(frame.registers[left.to_u64()], frame.registers[right.to_u64()]))
+        }
+        .Same { left, right } => frame.registers[left.to_u64()] == frame.registers[right.to_u64()]
+        .Copy { source, target } => {
+            frame.registers[target.to_u64()] = frame.registers[source.to_u64()]
+            true
+        }
+        _ => frame.enter_other(plan, relations, mut symbols, at, operation)
+    }
+}
+
+@inline(always)
+priv fn Frame.is_defined(mut frame: Frame, result: u32) -> bool {
+    if result == UNDEFINED { frame.has_undefined = true }
+    result != UNDEFINED
+}
+
+priv fn Frame.enter_other(
+    mut frame: Frame, plan: Plan, relations: Vec<Relation>, mut symbols: Symbols, at: u32, operation: Operation,
+) -> bool {
+    match operation {
+        .Lookup { relation, rows, keys } => {
+            let found = relations[relation.to_u64()]
+            let row = frame.find_row(found, plan.list(keys))
+            frame.work += 1
+            if row == NOTHING || row < first_row(found, rows) || row >= end_row(found, rows) { return false }
+            frame.literals[at.to_u64()] = row_literal(found.atoms[row.to_u64()])
+            true
+        }
+        .Negative { relation, keys } => {
+            // The caller has made sure that the relation is complete.
+            let found = relations[relation.to_u64()]
+            let row = frame.find_row(found, plan.list(keys))
+            frame.work += 1
+            frame.literals[at.to_u64()] = NO_LITERAL
+            if row == NOTHING { return true }
+            let atom = found.atoms[row.to_u64()]
+            if atom & FACT == FACT { return false }
+            frame.literals[at.to_u64()] = atom | 1
+            true
+        }
+        .Count { low, high, .. } => {
+            let first = frame.number_in(symbols, low)
+            let last = frame.number_in(symbols, high)
+            let .Some(start) = first else { return false }
+            let .Some(end) = last else { return false }
+            let count = end.to_i64() - start.to_i64() + 1
+            frame.cursors[at.to_u64()] = 0
+            frame.counts[at.to_u64()] = std.num.clamp(count, 0, NOTHING.to_i64()).to_u32()
+            frame.advance(plan, relations, mut symbols, at, operation)
+        }
+        .Within { value, low, high } => {
+            let .Some(start) = frame.number_in(symbols, low) else { return false }
+            let .Some(end) = frame.number_in(symbols, high) else { return false }
+            let .Some(number) = symbols.number_of(frame.registers[value.to_u64()]) else { return false }
+            number >= start && number <= end
+        }
+        .Undefined => frame.is_defined(UNDEFINED)
+        .Never => false
+        _ => frame.enter_term(plan, mut symbols, operation)
+    }
+}
+
+/// Operations that take a term apart or make one. Each has at most one result, so nothing has to be kept for the way back.
+priv fn Frame.enter_term(mut frame: Frame, plan: Plan, mut symbols: Symbols, operation: Operation) -> bool {
+    match operation {
+        .Unpack { source, name, loads, arity } => {
+            let symbol = frame.registers[source.to_u64()]
+            if !symbols.is_function(symbol, name, false, arity) { return false }
+            let arguments = symbols.arguments_of(symbol)
+            frame.load(plan.loads.view_of()[loads.start.to_u64()..loads.end.to_u64()], arguments)
+        }
+        .Build { name, arguments, target } => {
+            let values: Vec<u32> = []
+            frame.keys(plan.list(arguments), mut values)
+            frame.registers[target.to_u64()] = symbols.function(name, false, values)
+            true
+        }
+        .CalculateUnary { operator, operand, target } => {
+            let result = apply_unary(mut symbols, operator, frame.registers[operand.to_u64()])
+            frame.registers[target.to_u64()] = result
+            frame.is_defined(result)
+        }
+        .Unnegate { source, target } => {
+            let result = apply_unary(mut symbols, .Negate, frame.registers[source.to_u64()])
+            frame.registers[target.to_u64()] = result
+            result != UNDEFINED
+        }
+        .Solve { source, target, factor, offset } => {
+            let .Some(number) = symbols.number_of(frame.registers[source.to_u64()]) else { return false }
+            let rest = number.to_i64() - offset.to_i64()
+            if rest % factor.to_i64() != 0 { return false }
+            frame.registers[target.to_u64()] = symbols.number((rest / factor.to_i64()).to_i32())
+            true
+        }
+        _ => {
+            assert false
+            false
+        }
+    }
+}
+
+priv fn Frame.number_in(mut frame: Frame, symbols: Symbols, register: u32) -> Option<i32> {
+    let number = symbols.number_of(frame.registers[register.to_u64()])
+    if number is .None { frame.has_undefined = true }
+    number
+}
+
+pub fn Frame.find_row(frame: Frame, relation: Relation, keys: [u32]) -> u32 {
+    let hash: u64 = hash_step(keys.len(), 0)
+    for key in keys { hash = hash_step(hash, frame.registers[key.to_u64()]) }
+    relation.slots.find(hash_end(hash), { row =>
+        let start = row.to_u64() * keys.len()
+        let is_same = true
+        for index in 0..keys.len() { is_same = is_same && relation.cells[start + index] == frame.registers[keys[index].to_u64()] }
+        is_same
+    })
+}
+
+/// Looks for the next match of an operation that repeats.
+@inline(always)
+priv fn Frame.advance(
+    mut frame: Frame, plan: Plan, relations: Vec<Relation>, mut symbols: Symbols, at: u32, operation: Operation,
+) -> bool {
+    match operation {
+        .Scan { relation, rows, loads, is_once } => {
+            let found = relations[relation.to_u64()]
+            let end = end_row(found, rows)
+            let row = frame.cursors[at.to_u64()]
+            let wanted = plan.loads.view_of()[loads.start.to_u64()..loads.end.to_u64()]
+            while row < end {
+                frame.work += 1
+                if frame.load(wanted, found.row(row)) {
+                    let literal = row_literal(found.atoms[row.to_u64()])
+                    frame.literals[at.to_u64()] = literal
+                    // Nothing else depends on which row it is, so one that always holds is enough.
+                    frame.cursors[at.to_u64()] = if is_once && literal == NO_LITERAL { end } else { row + 1 }
+                    return true
+                }
+                row += 1
+            }
+            false
+        }
+        .Probe { relation, index, rows, loads, is_once, .. } => {
+            let found = relations[relation.to_u64()]
+            let start = first_row(found, rows)
+            let end = end_row(found, rows)
+            let next = found.indices[index.to_u64()].next.view_of()
+            let row = frame.cursors[at.to_u64()]
+            let wanted = plan.loads.view_of()[loads.start.to_u64()..loads.end.to_u64()]
+            // Rows rise along the chain, and `NOTHING` is above all of them.
+            while row < end {
+                frame.work += 1
+                if row >= start && frame.load(wanted, found.row(row)) {
+                    let literal = row_literal(found.atoms[row.to_u64()])
+                    frame.literals[at.to_u64()] = literal
+                    frame.cursors[at.to_u64()] = if is_once && literal == NO_LITERAL { NOTHING } else { next[row.to_u64()] }
+                    return true
+                }
+                row = next[row.to_u64()]
+            }
+            false
+        }
+        .Count { target, low, .. } => {
+            let done = frame.cursors[at.to_u64()]
+            if done == frame.counts[at.to_u64()] { return false }
+            let .Some(first) = symbols.number_of(frame.registers[low.to_u64()]) else { return false }
+            frame.work += 1
+            frame.registers[target.to_u64()] = symbols.number((first.to_i64() + done.to_i64()).to_i32())
+            frame.cursors[at.to_u64()] = done + 1
+            true
+        }
+        _ => false
+    }
+}
+
+@inline(always)
+priv fn Frame.load(mut frame: Frame, loads: [Load], cells: [u32]) -> bool {
+    for load in loads {
+        let cell = cells[load.column.to_u64()]
+        let register = load.register.to_u64()
+        if load.is_check {
+            if frame.registers[register] != cell { return false }
+        } else {
+            frame.registers[register] = cell
+        }
+    }
+    true
+}

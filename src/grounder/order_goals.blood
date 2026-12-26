@@ -1,0 +1,265 @@
+/// Chooses which goal of a conjunction comes next.
+namespace clingore.grounder
+
+/// What the planner looks things up in.
+pub struct Conjunction {
+    pub goals: Vec<Goal>
+    /// Those around it: of the rule, for a condition within it. Only for bounds.
+    pub outer: Vec<Goal>
+    /// For each goal, which rows it ranges over.
+    pub rows: Vec<Rows>
+    /// The goals to plan.
+    pub waiting: Vec<u32>
+    /// A goal that has to come first, or `NOTHING`: the one with the new rows of a recursive component.
+    pub first: u32
+    /// For each goal that is not planned here itself, the variables that it needs.
+    pub needs: Vec<Vec<u32>>
+    /// Whether comparisons can bind variables by the range that they leave.
+    pub has_ranges: bool = true
+}
+
+pub fn Conjunction.new(goals: Vec<Goal>) -> Conjunction {
+    let waiting: Vec<u32> = []
+    for index in 0..goals.len() { waiting.push(index.to_u32()) }
+    Conjunction {
+        waiting: move waiting, goals: goals.clone(), outer: [], rows: Vec.filled<Rows>(goals.len(), .All), first: NOTHING
+        needs: Vec.filled<Vec<u32>>(goals.len(), [])
+    }
+}
+
+/// Plans all goals. Answers those that never got their variables.
+pub fn plan_goals(
+    mut planner: Planner, mut program: Program, aggregates: Vec<NormalAggregate>, mut relations: Vec<Relation>,
+    conjunction: Conjunction,
+) -> Vec<u32> {
+    let waiting = conjunction.waiting.clone()
+    if conjunction.first != NOTHING {
+        planner.add_goal(program, aggregates, mut relations, conjunction, conjunction.first)
+        waiting.retain { index => index != conjunction.first }
+    }
+    let has_bounds = false
+    while waiting.len() > 0 {
+        let next = planner.choose(program, aggregates, mut relations, conjunction, waiting)
+        if next != NOTHING {
+            planner.add_goal(program, aggregates, mut relations, conjunction, next)
+            waiting.retain { index => index != next }
+            continue
+        }
+        if has_bounds || !conjunction.has_ranges { break }
+        has_bounds = true
+        // Only tried where a rule would be unsafe otherwise: with other bindings, comparisons are just tests.
+        if !planner.add_bounds(mut program, conjunction, waiting) { break }
+        has_bounds = false
+    }
+    for range in planner.range_tests {
+        if planner.bound[range.variable.to_u64()] {
+            planner.plan.add(.Within { value: range.variable, low: range.low, high: range.high })
+        }
+    }
+    waiting
+}
+
+/// The cheapest goal that can be used now, or `NOTHING`. Tests come before everything that multiplies the work.
+priv fn Planner.choose(
+    planner: Planner, program: Program, aggregates: Vec<NormalAggregate>, mut relations: Vec<Relation>,
+    conjunction: Conjunction, waiting: Vec<u32>,
+) -> u32 {
+    let best = NOTHING
+    let best_cost: f64 = 0.0
+    for index in waiting {
+        let goal = conjunction.goals[index.to_u64()]
+        let cost = planner.cost(program, aggregates, mut relations, goal, conjunction.needs[index.to_u64()])
+        if cost < 0.0 { continue }
+        if best == NOTHING || cost < best_cost {
+            best = index
+            best_cost = cost
+        }
+        if cost == 0.0 { break }
+    }
+    best
+}
+
+/// Without a better guess, an interval has some elements.
+priv const INTERVAL_COST: f64 = 8.0
+/// An aggregate is worth less than a test, but does not multiply the work.
+priv const SPECIAL_COST: f64 = 0.5
+/// How many rows a relation will have that is still being computed, if it is empty yet.
+priv const ROWS_UNKNOWN: f64 = 1_000.0
+
+/// About how many matches the goal has, 0 for a test, or a negative number if it has to wait.
+priv fn Planner.cost(
+    planner: Planner, program: Program, aggregates: Vec<NormalAggregate>, mut relations: Vec<Relation>, goal: Goal,
+    needs: Vec<u32>,
+) -> f64 {
+    let codes = program.codes
+    match goal {
+        .False | .Undefined => 0.0
+        .Atom { negation, atom, .. } => {
+            let has_all = true
+            for argument in atom.arguments { has_all = has_all && planner.is_bound(codes, argument) }
+            if has_all { return 0.0 }
+            if !(negation is .None) { return -1.0 }
+            planner.matches(codes, mut relations[atom.predicate.to_u64()], atom)
+        }
+        .Compare { comparator, left, right } => {
+            let has_left = planner.is_bound(codes, left)
+            let has_right = planner.is_bound(codes, right)
+            if has_left && has_right { return 0.0 }
+            if !(comparator is .Equal) { return -1.0 }
+            if has_left && planner.can_match(codes, program.symbols, right) { return 0.0 }
+            if has_right && planner.can_match(codes, program.symbols, left) { return 0.0 }
+            -1.0
+        }
+        .Interval { variable, low, high } => {
+            if !planner.is_bound(codes, low) || !planner.is_bound(codes, high) { return -1.0 }
+            if planner.bound[variable.to_u64()] { 0.0 } else { INTERVAL_COST }
+        }
+        .Aggregate(_) | .Conditional(_) | .Theory(_) => {
+            for variable in needs {
+                if !planner.bound[variable.to_u64()] { return -1.0 }
+            }
+            SPECIAL_COST
+        }
+    }
+}
+
+/// Rows divided by the number of different values in each column that is known.
+priv fn Planner.matches(planner: Planner, codes: Codes, mut relation: Relation, atom: NormalAtom) -> f64 {
+    let rows = relation.len().to_f64()
+    if relation.is_open && rows < ROWS_UNKNOWN { rows = ROWS_UNKNOWN }
+    for column in 0..atom.arguments.len() {
+        if planner.is_bound(codes, atom.arguments[column]) {
+            rows /= relation.distinct_values(column.to_u32()).to_f64()
+        }
+    }
+    // Never as cheap as a test, but ordered among each other.
+    0.01 + rows
+}
+
+priv fn Planner.add_goal(
+    mut planner: Planner, program: Program, aggregates: Vec<NormalAggregate>, mut relations: Vec<Relation>,
+    conjunction: Conjunction, index: u32,
+) {
+    let codes = program.codes
+    match conjunction.goals[index.to_u64()] {
+        .False | .Undefined => planner.plan.add(.Never)
+        .Atom { negation, atom, is_silent } => {
+            if negation is .None {
+                let relation = atom.predicate.to_u64()
+                let joined = planner.join(codes, program.symbols, mut relations[relation], atom, conjunction.rows[index.to_u64()])
+                if !is_silent { planner.plan.literals.push(joined) }
+                return
+            }
+            let keys: Vec<u32> = []
+            for argument in atom.arguments { keys.push(planner.value(codes, argument)) }
+            let span = planner.plan.add_list(keys)
+            planner.plan.literals.push(planner.plan.operations.len().to_u32())
+            // `not not a` takes an atom more, and an atom that may still come a number in advance.
+            let is_special = negation is .Double || relations[atom.predicate.to_u64()].is_open
+            planner.plan.add(if is_special {
+                .Open { relation: atom.predicate, is_double: negation is .Double, keys: span }
+            } else {
+                .Negative { relation: atom.predicate, keys: span }
+            })
+        }
+        .Compare { comparator, left, right } => planner.add_comparison(program, comparator, left, right)
+        .Interval { variable, low, high } => {
+            let first = planner.value(codes, low)
+            let last = planner.value(codes, high)
+            if planner.bound[variable.to_u64()] {
+                planner.plan.add(.Within { value: variable, low: first, high: last })
+            } else {
+                planner.plan.add(.Count { target: variable, low: first, high: last })
+                planner.bound[variable.to_u64()] = true
+            }
+        }
+        .Aggregate(at) => {
+            planner.add_guards(codes, aggregates[at.to_u64()], index)
+            planner.plan.literals.push(planner.plan.operations.len().to_u32())
+            planner.plan.add(.Special { goal: index })
+        }
+        .Conditional(_) | .Theory(_) => {
+            planner.plan.literals.push(planner.plan.operations.len().to_u32())
+            planner.plan.add(.Special { goal: index })
+        }
+    }
+}
+
+priv fn Planner.add_comparison(mut planner: Planner, program: Program, comparator: Comparator, left: Term, right: Term) {
+    let codes = program.codes
+    let has_left = planner.is_bound(codes, left)
+    let has_right = planner.is_bound(codes, right)
+    if has_left && has_right {
+        let first = planner.value(codes, left)
+        let second = planner.value(codes, right)
+        planner.plan.add(if comparator is .Equal {
+            .Same { left: first, right: second }
+        } else {
+            .Compare { comparator, left: first, right: second }
+        })
+        return
+    }
+    assert comparator is .Equal
+    let known = planner.value(codes, if has_left { left } else { right })
+    planner.match_term(codes, program.symbols, if has_left { right } else { left }, known)
+}
+
+/// The values that an aggregate is compared with stand in registers before it runs.
+priv fn Planner.add_guards(mut planner: Planner, codes: Codes, aggregate: NormalAggregate, goal: u32) {
+    for index in 0..aggregate.guards.len() {
+        let guard = aggregate.guards[index]
+        if !planner.is_bound(codes, guard.term) {
+            let .Variable(variable) = codes.top(guard.term) else {
+                assert false
+                return
+            }
+            planner.assignments.push(Assignment { goal, guard: index.to_u32() })
+            planner.bound[variable.to_u64()] = true
+        }
+        planner.guards.push(GuardValue { goal, register: planner.value(codes, guard.term) })
+    }
+}
+
+/// Sums wrap around, so a value can satisfy the equations of a rule and still lie outside of the range that they leave.
+priv fn Planner.add_range_tests(mut planner: Planner, mut program: Program, bounds: Vec<Bounds>) {
+    for variable in 0..bounds.len() {
+        if planner.bound[variable] || !bounds[variable].is_finite() { continue }
+        let low = planner.plan.constant(program.symbols.number(bounds[variable].low.to_i32()))
+        let high = planner.plan.constant(program.symbols.number(bounds[variable].high.to_i32()))
+        planner.range_tests.push(RangeTest { variable: variable.to_u32(), low, high })
+    }
+}
+
+/// Lets a variable that nothing else binds run through the integers that the comparisons leave to it.
+priv fn Planner.add_bounds(mut planner: Planner, mut program: Program, conjunction: Conjunction, waiting: Vec<u32>) -> bool {
+    let bounds = infer_bounds(program.codes, program.symbols, conjunction.goals, conjunction.outer, planner.bound.len())
+    let best = NOTHING
+    let best_size: i64 = 0
+    for index in waiting {
+        let sides: [Term; 2] = match conjunction.goals[index.to_u64()] {
+            .Compare { left, right, .. } => [left, right]
+            .Interval { low, high, .. } => [low, high]
+            _ => continue
+        }
+        for side in sides {
+            for code in program.codes.of(side) {
+                let .Variable(variable) = code else { continue }
+                let found = bounds[variable.to_u64()]
+                if planner.bound[variable.to_u64()] || !found.is_finite() { continue }
+                let size = found.high - found.low
+                if best == NOTHING || size < best_size {
+                    best = variable
+                    best_size = size
+                }
+            }
+        }
+    }
+    if best == NOTHING { return false }
+    let found = bounds[best.to_u64()]
+    let low = planner.plan.constant(program.symbols.number(found.low.to_i32()))
+    let high = planner.plan.constant(program.symbols.number(found.high.to_i32()))
+    planner.plan.add(.Count { target: best, low, high })
+    planner.bound[best.to_u64()] = true
+    planner.add_range_tests(mut program, bounds)
+    true
+}

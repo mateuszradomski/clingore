@@ -4,10 +4,8 @@ namespace clingore_runner
 /// Runs `clingore run` with these arguments, each of which ends with a zero byte. Returns the exit status.
 @export("clingore_run")
 pub fn run_arguments(arguments: [u8]) -> u32 {
-    provide { JavaScript, JavaScriptClock, JavaScriptFiles, JavaScriptStreams, WallProcessClock } {
-        provide { std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Env.Empty, clingore.run.Workers.Alone } {
-            clingore.run.run(split_arguments(arguments)).to_u32()
-        }
+    provide { JavaScript, JavaScriptClock, JavaScriptFiles, JavaScriptStreams } {
+        clingore.run.run_alone(split_arguments(arguments)).to_u32()
     }
 }
 

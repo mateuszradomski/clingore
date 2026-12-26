@@ -1,0 +1,227 @@
+/// Ranges of integers that linear comparisons leave to a variable: `1 < X, X < Y, Y < 5` bind X and Y although nothing
+/// generates them. Found by propagating bounds until nothing changes.
+namespace clingore.grounder
+
+/// `sum of factor * variable + offset <= 0`
+priv struct Inequality {
+    parts: Vec<LinearPart>
+    offset: i64
+}
+
+@derive(Copy)
+priv struct LinearPart {
+    variable: u32
+    factor: i64
+}
+
+@derive(Copy)
+pub struct Bounds {
+    /// Beyond 32 bits when there is no bound.
+    pub low: i64
+    pub high: i64
+}
+
+priv const UNBOUNDED: i64 = 1 << 33
+/// Bounds that creep up by one each round never lead to a small range.
+priv const ROUNDS_MAX: u32 = 1_000
+
+pub fn Bounds.is_finite(bounds: Bounds) -> bool {
+    bounds.low >= std.i32.MIN.to_i64() && bounds.high <= std.i32.MAX.to_i64()
+}
+
+/// The bounds of each variable, from the goals of a conjunction and of the one around it.
+pub fn infer_bounds(codes: Codes, symbols: Symbols, goals: Vec<Goal>, outer: Vec<Goal>, variable_count: u64) -> Vec<Bounds> {
+    let bounds = Vec.filled<Bounds>(variable_count, Bounds { low: -UNBOUNDED, high: UNBOUNDED })
+    let outside = inequalities_of(codes, symbols, outer)
+    propagate_bounds(mut bounds, outside)
+    let inequalities = inequalities_of(codes, symbols, goals)
+    // What contradicts itself outside binds the variables outside, not those in here.
+    if !has_contradiction(outside, bounds) {
+        for inequality in move outside { inequalities.push(move inequality) }
+    }
+    propagate_bounds(mut bounds, inequalities)
+    if has_contradiction(inequalities, bounds) { empty_all(mut bounds, inequalities) }
+    bounds
+}
+
+priv fn inequalities_of(codes: Codes, symbols: Symbols, goals: Vec<Goal>) -> Vec<Inequality> {
+    let inequalities: Vec<Inequality> = []
+    for goal in goals {
+        match goal {
+            .Compare { comparator, left, right } => {
+                let .Some(first) = linear_sum(codes, symbols, left) else { continue }
+                let .Some(second) = linear_sum(codes, symbols, right) else { continue }
+                push_comparison(mut inequalities, comparator, first, second)
+            }
+            .Interval { variable, low, high } => {
+                let middle = Inequality { parts: [LinearPart { variable, factor: 1 }], offset: 0 }
+                if linear_sum(codes, symbols, low) is .Some(first) { push_comparison(mut inequalities, .LessEqual, first, middle) }
+                if linear_sum(codes, symbols, high) is .Some(last) { push_comparison(mut inequalities, .LessEqual, middle, last) }
+            }
+            _ => ()
+        }
+    }
+    inequalities
+}
+
+priv fn propagate_bounds(mut bounds: Vec<Bounds>, inequalities: Vec<Inequality>) {
+    let round: u32 = 0
+    let is_changed = inequalities.len() > 0
+    while is_changed && round < ROUNDS_MAX {
+        is_changed = false
+        for inequality in inequalities { is_changed = tighten(mut bounds, inequality) || is_changed }
+        round += 1
+    }
+}
+
+/// `X < X`, or `X < 1, X > 1`: a sum that is too large even at its smallest.
+priv fn has_contradiction(inequalities: Vec<Inequality>, bounds: Vec<Bounds>) -> bool {
+    for inequality in inequalities {
+        let smallest = inequality.offset
+        let is_known = true
+        for part in inequality.parts {
+            if part.factor == 0 { continue }
+            let range = bounds[part.variable.to_u64()]
+            let extreme = if part.factor > 0 { range.low } else { range.high }
+            if extreme <= -UNBOUNDED || extreme >= UNBOUNDED {
+                is_known = false
+            } else {
+                smallest = std.num.clamp(smallest + part.factor * extreme, -SUM_MAX, SUM_MAX)
+            }
+        }
+        if is_known && smallest > 0 { return true }
+    }
+    false
+}
+
+/// Without a solution there is none for any variable, so all are bound: `X < X, X <= Y` is safe.
+priv fn empty_all(mut bounds: Vec<Bounds>, inequalities: Vec<Inequality>) {
+    for inequality in inequalities {
+        for part in inequality.parts {
+            if part.factor != 0 { bounds[part.variable.to_u64()] = Bounds { low: 1, high: 0 } }
+        }
+    }
+}
+
+priv fn push_comparison(mut inequalities: Vec<Inequality>, comparator: Comparator, left: Inequality, right: Inequality) {
+    match comparator {
+        .LessEqual => inequalities.push(difference(left, right, 0))
+        .Less => inequalities.push(difference(left, right, 1))
+        .GreaterEqual => inequalities.push(difference(right, left, 0))
+        .Greater => inequalities.push(difference(right, left, 1))
+        .Equal => {
+            inequalities.push(difference(left, right, 0))
+            inequalities.push(difference(right, left, 0))
+        }
+        .NotEqual => ()
+    }
+}
+
+/// `left - right + offset`, with one part for each variable.
+priv fn difference(left: Inequality, right: Inequality, offset: i64) -> Inequality {
+    let parts = left.parts.clone()
+    for part in right.parts { add_part(mut parts, LinearPart { variable: part.variable, factor: -part.factor }) }
+    Inequality { parts: move parts, offset: left.offset - right.offset + offset }
+}
+
+priv fn add_part(mut parts: Vec<LinearPart>, added: LinearPart) {
+    for part in mut parts {
+        if part.variable == added.variable {
+            part.factor += added.factor
+            return
+        }
+    }
+    parts.push(added)
+}
+
+/// Products of factors and bounds stay within 64 bits.
+priv const FACTOR_MAX: i64 = 1 << 31
+/// What lies beyond is out of reach for any variable, whatever its factor.
+priv const SUM_MAX: i64 = (1 << 62) - 1
+
+/// The term as a sum, if it is linear.
+priv fn linear_sum(codes: Codes, symbols: Symbols, term: Term) -> Option<Inequality> {
+    let stack: Vec<Inequality> = []
+    for code in codes.of(term) {
+        let first = stack.len() - std.num.min(code.arity().to_u64(), stack.len())
+        let nothing = Inequality { parts: [], offset: 0 }
+        let result = match code {
+            .Symbol(symbol) => {
+                let .Some(number) = symbols.number_of(symbol) else { return .None }
+                Inequality { parts: [], offset: number.to_i64() }
+            }
+            .Variable(variable) => Inequality { parts: [LinearPart { variable, factor: 1 }], offset: 0 }
+            .Unary(operator) if operator is .Negate => difference(nothing, stack[first], 0)
+            .Binary(operator) if operator is .Add => difference(stack[first], difference(nothing, stack[first + 1], 0), 0)
+            .Binary(operator) if operator is .Subtract => difference(stack[first], stack[first + 1], 0)
+            .Binary(operator) if operator is .Multiply => {
+                let .Some(product) = scaled(stack[first], stack[first + 1]) else { return .None }
+                move product
+            }
+            _ => return .None
+        }
+        stack.truncate(first)
+        stack.push(move result)
+    }
+    .Some(stack[0].clone())
+}
+
+/// The product, if one of the factors is a number.
+priv fn scaled(left: Inequality, right: Inequality) -> Option<Inequality> {
+    let factor = if left.parts.len() == 0 { left.offset } else { right.offset }
+    let sum = if left.parts.len() == 0 { right.clone() } else { left.clone() }
+    if left.parts.len() > 0 && right.parts.len() > 0 { return .None }
+    if factor > FACTOR_MAX || factor < -FACTOR_MAX { return .None }
+    for part in mut sum.parts {
+        if part.factor > FACTOR_MAX || part.factor < -FACTOR_MAX { return .None }
+        part.factor *= factor
+        if part.factor > FACTOR_MAX || part.factor < -FACTOR_MAX { return .None }
+    }
+    if sum.offset > UNBOUNDED || sum.offset < -UNBOUNDED { return .None }
+    sum.offset *= factor
+    .Some(move sum)
+}
+
+/// What the others leave to each variable of the sum.
+priv fn tighten(mut bounds: Vec<Bounds>, inequality: Inequality) -> bool {
+    let is_changed = false
+    for index in 0..inequality.parts.len() {
+        let part = inequality.parts[index]
+        if part.factor == 0 { continue }
+        let rest = inequality.offset
+        let is_known = true
+        for other in 0..inequality.parts.len() {
+            if other == index { continue }
+            let factor = inequality.parts[other].factor
+            let known = bounds[inequality.parts[other].variable.to_u64()]
+            let smallest = if factor > 0 { known.low } else { known.high }
+            if smallest <= -UNBOUNDED || smallest >= UNBOUNDED { is_known = is_known && factor == 0 } else { rest = std.num.clamp(rest + factor * smallest, -SUM_MAX, SUM_MAX) }
+        }
+        if !is_known { continue }
+        // factor * variable <= -rest
+        let at = part.variable.to_u64()
+        if part.factor > 0 {
+            // Integers end there, so a bound beyond is one, too.
+            let high = std.num.min(floor_quotient(-rest, part.factor), std.i32.MAX.to_i64())
+            if high < bounds[at].high {
+                bounds[at].high = std.num.max(high, -UNBOUNDED + 1)
+                is_changed = true
+            }
+        } else {
+            let low = std.num.max(-floor_quotient(-rest, -part.factor), std.i32.MIN.to_i64())
+            if low > bounds[at].low {
+                bounds[at].low = std.num.min(low, UNBOUNDED - 1)
+                is_changed = true
+            }
+        }
+        // Nothing is left to be found out.
+        if bounds[at].low > bounds[at].high { return false }
+    }
+    is_changed
+}
+
+priv fn floor_quotient(number: i64, divisor: i64) -> i64 {
+    assert divisor > 0
+    let quotient = number / divisor
+    if number % divisor < 0 { quotient - 1 } else { quotient }
+}

@@ -1,0 +1,298 @@
+/// Disjunctive rules can derive atoms that support each other in ways that sources do not see (components that are not
+/// head-cycle-free). There, a total assignment is an answer only if no part of its atoms is unfounded, and to know that is
+/// a search of its own: another `Search` looks for the part. It knows the program and is told the assignment as
+/// assumptions, so it is built once and keeps what it learns.
+namespace clingore.solver
+
+/// A literal of the program and its copy in the check.
+@derive(Copy)
+priv struct Copied {
+    original: u32
+    copy: u32
+}
+
+@derive(Copy)
+priv struct CheckedHead {
+    literal: u32
+    /// Of the atoms of the component, or `OUTSIDE`.
+    atom: u32
+}
+
+@derive(Copy)
+priv struct CheckedRule {
+    /// What makes the rule apply, as a literal of the program.
+    body: u32
+    /// Of `heads`.
+    heads: Span
+    /// Of `needs`, or of `terms` for a sum.
+    needs: Span
+    bound: i64
+}
+
+pub struct Check {
+    priv search: Search
+    priv pace: Pace
+    /// By atom of the component: its literal in the program, and the one that says it is in the unfounded part.
+    priv literals: Vec<u32>
+    priv members: Vec<u32>
+    priv copies: Vec<Copied>
+    priv rules: Vec<CheckedRule>
+    priv heads: Vec<CheckedHead>
+    priv needs: Vec<u32>
+    priv terms: Vec<Term>
+    priv assumptions: Vec<u32>
+    /// None.
+    priv advice: Advice
+    priv is_running: bool
+}
+
+/// By variable of the program: its copy, while a check is built.
+priv struct Copier {
+    copies: Map<u32, u32>
+}
+
+pub fn Check.new() -> Check {
+    Check {
+        search: Search.new(), pace: Pace.new(), literals: [], members: [], copies: [], rules: [], heads: [], needs: []
+        terms: [], assumptions: [], advice: Advice.new(), is_running: false
+    }
+}
+
+priv fn Check.copy_of(mut check: Check, mut copier: Copier, literal: u32) -> u32 {
+    let variable = literal >> 1
+    if copier.copies.lookup(variable) is .Some(known) { return known | literal & 1 }
+    let copy = check.search.add_variable()
+    copier.copies.insert(variable, copy)
+    check.copies.push(Copied { original: variable * 2, copy })
+    copy | literal & 1
+}
+
+/// The check for one component. `numbers` says, by atom, which one of `atoms` it is, or `OUTSIDE`.
+pub fn Check.build(set: RuleSet, program: Program, atoms: [u32], numbers: [u32]) -> Check {
+    let check = Check.new()
+    let copier = Copier { copies: Map.new() }
+    let some: Vec<u32> = []
+    // An atom of the assignment that is not in the part stays.
+    let stays: Vec<u32> = []
+    for atom in atoms {
+        let literal = program.literals[atom.to_u64()]
+        let copy = check.copy_of(mut copier, literal)
+        let member = check.search.add_variable()
+        check.literals.push(literal)
+        check.members.push(member)
+        check.search.add_clause([member ^ 1, copy])
+        some.push(member)
+        stays.push(check.search.conjunction([copy, member ^ 1]))
+    }
+    check.search.add_clause(some)
+    let is_done: Vec<bool> = Vec.filled(set.disjunctive.len(), false)
+    for atom in atoms {
+        for support in set.supports_of(atom) {
+            let body = set.bodies[support.body.to_u64()]
+            if body.kind is .Shift {
+                let rule = body.bound.to_u64()
+                if is_done[rule] { continue }
+                is_done[rule] = true
+                let heads = set.disjunctive[rule].heads
+                let span = set.head_atoms.view_of()[heads.start.to_u64()..heads.end.to_u64()]
+                check.add_rule(mut copier, set, program, set.disjunctive[rule].body, span, numbers, stays)
+            } else {
+                check.add_rule(mut copier, set, program, support.body, [atom], numbers, stays)
+            }
+        }
+    }
+    check.search.settle()
+    check
+}
+
+/// For a member among the heads: the rule does not apply, or another head stays, or the body needs a member.
+priv fn Check.add_rule(
+    mut check: Check, mut copier: Copier, set: RuleSet, program: Program, index: u32, heads: [u32], numbers: [u32]
+    stays: [u32],
+) {
+    let body = set.bodies[index.to_u64()]
+    let first_head = check.heads.len()
+    for head in heads {
+        check.heads.push(CheckedHead { literal: program.literals[head.to_u64()], atom: numbers[head.to_u64()] })
+    }
+    let clause: Vec<u32> = []
+    let is_sum = body.kind is .Sum
+    let start = if is_sum { check.terms.len() } else { check.needs.len() }
+    if is_sum { check.add_terms(mut copier, set, program, body, numbers, stays, mut clause) } else {
+        clause.push(check.copy_of(mut copier, body.literal) ^ 1)
+        for literal in set.literals_of(body) {
+            let number = numbers[literal.atom().to_u64()]
+            if literal.is_negative() || number == OUTSIDE { continue }
+            check.needs.push(number)
+            clause.push(check.members[number.to_u64()])
+        }
+    }
+    let end = if is_sum { check.terms.len() } else { check.needs.len() }
+    check.rules.push(CheckedRule {
+        body: body.literal, heads: Span { start: first_head.to_u32(), end: check.heads.len().to_u32() }
+        needs: Span { start: start.to_u32(), end: end.to_u32() }, bound: if is_sum { body.bound } else { 0 }
+    })
+    let length = clause.len()
+    for place in first_head..check.heads.len() {
+        let atom = check.heads[place].atom
+        if atom == OUTSIDE { continue }
+        clause.truncate(length)
+        clause.push(check.members[atom.to_u64()] ^ 1)
+        for other in first_head..check.heads.len() {
+            let head = check.heads[other]
+            if other == place { continue }
+            clause.push(if head.atom == OUTSIDE { check.copy_of(mut copier, head.literal) } else { stays[head.atom.to_u64()] })
+        }
+        check.search.add_clause(clause)
+    }
+}
+
+/// The sum over what stays has to fall below the bound.
+priv fn Check.add_terms(
+    mut check: Check, mut copier: Copier, set: RuleSet, program: Program, body: RuleBody, numbers: [u32], stays: [u32]
+    mut clause: Vec<u32>,
+) {
+    let entries: Vec<SumEntry> = []
+    for index in body.start..body.end {
+        let literal = set.literals[index.to_u64()]
+        let weight = set.weights[index.to_u64()]
+        let atom = if literal.is_negative() { OUTSIDE } else { numbers[literal.atom().to_u64()] }
+        let original = program.literal(literal)
+        let entry = if atom == OUTSIDE { check.copy_of(mut copier, original) } else { stays[atom.to_u64()] }
+        entries.push(SumEntry { literal: entry, weight })
+        check.terms.push(Term { atom, literal: original, weight, is_relied_on: false })
+    }
+    let sum = check.search.add_sum(entries)
+    let reached = check.search.add_variable()
+    clause.push(check.search.add_bound(sum, body.bound, reached) ^ 1)
+}
+
+@derive(Copy, Eq)
+pub enum Verdict {
+    /// The work is used up; ask again with the same assignment.
+    Working
+    Minimal
+    /// `search.conflict` says why not.
+    Refuted
+}
+
+/// Whether the total assignment has no unfounded part in this component.
+pub fn Check.run(mut check: Check, mut search: Search, work_end: u64) -> Verdict {
+    if !check.is_running {
+        check.search.backtrack(0)
+        check.assumptions.clear()
+        for copied in check.copies {
+            check.assumptions.push(if search.is_true(copied.original) { copied.copy } else { copied.copy ^ 1 })
+        }
+        check.is_running = true
+    }
+    let work_start = check.search.work
+    let found: Option<bool> = .None
+    while found is .None {
+        if search.work + (check.search.work - work_start) >= work_end { break }
+        found = check.step()
+    }
+    search.work += check.search.work - work_start + 1
+    let .Some(is_refuted) = found else { return .Working }
+    check.is_running = false
+    if !is_refuted { return .Minimal }
+    check.explain(mut search)
+    .Refuted
+}
+
+/// Up to the next decision or conflict. `Some(true)`: there is an unfounded part.
+priv fn Check.step(mut check: Check) -> Option<bool> {
+    if check.search.is_contradictory { return .Some(false) }
+    if !check.search.propagate() {
+        let level: u32 = 0
+        for literal in check.search.conflict { level = std.num.max(level, check.search.level_of(literal)) }
+        if level == 0 {
+            check.search.is_contradictory = true
+            return .Some(false)
+        }
+        check.search.backtrack(level)
+        check.search.learn(0)
+        check.pace.note_conflict(check.search.analysis.lbd)
+        return .None
+    }
+    if check.pace.wants_restart() {
+        check.pace.note_restart(check.search.work)
+        check.search.backtrack(check.assumptions.len().to_u32())
+    }
+    if check.pace.wants_reduction() {
+        check.pace.note_reduction()
+        check.search.reduce()
+    }
+    match check.search.decide_next(check.assumptions, check.advice) {
+        .Decided => .None
+        .Refuted => .Some(false)
+        .Complete => .Some(true)
+    }
+}
+
+/// The unfounded part in clause form: one of its atoms is false, or a rule that has some in its head founds them.
+priv fn Check.explain(mut check: Check, mut search: Search) {
+    search.conflict.clear()
+    search.statistics.loop_count += 1
+    let chosen: Option<u32> = .None
+    for atom in 0..check.members.len() {
+        if !check.search.is_true(check.members[atom]) { continue }
+        assert search.is_true(check.literals[atom])
+        chosen = .Some(earlier(search, chosen, check.literals[atom] ^ 1))
+    }
+    let .Some(first) = chosen else { assert false }
+    search.conflict.push(first)
+    for rule in check.rules {
+        if !check.has_member_head(rule) { continue }
+        check.explain_rule(mut search, rule)
+    }
+}
+
+priv fn Check.is_member(check: Check, atom: u32) -> bool {
+    atom != OUTSIDE && check.search.is_true(check.members[atom.to_u64()])
+}
+
+priv fn Check.has_member_head(check: Check, rule: CheckedRule) -> bool {
+    for index in rule.heads.start..rule.heads.end {
+        if check.is_member(check.heads[index.to_u64()].atom) { return true }
+    }
+    false
+}
+
+/// Of two false literals the one that has been so for longer.
+priv fn earlier(search: Search, known: Option<u32>, literal: u32) -> u32 {
+    assert search.is_false(literal)
+    let .Some(other) = known else { return literal }
+    if search.causes[(other >> 1).to_u64()].position < search.causes[(literal >> 1).to_u64()].position { other } else { literal }
+}
+
+/// Why the rule does not found a member: nothing if it needs one, else the oldest false literal that says so.
+priv fn Check.explain_rule(check: Check, mut search: Search, rule: CheckedRule) {
+    let reason: Option<u32> = .None
+    if search.is_false(rule.body) { reason = .Some(rule.body) }
+    for index in rule.heads.start..rule.heads.end {
+        let head = check.heads[index.to_u64()]
+        if check.is_member(head.atom) || !search.is_true(head.literal) { continue }
+        reason = .Some(earlier(search, reason, head.literal ^ 1))
+    }
+    if rule.bound == 0 {
+        for index in rule.needs.start..rule.needs.end {
+            if check.is_member(check.needs[index.to_u64()]) { return }
+        }
+    }
+    if reason is .Some(literal) { return search.conflict.push(literal) }
+    assert rule.bound > 0
+    let weight: i64 = 0
+    for index in rule.needs.start..rule.needs.end {
+        let term = check.terms[index.to_u64()]
+        if !check.is_member(term.atom) { weight += term.weight.to_i64() }
+    }
+    for index in rule.needs.start..rule.needs.end {
+        if weight < rule.bound { break }
+        let term = check.terms[index.to_u64()]
+        if check.is_member(term.atom) || !search.is_false(term.literal) { continue }
+        search.conflict.push(term.literal)
+        weight -= term.weight.to_i64()
+    }
+    assert weight < rule.bound
+}

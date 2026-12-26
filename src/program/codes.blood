@@ -1,0 +1,77 @@
+/// Numbers that grounder, solver and runner agree on. They are those of the documented `aspif` format where it has them.
+namespace clingore.program
+
+/// Atoms are numbered from 1. The bound leaves a `Literal` and one mark bit of the solver in 32 bits.
+pub const ATOM_MAX: u32 = (1 << 30) - 1
+
+@derive(Copy, Eq) @repr(u8)
+pub enum HeadKind {
+    /// Some atom of the head has to hold. Without atoms: a constraint.
+    Disjunction
+    /// Any atoms of the head may hold.
+    Choice
+}
+
+@derive(Copy, Eq) @repr(u8)
+pub enum ExternalValue {
+    Free
+    True
+    False
+    /// From now on the atom is like any other: false for good, unless this step gives it rules.
+    Released
+}
+
+@derive(Copy, Eq) @repr(u8)
+pub enum HeuristicModifier {
+    Level
+    Sign
+    Factor
+    Initial
+    True
+    False
+}
+
+/// What a compound theory term is made with, if not with a function.
+pub const THEORY_TUPLE: i32 = -1
+pub const THEORY_SET: i32 = -2
+pub const THEORY_LIST: i32 = -3
+
+/// Exit codes of `clingore run`, which are those of clingo.
+pub const EXIT_UNKNOWN: u8 = 0
+/// Stopped by a signal or the time limit; added to a verdict that is already known.
+pub const EXIT_INTERRUPTED: u8 = 1
+pub const EXIT_SATISFIABLE: u8 = 10
+/// Unsatisfiable. Added to `EXIT_SATISFIABLE` when all answers were seen.
+pub const EXIT_EXHAUSTED: u8 = 20
+pub const EXIT_ERROR: u8 = 65
+
+priv const EXTERNAL_VALUES: [ExternalValue; 4] = [.Free, .True, .False, .Released]
+priv const MODIFIERS: [HeuristicModifier; 6] = [.Level, .Sign, .Factor, .Initial, .True, .False]
+
+pub fn ExternalValue.from_code(code: u64) -> Option<ExternalValue> {
+    if code < EXTERNAL_VALUES.len() { .Some(EXTERNAL_VALUES[code]) } else { .None }
+}
+
+pub fn ExternalValue.code(value: ExternalValue) -> u64 {
+    match value {
+        .Free => 0
+        .True => 1
+        .False => 2
+        .Released => 3
+    }
+}
+
+pub fn HeuristicModifier.from_code(code: u64) -> Option<HeuristicModifier> {
+    if code < MODIFIERS.len() { .Some(MODIFIERS[code]) } else { .None }
+}
+
+pub fn HeuristicModifier.code(modifier: HeuristicModifier) -> u64 {
+    match modifier {
+        .Level => 0
+        .Sign => 1
+        .Factor => 2
+        .Initial => 3
+        .True => 4
+        .False => 5
+    }
+}

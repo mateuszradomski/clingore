@@ -1,0 +1,154 @@
+/// Which variable to decide next: the one that conflicts have met most often of late (VSIDS, with growing steps instead of
+/// falling scores), from a binary heap.
+namespace clingore.solver
+
+priv const NOT_IN_HEAP: u32 = std.u32.MAX
+/// Scores are scaled down before they get near the end of `f64`.
+priv const SCORE_MAX: f64 = 1.0e100
+priv const SCORE_SCALE: f64 = 1.0e-100
+
+pub struct Order {
+    /// Compared before the scores: `#heuristic` with `level`.
+    pub ranks: Vec<i32>
+    pub scores: Vec<f64>
+    pub heap: Vec<u32>
+    pub places: Vec<u32>
+    /// What a conflict adds. Growing it is the same as letting all other scores fall.
+    pub step: f64
+    pub decay: f64
+}
+
+pub fn Order.new() -> Order {
+    Order { ranks: [], scores: [], heap: [], places: [], step: 1.0, decay: 0.9 }
+}
+
+pub fn Order.add_variable(mut order: Order) {
+    let variable = order.scores.len().to_u32()
+    order.ranks.push(0)
+    order.scores.push(0.0)
+    order.places.push(NOT_IN_HEAP)
+    order.insert(variable)
+}
+
+/// Ties go to the smaller number, so that nothing depends on the history of the heap.
+@inline
+priv fn comes_first(ranks: [i32], scores: [f64], left: u32, right: u32) -> bool {
+    let left_score = scores[left.to_u64()]
+    let right_score = scores[right.to_u64()]
+    if ranks[left.to_u64()] != ranks[right.to_u64()] { return ranks[left.to_u64()] > ranks[right.to_u64()] }
+    if left_score != right_score { return left_score > right_score }
+    left < right
+}
+
+priv fn sift_up(ranks: [i32], scores: [f64], mut heap: [u32], mut places: [u32], from: u64) {
+    let place = from
+    let variable = heap[place]
+    while place > 0 {
+        let parent = (place - 1) / 2
+        if !comes_first(ranks, scores, variable, heap[parent]) { break }
+        heap[place] = heap[parent]
+        places[heap[place].to_u64()] = place.to_u32()
+        place = parent
+    }
+    heap[place] = variable
+    places[variable.to_u64()] = place.to_u32()
+}
+
+priv fn sift_down(ranks: [i32], scores: [f64], mut heap: [u32], mut places: [u32], from: u64) {
+    let place = from
+    let variable = heap[place]
+    while place * 2 + 1 < heap.len() {
+        let child = place * 2 + 1
+        if child + 1 < heap.len() && comes_first(ranks, scores, heap[child + 1], heap[child]) { child += 1 }
+        if !comes_first(ranks, scores, heap[child], variable) { break }
+        heap[place] = heap[child]
+        places[heap[place].to_u64()] = place.to_u32()
+        place = child
+    }
+    heap[place] = variable
+    places[variable.to_u64()] = place.to_u32()
+}
+
+pub fn Order.insert(mut order: Order, variable: u32) {
+    if order.places[variable.to_u64()] != NOT_IN_HEAP { return }
+    order.heap.push(variable)
+    let last = order.heap.len() - 1
+    sift_up(order.ranks, order.scores, mut order.heap, mut order.places, last)
+}
+
+/// The variables of these literals are open again.
+pub fn Order.restore(mut order: Order, literals: [u32]) {
+    for literal in literals {
+        if order.places[(literal >> 1).to_u64()] == NOT_IN_HEAP { order.insert(literal >> 1) }
+    }
+}
+
+/// The best variable in the heap, open or not. `None` when all are assigned.
+pub fn Order.take(mut order: Order) -> Option<u32> {
+    if order.heap.is_empty() { return .None }
+    let first = order.heap[0]
+    let last = order.heap.pop() ?? first
+    order.places[first.to_u64()] = NOT_IN_HEAP
+    if last != first {
+        order.heap[0] = last
+        order.places[last.to_u64()] = 0
+        sift_down(order.ranks, order.scores, mut order.heap, mut order.places, 0)
+    }
+    .Some(first)
+}
+
+/// The best variable in the heap, which stays there.
+pub fn Order.first(order: Order) -> Option<u32> { if order.heap.is_empty() { .None } else { .Some(order.heap[0]) } }
+
+pub fn Order.comes_before(order: Order, left: u32, right: u32) -> bool {
+    comes_first(order.ranks, order.scores, left, right)
+}
+
+pub fn Order.bump(mut order: Order, variables: [u32]) {
+    for variable in variables { order.raise(variable, order.step) }
+}
+
+pub fn Order.raise(mut order: Order, variable: u32, amount: f64) {
+    order.scores[variable.to_u64()] += amount
+    if order.scores[variable.to_u64()] > SCORE_MAX { order.rescale() }
+    let place = order.places[variable.to_u64()]
+    if place != NOT_IN_HEAP { sift_up(order.ranks, order.scores, mut order.heap, mut order.places, place.to_u64()) }
+}
+
+pub fn Order.decay_all(mut order: Order) {
+    order.step /= order.decay
+    if order.step > SCORE_MAX { order.rescale() }
+}
+
+priv fn Order.rescale(mut order: Order) {
+    for score in mut order.scores { score *= SCORE_SCALE }
+    order.step *= SCORE_SCALE
+}
+
+/// Mixes the scores up by less than one step, so that another seed decides ties another way.
+pub fn Order.scatter(mut order: Order, seed: u64) {
+    assert seed != 0
+    for variable in 0..order.scores.len() {
+        order.scores[variable] += order.step * mix(seed ^ variable.wrapping_mul(0x9e3779b97f4a7c15)).to_f64() / 4294967296.0
+    }
+    for place in 0..order.heap.len() {
+        sift_up(order.ranks, order.scores, mut order.heap, mut order.places, place)
+    }
+}
+
+/// 32 bits that depend on all of the number (a round of xorshift and multiplication).
+priv fn mix(number: u64) -> u32 {
+    let mixed = (number ^ number >> 30).wrapping_mul(0xbf58476d1ce4e5b9)
+    ((mixed ^ mixed >> 27).wrapping_mul(0x94d049bb133111eb) >> 32).to_u32()
+}
+
+/// Moves the variable to where its new rank belongs.
+pub fn Order.set_rank(mut order: Order, variable: u32, rank: i32) {
+    if order.ranks[variable.to_u64()] == rank { return }
+    order.ranks[variable.to_u64()] = rank
+    let place = order.places[variable.to_u64()]
+    if place == NOT_IN_HEAP { return }
+    sift_up(order.ranks, order.scores, mut order.heap, mut order.places, place.to_u64())
+    let moved = order.places[variable.to_u64()].to_u64()
+    sift_down(order.ranks, order.scores, mut order.heap, mut order.places, moved)
+}

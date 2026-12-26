@@ -1,0 +1,340 @@
+/// From `SourceRule` to `NormalRule`. A pool in a rule stands for one rule per alternative, a pool in an element of a set for
+/// one element per alternative.
+namespace clingore.grounder
+
+/// What is common to all normal rules that one statement becomes. Variables are numbered over all of them.
+pub struct Draft {
+    /// Whether the body's atoms with `_` are worth a projection.
+    pub projects: bool
+    pub variables: Vec<u32>
+    pub place: Place
+    pub aggregates: Vec<NormalAggregate>
+    pub conditionals: Vec<NormalConditional>
+    pub theories: Vec<NormalTheory>
+}
+
+pub fn Draft.fresh(mut draft: Draft) -> u32 {
+    draft.variables.push(NOTHING)
+    draft.variables.len().to_u32() - 1
+}
+
+pub fn normalize_rule(mut program: Program, mut normal: Vec<NormalRule>, rule: SourceRule) {
+    let draft = Draft {
+        projects: program.projects_positive && multiplies(rule)
+        variables: rule.variables.clone(), place: Place { source: rule.source, span: rule.span }
+        aggregates: [], conditionals: [], theories: []
+    }
+    let bodies: Vec<Vec<Goal>> = [[]]
+    for item in rule.body {
+        let alternatives = body_alternatives(mut program, mut normal, mut draft, item)
+        bodies = combined(bodies, alternatives)
+    }
+    let first = normal.len()
+    let heads = normalize_head(mut program, mut normal, mut draft, rule.head)
+    for head in heads {
+        if head.head is .Theory(theory) && theory.is_directive && rule.body.len() > 0 {
+            program.fail_at(draft.place, "a theory directive has no body")
+        }
+        for body in bodies {
+            let goals = body.clone()
+            for goal in head.goals { goals.push(goal.clone()) }
+            if has_undefined(goals) {
+                program.warn_never_defined(draft.place)
+                continue
+            }
+            normal.push(NormalRule {
+                head: head.head.clone(), goals: move goals, aggregates: draft.aggregates.clone()
+                conditionals: draft.conditionals.clone(), theories: draft.theories.clone()
+                variables: draft.variables.clone(), parameter_count: program.parts[rule.part.to_u64()].parameter_count
+                shared: [], moved: [], part: rule.part, place: draft.place
+            })
+        }
+    }
+    if normal.len() > first + 1 { share_variables(program.codes, mut normal, first) }
+}
+
+/// In `:- p(X, _), q(Y, _)` each pair of atoms would be an instance of its own, and with a set in the head each would have
+/// the set again. A single atom gives one instance either way, and then the projection would only add to them.
+priv fn multiplies(rule: SourceRule) -> bool {
+    let atom_count: u64 = 0
+    for item in rule.body {
+        if item is .Literal(.Atom { negation: .None, .. }) { atom_count += 1 }
+    }
+    if rule.head is .Aggregate(_) { atom_count += 1 }
+    atom_count >= 2
+}
+
+/// Which variables are common to all of a rule is decided before its pools are taken apart.
+priv fn share_variables(codes: Codes, mut normal: Vec<NormalRule>, first: u64) {
+    let shared: Vec<u32> = []
+    for index in first..normal.len() {
+        // Rules for projections come in between, with variables of their own.
+        if normal[index].part == NOTHING { continue }
+        let scoping = Scoping.of_rule(codes, normal[index])
+        for variable in 0..scoping.is_global.len() {
+            if scoping.is_global[variable] && !shared.contains(variable.to_u32()) { shared.push(variable.to_u32()) }
+        }
+    }
+    for index in first..normal.len() {
+        if normal[index].part != NOTHING { normal[index].shared = shared.clone() }
+    }
+}
+
+/// Every conjunction of the first list with every one of the second.
+pub fn combined(first: Vec<Vec<Goal>>, second: Vec<Vec<Goal>>) -> Vec<Vec<Goal>> {
+    let all: Vec<Vec<Goal>> = []
+    for left in first {
+        for right in second {
+            let goals = left.clone()
+            for goal in right { goals.push(goal.clone()) }
+            all.push(move goals)
+        }
+    }
+    all
+}
+
+/// A disjunction of conjunctions.
+priv fn body_alternatives(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, item: BodyItem,
+) -> Vec<Vec<Goal>> {
+    match item {
+        .Literal(literal) => normalize_literal(mut program, mut normal, mut draft, literal, draft.projects)
+        .Aggregate(aggregate) => normalize_aggregate(mut program, mut normal, mut draft, aggregate)
+        .Conditional(conditional) => {
+            let goals: Vec<Goal> = []
+            let alternatives = normalize_literal(mut program, mut normal, mut draft, conditional.literal, false)
+            alternatives.retain { goals => !has_undefined(goals) }
+            for condition in normalize_condition(mut program, mut normal, mut draft, conditional.condition) {
+                if has_undefined(condition) { continue }
+                goals.push(.Conditional(draft.conditionals.len().to_u32()))
+                draft.conditionals.push(NormalConditional { condition: condition.clone(), alternatives: alternatives.clone() })
+            }
+            [move goals]
+        }
+        .Theory(theory) => {
+            let alternatives: Vec<Vec<Goal>> = []
+            for term in unpool(mut program.codes, theory.atom) {
+                let goals: Vec<Goal> = []
+                let atom = theory_name(mut program, mut draft, mut goals, term)
+                let found = normalize_theory(mut program, mut normal, mut draft, theory, atom, false)
+                goals.push(.Theory(draft.theories.len().to_u32()))
+                draft.theories.push(move found)
+                alternatives.push(move goals)
+            }
+            alternatives
+        }
+    }
+}
+
+/// The name of a theory atom with its arguments, once pools are gone.
+pub fn theory_name(mut program: Program, mut draft: Draft, mut goals: Vec<Goal>, term: Term) -> NormalAtom {
+    if program.is_never_defined(term) { goals.push(.Undefined) }
+    let atom = split_atom(mut program, term)
+    for argument in mut atom.arguments { argument = without_intervals(mut program.codes, mut draft, mut goals, argument) }
+    atom
+}
+
+pub fn normalize_condition(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, condition: Vec<Literal>,
+) -> Vec<Vec<Goal>> {
+    let all: Vec<Vec<Goal>> = [[]]
+    for literal in condition { all = combined(all, normalize_literal(mut program, mut normal, mut draft, literal, false)) }
+    all
+}
+
+pub fn normalize_literal(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, literal: Literal, projects: bool,
+) -> Vec<Vec<Goal>> {
+    let alternatives: Vec<Vec<Goal>> = []
+    match literal {
+        .Boolean(is_true) => {
+            alternatives.push(if is_true { [] } else { [.False] })
+        }
+        .Atom { negation, atom } => {
+            for term in unpool(mut program.codes, atom) {
+                let goals: Vec<Goal> = []
+                if program.is_never_defined(term) { goals.push(.Undefined) }
+                let found = split_atom(mut program, term)
+                if projects && negation is .None { found = projected(mut program, mut normal, draft.place, found) }
+                let written = if negation is .None {
+                    pattern_atom(mut program, mut draft, mut goals, found)
+                } else {
+                    project_atom(mut program, mut normal, mut draft, mut goals, found)
+                }
+                goals.push(.Atom { negation, atom: move written, is_silent: false })
+                alternatives.push(move goals)
+            }
+        }
+        .Comparison { negation, first, rest } => {
+            for terms in unpool_all(mut program.codes, comparison_terms(first, rest)) {
+                push_comparisons(mut program, mut draft, mut alternatives, negation, terms, rest)
+            }
+        }
+    }
+    alternatives
+}
+
+priv fn comparison_terms(first: Term, rest: Vec<Guard>) -> Vec<Term> {
+    let terms: Vec<Term> = [first]
+    for guard in rest { terms.push(guard.term) }
+    terms
+}
+
+/// `not a<b<c` holds when one of the comparisons fails.
+priv fn push_comparisons(
+    mut program: Program, mut draft: Draft, mut alternatives: Vec<Vec<Goal>>, negation: Negation, terms: Vec<Term>,
+    rest: Vec<Guard>,
+) {
+    assert terms.len() == rest.len() + 1
+    let ranges: Vec<Goal> = []
+    let plain: Vec<Term> = []
+    for term in terms {
+        if program.is_never_defined(term) { ranges.push(.Undefined) }
+    }
+    if ranges.len() > 0 && rest.len() > 1 && negation is .Single {
+        // As in clingo: a chain without a value does not hold, so its negation does.
+        alternatives.push([])
+        return
+    }
+    for term in terms { plain.push(without_intervals(mut program.codes, mut draft, mut ranges, term)) }
+    let goals = ranges.clone()
+    for index in 0..rest.len() {
+        let comparator = if negation is .Single { rest[index].comparator.inverted() } else { rest[index].comparator }
+        let equation: Vec<Goal> = []
+        let comparison: Goal = if comparator is .Equal {
+            let left = without_arithmetic(mut program.codes, mut draft, mut equation, plain[index], true)
+            let right = without_arithmetic(mut program.codes, mut draft, mut equation, plain[index + 1], true)
+            .Compare { comparator, left, right }
+        } else {
+            .Compare { comparator, left: plain[index], right: plain[index + 1] }
+        }
+        if negation is .Single {
+            let single = ranges.clone()
+            for goal in equation { single.push(goal.clone()) }
+            single.push(move comparison)
+            alternatives.push(move single)
+        } else {
+            for goal in equation { goals.push(goal.clone()) }
+            goals.push(move comparison)
+        }
+    }
+    if !(negation is .Single) { alternatives.push(move goals) }
+}
+
+/// A pool in a guard multiplies the rule, as does an interval; one within the braces the elements.
+priv fn normalize_aggregate(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, aggregate: Aggregate,
+) -> Vec<Vec<Goal>> {
+    let elements: Vec<NormalElement> = []
+    for index in 0..aggregate.elements.len() {
+        push_elements(mut program, mut normal, mut draft, mut elements, aggregate, index, false)
+    }
+    let alternatives: Vec<Vec<Goal>> = []
+    let terms: Vec<Term> = []
+    for guard in aggregate.guards { terms.push(guard.term) }
+    for choice in unpool_all(mut program.codes, terms) {
+        let goals: Vec<Goal> = []
+        let guards: Vec<Guard> = []
+        for index in 0..choice.len() {
+            let term = without_intervals(mut program.codes, mut draft, mut goals, choice[index])
+            let comparator = aggregate.guards[index].comparator
+            if program.is_never_defined(term) { goals.push(.Undefined) }
+            let may_assign = comparator is .Equal && aggregate.negation is .None && program.codes.has_variables(term)
+            if may_assign && !(program.codes.is_variable(term)) {
+                let value = program.codes.single(.Variable(draft.fresh()))
+                goals.push(.Compare { comparator: .Equal, left: value, right: term })
+                term = value
+            }
+            guards.push(Guard { comparator, term })
+        }
+        goals.push(.Aggregate(draft.aggregates.len().to_u32()))
+        draft.aggregates.push(NormalAggregate {
+            negation: aggregate.negation, function: aggregate.function, is_set: aggregate.is_set, guards: move guards
+            elements: elements.clone()
+        })
+        alternatives.push(move goals)
+    }
+    alternatives
+}
+
+/// All that one element stands for. In a head, its literal is what it derives, else one more condition.
+pub fn push_elements(
+    mut program: Program, mut normal: Vec<NormalRule>, mut draft: Draft, mut elements: Vec<NormalElement>,
+    aggregate: Aggregate, index: u64, is_head: bool,
+) {
+    let element = aggregate.elements[index]
+    let conditions = normalize_condition(mut program, mut normal, mut draft, element.condition)
+    if element.literal is .Some(literal) {
+        let alternatives = if is_head && literal is .Atom { negation: .None, atom } {
+            derived_atoms(mut program, mut draft, atom)
+        } else {
+            normalize_literal(mut program, mut normal, mut draft, literal, false)
+        }
+        conditions = combined(conditions, alternatives)
+    }
+    let tuples = unpool_all(mut program.codes, element.tuple)
+    for condition in conditions {
+        for tuple in tuples {
+            let goals = condition.clone()
+            let terms: Vec<Term> = []
+            for term in tuple {
+                if program.is_never_defined(term) { goals.push(.Undefined) }
+                terms.push(without_intervals(mut program.codes, mut draft, mut goals, term))
+            }
+            if has_undefined(goals) {
+                program.warn_never_defined(draft.place)
+                continue
+            }
+            if aggregate.is_set {
+                assert terms.len() == 0
+                // The literal itself, written last, tells elements of `{ .. }` apart.
+                push_literal_key(mut program, mut terms, goals, index)
+            }
+            let atom: Option<NormalAtom> = .None
+            if is_head && goals.len() > 0 && element.literal is .Some(_) {
+                atom = positive_atom(goals[goals.len() - 1])
+                if atom is .Some(_) { goals.truncate(goals.len() - 1) }
+            }
+            elements.push(NormalElement { tuple: move terms, goals: move goals, atom: move atom })
+        }
+    }
+}
+
+/// As `normalize_literal`, but calculations stay where they are: what is derived gives no value to a variable.
+priv fn derived_atoms(mut program: Program, mut draft: Draft, atom: Term) -> Vec<Vec<Goal>> {
+    let alternatives: Vec<Vec<Goal>> = []
+    for term in unpool(mut program.codes, atom) {
+        let goals: Vec<Goal> = []
+        if program.is_never_defined(term) { goals.push(.Undefined) }
+        let found = split_atom(mut program, term)
+        for argument in mut found.arguments { argument = without_intervals(mut program.codes, mut draft, mut goals, argument) }
+        goals.push(.Atom { negation: .None, atom: move found, is_silent: false })
+        alternatives.push(move goals)
+    }
+    alternatives
+}
+
+priv fn positive_atom(goal: Goal) -> Option<NormalAtom> {
+    if goal is .Atom { negation, atom, .. } && negation is .None { .Some(atom.duplicate()) } else { .None }
+}
+
+/// `{a; not a; X=1}` counts three different things. Comparisons count once for each value of their variables.
+priv fn push_literal_key(mut program: Program, mut terms: Vec<Term>, goals: Vec<Goal>, index: u64) {
+    let last = goals.len()
+    if last > 0 && goals[last - 1] is .Atom { negation, atom, .. } {
+        let sign: i32 = match negation {
+            .None => 0
+            .Single => 1
+            .Double => 2
+        }
+        terms.push(program.codes.single(.Symbol(program.symbols.number(sign))))
+        terms.push(program.codes.atom_term(program.predicates.signatures[atom.predicate.to_u64()], atom.arguments))
+        return
+    }
+    terms.push(program.codes.single(.Symbol(program.symbols.number(3 + index.to_i32()))))
+    for goal in goals {
+        let .Compare { left, right, .. } = goal else { continue }
+        terms.push(left)
+        terms.push(right)
+    }
+}

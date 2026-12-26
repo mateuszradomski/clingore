@@ -1,0 +1,136 @@
+/// `--outf=0` and `--outf=1`. They differ in the format of answers and verdicts, and in the mark of a comment.
+namespace clingore.run
+
+priv const SEPARATOR: str = "------------------------------------------------------------------------------------------|"
+priv const ACCUMULATION: str = "====================================== Accumulation ======================================|"
+
+priv struct TextStyle {
+    /// Before every line that is neither answer nor verdict.
+    comment: str
+    /// Of the names in the summary.
+    label_width: u64
+    is_competition: bool
+}
+
+priv const PLAIN: TextStyle = TextStyle { comment: "", label_width: 13, is_competition: false }
+priv const COMPETITION: TextStyle = TextStyle { comment: "% ", label_width: 15, is_competition: true }
+
+priv fn push_comment(mut out: std.bytes.Bytes, style: TextStyle, text: str) {
+    out.push_str(style.comment)
+    out.push_str(text)
+    out.push_byte('\n')
+}
+
+priv fn push_header(mut out: std.bytes.Bytes, style: TextStyle, inputs: [str]) {
+    assert inputs.len() > 0
+    push_comment(mut out, style, solver_name())
+    push_comment(mut out, style, "Reading from ${inputs[0]}${if inputs.len() > 1 { " ..." } else { "" }}")
+}
+
+/// `has_number` is false for `--verbose=0`, which leaves the bare answer.
+priv fn push_answer(mut out: std.bytes.Bytes, style: TextStyle, answer: Answer, shown: Shown, has_number: bool) {
+    if has_number {
+        out.push_str(style.comment)
+        out.push_str("Answer: ")
+        out.push_u64(answer.number)
+        out.push_str(" (Time: ")
+        push_seconds(mut out, answer.time_ns, 3)
+        out.push_str("s)\n")
+    }
+    if shown.has_values {
+        if style.is_competition { out.push_str("ANSWER\n") }
+        for index in 0..answer.values.len() {
+            if index > 0 { out.push_byte(' ') }
+            out.push_bytes(answer.values.text(index))
+            if style.is_competition { out.push_byte('.') }
+        }
+        out.push_byte('\n')
+    }
+    if !shown.has_costs { return }
+    if answer.consequences is .Some(consequences) {
+        let possible_count = consequences.sure_count + consequences.open_count
+        push_comment(mut out, style, "Consequences: [${consequences.sure_count};$possible_count]")
+    }
+    if answer.costs.len() > 0 {
+        out.push_str(if style.is_competition { "COST " } else { "Optimization: " })
+        push_costs(mut out, answer.costs, " ")
+        out.push_byte('\n')
+    }
+}
+
+priv fn push_verdict(mut out: std.bytes.Bytes, style: TextStyle, verdict: Verdict) {
+    if !style.is_competition {
+        out.push_str(verdict.name())
+        out.push_byte('\n')
+        return
+    }
+    // The answer above says already that there is one.
+    out.push_str(match verdict {
+        .Unknown => "UNKNOWN\n"
+        .Unsatisfiable => "INCONSISTENT\n"
+        .Satisfiable => ""
+        .Optimum => "OPTIMUM\n"
+    })
+}
+
+priv fn push_field(mut out: std.bytes.Bytes, style: TextStyle, name: str, value: str) {
+    assert name.len() <= style.label_width
+    out.push_str(style.comment)
+    out.push_str(name)
+    for _ in name.len()..style.label_width { out.push_byte(' ') }
+    out.push_str(": ")
+    out.push_str(value)
+    out.push_byte('\n')
+}
+
+/// `call_count` is `None` for a single call among others.
+priv fn push_summary(mut out: std.bytes.Bytes, style: TextStyle, outcome: Outcome, call_count: Option<u64>) {
+    push_comment(mut out, style, "")
+    if outcome.interruption is .Some(interruption) { push_field(mut out, style, interruption.name(), "1") }
+    let more = if outcome.is_exhausted { "" } else { "+" }
+    push_field(mut out, style, "Models", "${outcome.answer_count}$more")
+    if outcome.is_satisfiable { push_conclusions(mut out, style, outcome, more) }
+    if call_count is .Some(count) { push_field(mut out, style, "Calls", "$count") }
+    push_times(mut out, style, outcome.times)
+}
+
+priv fn push_conclusions(mut out: std.bytes.Bytes, style: TextStyle, outcome: Outcome, more: str) {
+    if outcome.conclusions is .Some(conclusions) {
+        let name = consequence_name(conclusions.enumeration)
+        push_field(mut out, style, "  $name", certainty_of(outcome.is_exhausted).name())
+    }
+    if outcome.costs.len() > 0 {
+        push_field(mut out, style, "  Optimum", certainty_of(outcome.is_optimum).name())
+        if outcome.is_optimization {
+            if outcome.optimal_count > 1 { push_field(mut out, style, "  Optimal", "${outcome.optimal_count}") }
+            let costs = std.bytes.Bytes.new()
+            push_costs(mut costs, outcome.costs, " ")
+            push_field(mut out, style, "Optimization", std.text.from_utf8_lossy(costs))
+        }
+    }
+    if outcome.conclusions is .Some(conclusions) {
+        push_field(mut out, style, "Consequences", "${conclusions.consequences.sure_count}$more")
+    }
+}
+
+priv fn push_times(mut out: std.bytes.Bytes, style: TextStyle, times: Times) {
+    let text = std.bytes.Bytes.new()
+    push_seconds(mut text, times.total_ns, 3)
+    text.push_str("s (Solving: ")
+    push_seconds(mut text, times.solving_ns, 2)
+    text.push_str("s 1st Model: ")
+    push_seconds(mut text, times.first_answer_ns, 2)
+    text.push_str("s Unsat: ")
+    push_seconds(mut text, times.proof_ns, 2)
+    text.push_str("s)")
+    push_field(mut out, style, "Time", std.text.from_utf8_lossy(text))
+    text.clear()
+    push_seconds(mut text, times.cpu_ns, 3)
+    text.push_byte('s')
+    push_field(mut out, style, "CPU Time", std.text.from_utf8_lossy(text))
+}
+
+priv fn push_work(mut out: std.bytes.Bytes, style: TextStyle, work: Work) {
+    push_comment(mut out, style, "")
+    for field in work.fields() { push_field(mut out, style, field.name, "${field.count}") }
+}

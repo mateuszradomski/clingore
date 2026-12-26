@@ -1,0 +1,212 @@
+/// The seam of the solver: a ground program goes in step by step, answers come out one by one. It never sees a clock, a
+/// signal or a file. The caller hands out work in small portions and decides between them whether to go on.
+///
+///     solver.extend(step)            once for each step
+///     solver.begin(options, assumptions)
+///     solver.advance(work_max)       until it is `.Finished`
+///
+/// Then the next `extend` or `begin` may follow; what was learnt stays.
+namespace clingore.solver
+
+@derive(Copy, Eq)
+pub enum Event {
+    /// The portion of work is used up.
+    Working
+    /// There is an answer to look at, until the next call of `advance`.
+    Answer
+    Finished
+}
+
+@derive(Copy, Eq)
+pub enum Reason {
+    /// There are no more answers.
+    Exhausted
+    /// `answers_max` is reached. There may be more.
+    Enough
+    /// `stop` was called.
+    Stopped
+}
+
+/// What is known when the search is over.
+@derive(Copy, Eq)
+pub struct Summary {
+    pub reason: Reason
+    /// Without the search for the optimum, if it was followed by all optimal answers.
+    pub answer_count: u64
+    pub optimal_count: u64
+    /// With an objective that counts: the last answer is optimal, or all answers within the bounds were found. It holds
+    /// for `AllOptimal` from the first of the optimal answers on, whatever the reason to stop is.
+    pub is_optimum: bool
+}
+
+/// For `--stats`.
+@derive(Copy)
+pub struct Statistics {
+    pub decision_count: u64 = 0
+    pub conflict_count: u64 = 0
+    pub propagation_count: u64 = 0
+    pub restart_count: u64 = 0
+    pub learnt_count: u64 = 0
+    pub loop_count: u64 = 0
+    pub variable_count: u64 = 0
+    pub constraint_count: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Phase { Loading, Searching, Finished }
+
+pub struct Solver {
+    pub statistics: Statistics
+    phase: Phase = .Loading
+    options: Options
+    summary: Summary
+    step_count: u64 = 0
+
+    program: Program
+    search: Search
+    founded: Founded
+    acyclic: Acyclic
+    advice: Advice
+    checks: Vec<Check>
+    /// The next one to run on the current total assignment.
+    check_index: u64 = 0
+    pace: Pace
+    objective: Objective
+    cores: Cores
+    consequences: Consequences
+    stage: Stage = .Collecting
+    /// Costs of the last answer while they are improved.
+    best_costs: Vec<i64>
+    /// Of the last step.
+    step_assumptions: Vec<u32>
+    /// Assumptions that `begin` was given.
+    given: Vec<u32>
+    /// The first decisions, one level for each: what was given, and what the search demands of the next answer.
+    assumptions: Vec<u32>
+    /// After an answer the last decision is turned over, and its level becomes the floor: everything below was
+    /// enumerated in the other direction, so the search never goes back under it. `None` before the first answer.
+    floor: Option<u32>
+    /// Learnt clauses of one literal, which have to be true again whenever the floor sinks.
+    units: Vec<u32>
+    /// Level 0 and the work done when `simplify` ran last.
+    simplified_length: u64
+    simplified_work: u64
+    vivify_work: u64
+    /// The last event was an answer, and the search still stands on it.
+    has_answer: bool = false
+    /// `answers_max` is reached. All that is still of interest is whether that were all answers.
+    is_enough: bool = false
+}
+
+pub fn Solver.new() -> Solver {
+    Solver {
+        statistics: Statistics {}
+        options: Options.new()
+        summary: Summary { reason: .Stopped, answer_count: 0, optimal_count: 0, is_optimum: false }
+        program: Program.new(), search: Search.new(), founded: Founded.new(), acyclic: Acyclic.new(), advice: Advice.new()
+        checks: [], pace: Pace.new()
+        objective: Objective.new(), cores: Cores.new(), consequences: Consequences.new(), best_costs: []
+        step_assumptions: [], given: []
+        assumptions: [], floor: .None, units: [], simplified_length: 0, simplified_work: 0, vivify_work: 0
+    }
+}
+
+/// Adds a step. It is not needed afterwards. Rules for an atom come in one step only; until then the atom is false, or
+/// external. This holds for steps from the grounder; a caller that reads `aspif` calls `first_redefined` before.
+pub fn Solver.extend(mut solver: Solver, step: clingore.program.Step) {
+    assert !(solver.phase is .Searching)
+    assert step.rules.len() < std.u32.MAX.to_u64()
+    solver.phase = .Loading
+    solver.step_count += 1
+    solver.search.backtrack(0)
+    solver.program.reserve_atoms(step.atom_max)
+    solver.add_rules(step)
+    solver.program.close_atoms(step)
+    solver.program.update_externals(mut solver.search, step)
+    solver.program.add_directives(mut solver.search, step)
+    solver.acyclic.build(solver.program.arcs)
+    solver.step_assumptions.clear()
+    for literal in step.assumptions { solver.step_assumptions.push(solver.program.literal(literal)) }
+    solver.advice.build(mut solver.search, solver.program.hints)
+    solver.search.settle()
+    solver.statistics = solver.search.statistics
+    solver.statistics.variable_count = solver.search.variable_count()
+}
+
+/// The first atom that has rules in `step` though it had some, or none for good, before.
+pub fn Solver.first_redefined(solver: Solver, step: clingore.program.Step) -> Option<u32> {
+    for atom in step.atoms {
+        if !solver.program.is_definable(atom) { return .Some(atom) }
+    }
+    .None
+}
+
+/// Starts a search. The assumptions, and those of the last step, hold for this one only.
+pub fn Solver.begin(mut solver: Solver, move options: Options, assumptions: [clingore.program.Literal]) {
+    assert !(solver.phase is .Searching)
+    assert solver.step_count > 0
+    for literal in assumptions { assert literal.atom() > 0 }
+    solver.options = options
+    solver.summary = Summary { reason: .Stopped, answer_count: 0, optimal_count: 0, is_optimum: false }
+    solver.phase = .Searching
+    solver.start(assumptions)
+}
+
+/// Goes on for about `work_max` units. One is about a memory access to a constraint, so 1,000,000 take some
+/// milliseconds on any machine and input. The same calls give the same answers, whatever the portions are.
+pub fn Solver.advance(mut solver: Solver, work_max: u64) -> Event {
+    assert solver.phase is .Searching
+    assert work_max > 0
+    let event = solver.run(solver.search.work + work_max)
+    solver.statistics = solver.search.statistics
+    solver.statistics.variable_count = solver.search.variable_count()
+    if event is .Finished { solver.phase = .Finished }
+    event
+}
+
+/// Ends the search early, because of a signal or the time limit.
+pub fn Solver.stop(mut solver: Solver) {
+    assert solver.phase is .Searching
+    solver.summary.reason = .Stopped
+    solver.finish()
+    solver.phase = .Finished
+}
+
+/// After `.Finished`.
+pub fn Solver.summary(solver: Solver) -> Summary {
+    assert solver.phase is .Finished
+    solver.summary
+}
+
+/// After `.Answer`: the outputs to show, counted over all steps from 0, in rising order. For consequences: the set so far.
+pub fn Solver.collect_outputs(solver: Solver, mut outputs: Vec<u32>) {
+    assert solver.phase is .Searching
+    assert solver.has_answer
+    outputs.clear()
+    let is_set = solver.collects_consequences()
+    for output in 0..solver.program.conditions.len() {
+        let is_shown = if is_set { solver.consequences.is_in[output] } else { solver.program.is_shown(solver.search, output) }
+        if is_shown { outputs.push(output.to_u32()) }
+    }
+}
+
+/// After `.Answer`: one sum for each priority of the program, the highest first. Empty if there is no objective.
+pub fn Solver.collect_costs(solver: Solver, mut costs: Vec<i64>) {
+    assert solver.phase is .Searching
+    assert solver.has_answer
+    costs.clear()
+    for priority in solver.program.priorities { costs.push(priority.cost_in(solver.search)) }
+}
+
+/// After `.Answer`, for consequences: how many outputs may still join or leave the set.
+pub fn Solver.open_consequence_count(solver: Solver) -> u64 {
+    assert solver.phase is .Searching
+    assert !(solver.options.enumeration is .Answers)
+    if solver.collects_consequences() { solver.consequence_changes().len() } else { 0 }
+}
+
+/// After `.Answer`, with `AllOptimal`: whether the search for the optimum is over and this is one of the optimal answers.
+pub fn Solver.is_optimal_answer(solver: Solver) -> bool {
+    assert solver.phase is .Searching
+    solver.options.optimization is .AllOptimal && solver.stage is .Collecting
+}

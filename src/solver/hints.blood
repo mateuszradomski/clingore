@@ -1,0 +1,158 @@
+/// `#heuristic`: advice for decisions, that counts while its condition holds. It changes how long a search takes, never
+/// what it finds.
+namespace clingore.solver
+
+@derive(Copy)
+priv struct ActiveHint {
+    hint: u32
+    /// Of the condition, on the trail.
+    position: u32
+}
+
+pub struct Advice {
+    priv hints: Vec<Hint>
+    /// Numbers of hints, sorted by the literal of their condition, and by the variable they are about.
+    priv by_condition: Vec<u32>
+    priv by_variable: Vec<u32>
+    priv active: Vec<ActiveHint>
+    priv is_active: Vec<bool>
+    priv head: u64
+    /// By variable: the literal to decide for, or `NO_LITERAL`.
+    pub signs: Vec<u32>
+    pub factors: Vec<i32>
+}
+
+pub fn Advice.new() -> Advice {
+    Advice { hints: [], by_condition: [], by_variable: [], active: [], is_active: [], head: 0, signs: [], factors: [] }
+}
+
+@inline
+pub fn Advice.is_empty(advice: Advice) -> bool { advice.hints.is_empty() }
+
+/// Takes over the hints of all steps. On level 0.
+pub fn Advice.build(mut advice: Advice, mut search: Search, hints: [Hint]) {
+    assert search.level() == 0
+    if hints.is_empty() { return }
+    advice.hints.clear()
+    advice.by_condition.clear()
+    for hint in hints {
+        advice.by_condition.push(advice.hints.len().to_u32())
+        advice.hints.push(hint)
+    }
+    advice.by_variable = advice.by_condition.clone()
+    let all = advice.hints.clone()
+    advice.by_condition.sort_by { a, b => all[a.to_u64()].condition.cmp(all[b.to_u64()].condition) }
+    advice.by_variable.sort_by { a, b => (all[a.to_u64()].about >> 1).cmp(all[b.to_u64()].about >> 1) }
+    advice.is_active = Vec.filled(all.len(), false)
+    advice.active.clear()
+    advice.head = 0
+    advice.signs = Vec.filled(search.variable_count(), NO_LITERAL)
+    advice.factors = Vec.filled(search.variable_count(), 1i32)
+}
+
+/// Brings the advice up to date with the trail. Call it before a decision.
+pub fn Advice.update(mut advice: Advice, mut search: Search) {
+    while advice.head < search.trail_length {
+        let literal = search.trail[advice.head]
+        let index = advice.first_with(literal)
+        while index < advice.by_condition.len() {
+            let hint = advice.by_condition[index]
+            if advice.hints[hint.to_u64()].condition != literal { break }
+            advice.active.push(ActiveHint { hint, position: advice.head.to_u32() })
+            advice.switch(mut search, hint, true)
+            index += 1
+        }
+        advice.head += 1
+    }
+}
+
+pub fn Advice.rewind(mut advice: Advice, mut search: Search, trail_length: u64) {
+    advice.head = std.num.min(advice.head, trail_length)
+    while advice.active.len() > 0 {
+        let last = advice.active[advice.active.len() - 1]
+        if last.position.to_u64() < trail_length { return }
+        advice.active.truncate(advice.active.len() - 1)
+        advice.switch(mut search, last.hint, false)
+    }
+}
+
+priv fn Advice.first_with(advice: Advice, condition: u32) -> u64 {
+    let low: u64 = 0
+    let high = advice.by_condition.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if advice.hints[advice.by_condition[middle].to_u64()].condition < condition { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Computes what the active hints say about a variable together: for each modifier the one of the highest priority counts.
+priv fn Advice.switch(mut advice: Advice, mut search: Search, changed: u32, is_active: bool) {
+    advice.is_active[changed.to_u64()] = is_active
+    let about = advice.hints[changed.to_u64()].about
+    let variable = about >> 1
+    let rank_priority: Option<u32> = .None
+    let sign_priority: Option<u32> = .None
+    let factor_priority: Option<u32> = .None
+    let rank: i32 = 0
+    let sign: i32 = 0
+    let factor: i32 = 1
+    let index = advice.first_about(variable)
+    while index < advice.by_variable.len() {
+        let number = advice.by_variable[index].to_u64()
+        let hint = advice.hints[number]
+        if hint.about >> 1 != variable { break }
+        index += 1
+        if !advice.is_active[number] { continue }
+        let sets_rank = hint.modifier is .Level | .True | .False
+        let sets_sign = hint.modifier is .Sign | .True | .False
+        if sets_rank && (rank_priority ?? 0) <= hint.priority {
+            rank_priority = .Some(hint.priority)
+            rank = hint.value
+        }
+        if sets_sign && (sign_priority ?? 0) <= hint.priority {
+            sign_priority = .Some(hint.priority)
+            let wanted: i32 = if hint.modifier is .True { 1 } else if hint.modifier is .False { -1 } else { hint.value }
+            sign = if hint.about == about { wanted } else { 0 - std.num.clamp(wanted, -1, 1) }
+        }
+        if hint.modifier is .Factor && (factor_priority ?? 0) <= hint.priority {
+            factor_priority = .Some(hint.priority)
+            factor = hint.value
+        }
+    }
+    let place = variable.to_u64()
+    advice.signs[place] = if sign > 0 { about } else if sign < 0 { about ^ 1 } else { NO_LITERAL }
+    advice.factors[place] = factor
+    search.order.set_rank(variable, rank)
+    let hint = advice.hints[changed.to_u64()]
+    if hint.modifier is .Initial && is_active && search.statistics.conflict_count == 0 {
+        search.order.raise(variable, std.num.max(hint.value, 0).to_f64())
+    }
+}
+
+priv fn Advice.first_about(advice: Advice, variable: u32) -> u64 {
+    let low: u64 = 0
+    let high = advice.by_variable.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if advice.hints[advice.by_variable[middle].to_u64()].about >> 1 < variable { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The phase to decide for.
+@inline
+pub fn Advice.phase(advice: Advice, variable: u32, saved: u32) -> u32 {
+    if variable.to_u64() >= advice.signs.len() || advice.signs[variable.to_u64()] == NO_LITERAL { return saved }
+    advice.signs[variable.to_u64()]
+}
+
+/// After a conflict: variables with a factor get the rest of what they are due.
+pub fn Advice.raise_factors(advice: Advice, mut search: Search) {
+    for literal in search.analysis.clause {
+        let variable = literal >> 1
+        if variable.to_u64() >= advice.factors.len() { continue }
+        let factor = advice.factors[variable.to_u64()]
+        if factor > 1 { search.order.raise(variable, search.order.step * (factor - 1).to_f64()) }
+    }
+}

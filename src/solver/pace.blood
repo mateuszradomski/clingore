@@ -1,0 +1,126 @@
+/// When to start again from the top, and when to forget learnt clauses.
+///
+/// Two ways to search take turns (Oh 2015). *Focused*: restart as soon as the clauses learnt of late are worse than usual,
+/// which finds refutations. *Stable*: long runs of rising length, which find answers. Turns are measured in work and get longer.
+namespace clingore.solver
+
+/// Windows of the averages of the LBD, in conflicts.
+priv const RECENT_WINDOW: f64 = 32.0
+priv const USUAL_WINDOW: f64 = 8192.0
+/// How much worse than usual the recent clauses have to be.
+priv const RESTART_MARGIN: f64 = 1.1
+/// So that the recent average is about this run and not the one before.
+priv const RUN_CONFLICTS_MIN: u64 = 16
+priv const STABLE_RUN_UNIT: u64 = 1024
+priv const TURN_WORK_FIRST: u64 = 20_000_000
+
+/// Clauses whose literals are of so few levels are never forgotten.
+pub const LBD_KEPT: u32 = 2
+/// These stay as long as they are used now and then.
+pub const LBD_USEFUL: u32 = 4
+/// The time between two reductions grows by this many conflicts, and begins as if some had been already.
+priv const REDUCTION_STEP: u64 = 300
+priv const REDUCTIONS_SKIPPED: u64 = 6
+
+pub struct Pace {
+    pub is_stable: bool
+    pub turn_count: u64
+    recent: f64
+    usual: f64
+    conflict_count: u64
+    run_conflict_count: u64
+    /// Of the stable runs: reluctant doubling, a pair as Knuth has it.
+    doubling: u64
+    doubling_limit: u64
+    turn_end_work: u64
+    turn_work: u64
+    reduction_count: u64
+    pub reduction_step: u64
+    pub reduction_at: u64
+}
+
+pub fn Pace.new() -> Pace {
+    Pace {
+        is_stable: false, turn_count: 0, recent: 0.0, usual: 0.0, conflict_count: 0, run_conflict_count: 0, doubling: 1
+        doubling_limit: 1, turn_end_work: TURN_WORK_FIRST, turn_work: TURN_WORK_FIRST, reduction_count: 0
+        reduction_step: REDUCTION_STEP, reduction_at: REDUCTION_STEP * REDUCTIONS_SKIPPED
+    }
+}
+
+/// For a new search. A hurried one forgets and vivifies after a few conflicts.
+pub fn Pace.start(mut pace: Pace, is_hurried: bool) {
+    pace.reduction_step = if is_hurried { 1 } else { REDUCTION_STEP }
+    pace.reduction_at = pace.conflict_count + pace.reduction_step * (REDUCTIONS_SKIPPED + pace.reduction_count)
+}
+
+pub fn Pace.note_conflict(mut pace: Pace, lbd: u32) {
+    pace.conflict_count += 1
+    pace.run_conflict_count += 1
+    let count = pace.conflict_count.to_f64()
+    let value = lbd.to_f64()
+    pace.recent += (value - pace.recent) / std.num.min(count, RECENT_WINDOW)
+    pace.usual += (value - pace.usual) / std.num.min(count, USUAL_WINDOW)
+}
+
+pub fn Pace.wants_restart(pace: Pace) -> bool {
+    if pace.is_stable { return pace.run_conflict_count >= pace.doubling_limit * STABLE_RUN_UNIT }
+    pace.run_conflict_count >= RUN_CONFLICTS_MIN && pace.recent > pace.usual * RESTART_MARGIN
+}
+
+/// Whether the other way to search has its turn now.
+pub fn Pace.note_restart(mut pace: Pace, work: u64) -> bool {
+    pace.run_conflict_count = 0
+    if pace.is_stable {
+        if pace.doubling % (pace.doubling_limit * 2) != 0 {
+            pace.doubling += 1
+            pace.doubling_limit = 1
+        } else {
+            pace.doubling_limit *= 2
+        }
+    }
+    if work < pace.turn_end_work { return false }
+    pace.is_stable = !pace.is_stable
+    pace.turn_count += 1
+    if !pace.is_stable { pace.turn_work *= 2 }
+    pace.turn_end_work = work + pace.turn_work
+    true
+}
+
+pub fn Pace.wants_reduction(pace: Pace) -> bool { pace.conflict_count >= pace.reduction_at }
+
+pub fn Pace.note_reduction(mut pace: Pace) {
+    pace.reduction_count += 1
+    pace.reduction_at = pace.conflict_count + pace.reduction_step * (REDUCTIONS_SKIPPED + pace.reduction_count)
+}
+
+@derive(Copy)
+priv struct Candidate {
+    reference: u32
+    lbd: u32
+    size: u32
+}
+
+/// Forgets the worse two thirds of the learnt clauses that have not proved useful.
+pub fn Search.reduce(mut search: Search) {
+    let candidates: Vec<Candidate> = []
+    for reference in search.learnt {
+        let flags = search.clause_flags(reference)
+        let lbd = flags & CLAUSE_LBD
+        if lbd <= LBD_KEPT { continue }
+        let used = flags & CLAUSE_USED
+        if used > 0 { search.arena[reference.to_u64() + 1] = flags - CLAUSE_USED_ONE }
+        if used > 0 && lbd <= LBD_USEFUL { continue }
+        if search.is_reason(reference) { continue }
+        candidates.push(Candidate { reference, lbd, size: search.clause_size(reference).to_u32() })
+    }
+    candidates.sort_by { a, b => compare_candidates(a, b) }
+    for index in candidates.len() / 3..candidates.len() { search.kill(candidates[index].reference) }
+    search.sweep()
+}
+
+/// Better ones first; of equal ones the younger, which stand further behind in the arena.
+priv fn compare_candidates(left: Candidate, right: Candidate) -> std.Ordering {
+    if left.lbd != right.lbd { return left.lbd.cmp(right.lbd) }
+    if left.size != right.size { return left.size.cmp(right.size) }
+    right.reference.cmp(left.reference)
+}

@@ -1,0 +1,220 @@
+/// The search for assignments that satisfy clauses and sums: conflict-driven clause learning. What makes an assignment an
+/// answer beyond that (foundedness, minimality, costs, projection) is built on top of it by `Solver`.
+///
+/// A variable `v` has the literals `2v` and `2v + 1`; the second is the negation. Variable 0 is always true.
+namespace clingore.solver
+
+pub const TRUE_LITERAL: u32 = 0
+pub const FALSE_LITERAL: u32 = 1
+
+pub const OPEN: u8 = 0
+pub const TRUE: u8 = 1
+pub const FALSE: u8 = 2
+
+/// Why a variable has its value: two bits say what kind of reason it is, the others which one.
+pub const REASON_TAG: u32 = 3 << 30
+/// A clause of the arena.
+pub const REASON_CLAUSE: u32 = 0
+/// A clause of two literals; the other one follows.
+pub const REASON_BINARY: u32 = 1 << 30
+/// A sum. What of it was the reason is found out only when somebody asks.
+pub const REASON_SUM: u32 = 2 << 30
+/// Literals in `shared_reasons`, one list for many variables.
+pub const REASON_SHARED: u32 = 3 << 30
+/// A decision, a flipped decision, or anything on level 0.
+pub const NO_REASON: u32 = std.u32.MAX
+
+/// Leaves room for the tag in a reason that holds a literal.
+pub const VARIABLE_MAX: u64 = 1 << 29
+
+@derive(Copy)
+pub struct Cause {
+    pub level: u32
+    pub reason: u32
+    /// On the trail.
+    pub position: u32
+}
+
+pub struct Search {
+    /// By literal, so that looking one up takes no arithmetic on its sign.
+    pub values: Vec<u8>
+    /// By variable. Without meaning while the variable is open.
+    pub causes: Vec<Cause>
+    /// The true literals in the order they became so. As long as there are variables; `trail_length` are in use.
+    pub trail: Vec<u32>
+    pub trail_length: u64
+    /// The shortest it was since somebody asked last. What reads the trail beside the search has to go back that far.
+    pub trail_length_min: u64
+    /// Length of the trail when a level began, for all levels but 0.
+    pub level_starts: Vec<u32>
+    pub shared_starts: Vec<u32>
+    pub shared_reasons: Vec<u32>
+    /// How much of the trail the clauses have seen, and the sums.
+    pub clause_head: u64
+    pub sum_head: u64
+
+    /// By literal: what to look at when it becomes true.
+    pub watches: Lists<Watch>
+    pub arena: Vec<u32>
+    pub arena_waste: u64
+    /// References of learnt clauses in the arena.
+    pub learnt: Vec<u32>
+    /// New clauses as length and literals, until `settle` takes them over.
+    pub incoming: Vec<u32>
+
+    pub sums: Vec<Sum>
+    pub sum_entries: Vec<SumEntry>
+    pub sum_bounds: Vec<SumBound>
+    /// By literal: the sums that change when it becomes true.
+    pub occurrences: Lists<Occurrence>
+    pub sum_undos: Vec<SumUndo>
+    /// The bounds in the order they were added. Their places in `sum_bounds` change.
+    pub bound_numbers: Vec<i64>
+    /// Sums with something new, until `settle` has looked at them.
+    pub fresh_sums: Vec<u32>
+
+    pub order: Order
+    /// By variable: the literal to decide for. At first the positive one: a true atom of a choice implies more than a false one.
+    pub phases: Vec<u32>
+
+    /// Literals that are all false though one must be true. Filled whenever a conflict is reported.
+    pub conflict: Vec<u32>
+    /// The clause it is, if it is one.
+    pub conflict_reference: u32
+    pub analysis: Analysis
+
+    /// There is no assignment at all, for good.
+    pub is_contradictory: bool
+    /// Memory accesses to constraints so far, roughly.
+    pub work: u64
+    pub statistics: Statistics
+}
+
+pub fn Search.new() -> Search {
+    let search = Search {
+        values: [], causes: [], trail: [], trail_length: 0, trail_length_min: 0, level_starts: [], shared_starts: [], shared_reasons: []
+        clause_head: 0, sum_head: 0, watches: Lists.new(), arena: [], arena_waste: 0, learnt: [], incoming: []
+        sums: [], sum_entries: [], sum_bounds: [], occurrences: Lists.new(), sum_undos: [], bound_numbers: [], fresh_sums: []
+        order: Order.new(), phases: [], conflict: [], conflict_reference: NO_REASON, analysis: Analysis.new()
+        is_contradictory: false, work: 0, statistics: Statistics {}
+    }
+    let constant = search.add_variable()
+    assert constant == TRUE_LITERAL
+    search.imply(TRUE_LITERAL, NO_REASON)
+    search
+}
+
+/// Returns its positive literal.
+pub fn Search.add_variable(mut search: Search) -> u32 {
+    let variable = search.causes.len()
+    assert variable < VARIABLE_MAX
+    search.values.push(OPEN)
+    search.values.push(OPEN)
+    search.causes.push(Cause { level: 0, reason: NO_REASON, position: 0 })
+    search.trail.push(0)
+    search.phases.push(variable.to_u32() * 2)
+    search.analysis.marks.push(0)
+    search.order.add_variable()
+    let values = search.values.len()
+    search.watches.extend(values)
+    search.occurrences.extend(values)
+    variable.to_u32() * 2
+}
+
+@inline
+pub fn Search.variable_count(search: Search) -> u64 { search.causes.len() }
+
+@inline
+pub fn Search.level(search: Search) -> u32 { search.level_starts.len().to_u32() }
+
+@inline
+pub fn Search.is_true(search: Search, literal: u32) -> bool { search.values[literal.to_u64()] == TRUE }
+
+@inline
+pub fn Search.is_false(search: Search, literal: u32) -> bool { search.values[literal.to_u64()] == FALSE }
+
+@inline
+pub fn Search.is_open(search: Search, literal: u32) -> bool { search.values[literal.to_u64()] == OPEN }
+
+@inline
+pub fn Search.level_of(search: Search, literal: u32) -> u32 {
+    assert !search.is_open(literal)
+    search.causes[(literal >> 1).to_u64()].level
+}
+
+/// Whether the literal is true in every assignment.
+@inline
+pub fn Search.is_fixed_true(search: Search, literal: u32) -> bool {
+    search.is_true(literal) && search.level_of(literal) == 0
+}
+
+@inline
+pub fn Search.is_fixed_false(search: Search, literal: u32) -> bool { search.is_fixed_true(literal ^ 1) }
+
+/// Makes an open literal true on the current level.
+@inline
+pub fn Search.imply(mut search: Search, literal: u32, reason: u32) {
+    assert search.is_open(literal)
+    search.values[literal.to_u64()] = TRUE
+    search.values[(literal ^ 1).to_u64()] = FALSE
+    let cause = Cause { level: search.level(), reason, position: search.trail_length.to_u32() }
+    search.causes[(literal >> 1).to_u64()] = cause
+    search.trail[search.trail_length] = literal
+    search.trail_length += 1
+}
+
+/// Opens a level and makes the literal true on it.
+pub fn Search.decide(mut search: Search, literal: u32) {
+    search.open_level()
+    search.imply(literal, NO_REASON)
+}
+
+/// A level without a decision: for an assumption that is true already.
+pub fn Search.open_level(mut search: Search) {
+    assert search.is_settled()
+    search.level_starts.push(search.trail_length.to_u32())
+    search.shared_starts.push(search.shared_reasons.len().to_u32())
+}
+
+/// Whether nothing is left to propagate.
+@inline
+pub fn Search.is_settled(search: Search) -> bool {
+    search.clause_head == search.trail_length && search.sum_head == search.trail_length
+}
+
+/// The literal that opened the level, if one did.
+pub fn Search.decision_of(search: Search, level: u32) -> Option<u32> {
+    assert level > 0
+    assert level <= search.level()
+    let start = search.level_starts[(level - 1).to_u64()].to_u64()
+    if start == search.trail_length { return .None }
+    let literal = search.trail[start]
+    let cause = search.causes[(literal >> 1).to_u64()]
+    if cause.level == level { .Some(literal) } else { .None }
+}
+
+/// Takes back everything above `level`.
+pub fn Search.backtrack(mut search: Search, level: u32) {
+    if level >= search.level() { return }
+    let start = search.level_starts[level.to_u64()].to_u64()
+    search.undo_sums(start)
+    let trail = search.trail.view_of()[start..search.trail_length]
+    reopen(trail, mut search.values, mut search.phases)
+    search.order.restore(trail)
+    search.trail_length = start
+    search.trail_length_min = std.num.min(search.trail_length_min, start)
+    search.clause_head = std.num.min(search.clause_head, start)
+    assert search.sum_head <= start
+    search.shared_reasons.truncate(search.shared_starts[level.to_u64()].to_u64())
+    search.level_starts.truncate(level.to_u64())
+    search.shared_starts.truncate(level.to_u64())
+}
+
+/// Each variable keeps its last value as the one to try first.
+priv fn reopen(trail: [u32], mut values: [u8], mut phases: [u32]) {
+    for literal in trail {
+        values[literal.to_u64()] = OPEN
+        values[(literal ^ 1).to_u64()] = OPEN
+        phases[(literal >> 1).to_u64()] = literal
+    }
+}
