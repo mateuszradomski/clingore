@@ -1,15 +1,16 @@
-/// Where clauses are kept. Those of two literals are only in the watch lists, all others in the arena: two words of header,
-/// then the literals, of which the first two are watched.
+/// Where clauses are kept. Those of two literals are in lists of their own, `pairs`, that are only read while the search goes on.
+/// All others are in the arena: two words of header, then the literals, of which the first two are watched.
 namespace clingore.solver
 
 @derive(Copy)
 pub struct Watch {
     /// Some other literal of the clause. While it is true, the clause need not be looked at.
     pub other: u32
-    /// Place in the arena, or `BINARY`: then `other` is all there is.
+    /// Place in the arena.
     pub reference: u32
 }
 
+/// Instead of a reference: a clause of two literals.
 pub const BINARY: u32 = std.u32.MAX
 
 /// The first word of the header is the number of literals, the second one these bits and the LBD.
@@ -58,8 +59,10 @@ pub fn Search.settle(mut search: Search) {
     assert search.level() == 0
     if search.is_contradictory { return }
     let counts: Vec<u32> = Vec.filled(search.values.len(), 0u32)
-    let kept = search.normalize_incoming(mut counts)
+    let pair_counts: Vec<u32> = Vec.filled(search.values.len(), 0u32)
+    let kept = search.normalize_incoming(mut counts, mut pair_counts)
     search.watches.reserve_all(counts, Watch { other: 0, reference: 0 })
+    search.pairs.reserve_all(pair_counts, 0)
     let at: u64 = 0
     while at < kept {
         let size = search.incoming[at].to_u64()
@@ -69,12 +72,16 @@ pub fn Search.settle(mut search: Search) {
     assert at == kept
     search.incoming.clear()
     if search.is_contradictory { return }
-    if !search.settle_sums() || !search.propagate() { search.is_contradictory = true }
+    if !search.settle_sums() || !search.propagate() {
+        search.is_contradictory = true
+        return
+    }
+    search.trim_sums()
 }
 
 /// Drops what is known on level 0 and what is repeated. Clauses of one literal are done with at once, the others move to the
-/// front of `incoming`, whose used length is returned; `counts` gets the number of watches for each literal.
-priv fn Search.normalize_incoming(mut search: Search, mut counts: [u32]) -> u64 {
+/// front of `incoming`, whose used length is returned; `counts` and `pair_counts` get the number of watches for each literal.
+priv fn Search.normalize_incoming(mut search: Search, mut counts: [u32], mut pair_counts: [u32]) -> u64 {
     let read: u64 = 0
     let write: u64 = 0
     while read < search.incoming.len() {
@@ -86,8 +93,10 @@ priv fn Search.normalize_incoming(mut search: Search, mut counts: [u32]) -> u64 
         if length == 1 { search.imply(search.incoming[write + 1], NO_REASON) }
         if length < 2 { continue }
         search.incoming[write] = length.to_u32()
-        counts[(search.incoming[write + 1] ^ 1).to_u64()] += 1
-        counts[(search.incoming[write + 2] ^ 1).to_u64()] += 1
+        for place in 1..3 {
+            let trigger = (search.incoming[write + place] ^ 1).to_u64()
+            if length == 2 { pair_counts[trigger] += 1 } else { counts[trigger] += 1 }
+        }
         write += length + 1
     }
     assert read == search.incoming.len()
@@ -120,10 +129,10 @@ priv fn Search.attach_incoming(mut search: Search, start: u64, size: u64) {
     let first = search.incoming[start]
     let second = search.incoming[start + 1]
     search.statistics.constraint_count += 1
-    if size == 2 { return search.watch_pair(first, second, BINARY) }
+    if size == 2 { return search.add_pair(first, second) }
     let reference = search.allocate(size, 0)
     for index in start..start + size { search.arena.push(search.incoming[index]) }
-    search.watch_pair(first, second, reference)
+    search.watch_first_two(first, second, reference)
 }
 
 /// The header of a clause whose literals the caller pushes next.
@@ -136,7 +145,12 @@ priv fn Search.allocate(mut search: Search, size: u64, flags: u32) -> u32 {
     reference.to_u32()
 }
 
-priv fn Search.watch_pair(mut search: Search, first: u32, second: u32, reference: u32) {
+priv fn Search.add_pair(mut search: Search, first: u32, second: u32) {
+    search.pairs.push(first ^ 1, second)
+    search.pairs.push(second ^ 1, first)
+}
+
+priv fn Search.watch_first_two(mut search: Search, first: u32, second: u32, reference: u32) {
     search.watches.push(first ^ 1, Watch { other: second, reference })
     search.watches.push(second ^ 1, Watch { other: first, reference })
 }
@@ -147,13 +161,13 @@ pub fn Search.add_learnt(mut search: Search, literals: [u32], lbd: u32) -> u32 {
     assert literals.len() >= 2
     search.statistics.learnt_count += 1
     if literals.len() == 2 {
-        search.watch_pair(literals[0], literals[1], BINARY)
+        search.add_pair(literals[0], literals[1])
         return REASON_BINARY | literals[1]
     }
     let flags = CLAUSE_LEARNT | CLAUSE_USED_ONE * 2 | std.num.min(lbd, CLAUSE_LBD)
     let reference = search.allocate(literals.len(), flags)
     for literal in literals { search.arena.push(literal) }
-    search.watch_pair(literals[0], literals[1], reference)
+    search.watch_first_two(literals[0], literals[1], reference)
     search.learnt.push(reference)
     REASON_CLAUSE | reference
 }
@@ -174,26 +188,40 @@ pub fn Search.kill(mut search: Search, reference: u32) {
     search.arena_waste += search.clause_size(reference) + HEADER_WORDS
 }
 
-/// Forgets the watches of dead clauses and, on level 0, of clauses of two literals that hold for good.
+/// Forgets the watches of dead clauses and, on level 0, clauses of two literals that hold for good.
 pub fn Search.sweep(mut search: Search) {
-    let is_ground = search.level() == 0
     for list in 0..search.watches.heads.len() {
         let head = search.watches.heads[list]
         let write = head.start.to_u64()
-        let is_done = is_ground && search.values[list] != OPEN
         for read in head.start..head.start + head.length {
             let watch = search.watches.pool[read.to_u64()]
-            let is_dead = if watch.reference == BINARY { is_done || is_ground && search.is_true(watch.other) }
-                else { search.clause_flags(watch.reference) & CLAUSE_DEAD != 0 }
-            if is_dead { continue }
+            if search.clause_flags(watch.reference) & CLAUSE_DEAD != 0 { continue }
             search.watches.pool[write] = watch
             write += 1
         }
         search.watches.heads[list].length = (write - head.start.to_u64()).to_u32()
     }
+    if search.level() == 0 { search.sweep_pairs() }
     search.learnt.retain { reference => search.arena[reference.to_u64() + 1] & CLAUSE_DEAD == 0 }
     search.compact_arena()
     search.watches.compact()
+}
+
+priv fn Search.sweep_pairs(mut search: Search) {
+    if search.trail_length == search.swept_length { return }
+    search.swept_length = search.trail_length
+    for list in 0..search.pairs.heads.len() {
+        let head = search.pairs.heads[list]
+        let write = head.start.to_u64()
+        for read in head.start..head.start + head.length {
+            let other = search.pairs.pool[read.to_u64()]
+            if search.values[list] != OPEN || search.is_true(other) { continue }
+            search.pairs.pool[write] = other
+            write += 1
+        }
+        search.pairs.heads[list].length = (write - head.start.to_u64()).to_u32()
+    }
+    search.pairs.compact()
 }
 
 /// Moves the living clauses together. The old arena keeps, for each, where it went.
@@ -227,7 +255,6 @@ priv fn Search.redirect(mut search: Search) {
     for head in search.watches.heads {
         for index in head.start..head.start + head.length {
             let reference = search.watches.pool[index.to_u64()].reference
-            if reference == BINARY { continue }
             search.watches.pool[index.to_u64()].reference = search.arena[reference.to_u64() + 1]
         }
     }
@@ -255,6 +282,7 @@ pub fn Search.simplify(mut search: Search) {
         at = end
     }
     search.sweep()
+    search.trim_sums()
 }
 
 /// Nobody asks why something holds on level 0, and clauses that are reasons could not be dropped.

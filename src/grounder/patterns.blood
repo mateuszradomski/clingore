@@ -1,0 +1,164 @@
+/// What the planner knows about terms that are only partly known: which values within them choose among the rows of a
+/// relation, and which equations give a variable its value.
+namespace clingore.grounder
+
+/// A value that a row has to have.
+pub struct Key {
+    pub place: KeyPlace
+    /// Its variables are bound.
+    pub term: Term
+}
+
+/// Terms can be nested as deep as one likes, but what is far down hardly ever chooses better.
+priv const DEPTH_MAX: u64 = 6
+priv const KEYS_MAX: u64 = 12
+
+/// Equations of a conjunction, by variable.
+pub struct Equations {
+    /// `S` for `S = (P, Q)`: the function term on the other side.
+    priv shapes: Vec<Option<Term>>
+    /// Whether an atom or an interval gives the variable its values. Then a calculated value is only a guess that the
+    /// atom confirms, so nothing gets a value that it would not have otherwise.
+    priv is_generated: Vec<bool>
+}
+
+pub fn Equations.none(variable_count: u64) -> Equations {
+    Equations { shapes: Vec.filled<Option<Term>>(variable_count, .None), is_generated: Vec.filled<bool>(variable_count, false) }
+}
+
+pub fn Equations.of_goals(codes: Codes, goals: Vec<Goal>, variable_count: u64) -> Equations {
+    let equations = Equations.none(variable_count)
+    for goal in goals {
+        match goal {
+            .Compare { comparator, left, right } => {
+                if !(comparator is .Equal) { continue }
+                equations.see_shape(codes, left, right)
+                equations.see_shape(codes, right, left)
+            }
+            .Atom { negation, atom, .. } => {
+                if !(negation is .None) { continue }
+                for argument in atom.arguments {
+                    for code in codes.of(argument) {
+                        if code is .Variable(variable) { equations.is_generated[variable.to_u64()] = true }
+                    }
+                }
+            }
+            .Interval { variable, .. } => equations.is_generated[variable.to_u64()] = true
+            _ => ()
+        }
+    }
+    equations
+}
+
+priv fn Equations.see_shape(mut equations: Equations, codes: Codes, name: Term, shape: Term) {
+    let .Variable(variable) = codes.top(name) else { return }
+    if !(codes.top(shape) is .Function { .. }) { return }
+    if equations.shapes[variable.to_u64()] is .None { equations.shapes[variable.to_u64()] = .Some(shape) }
+}
+
+/// The known values among the arguments of an atom, and within them.
+pub fn Planner.keys_of(planner: Planner, codes: Codes, atom: NormalAtom) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    let pending: Vec<Key> = []
+    for column in 0..atom.arguments.len() {
+        let place = KeyPlace { column: column.to_u32(), steps: [] }
+        if planner.is_bound(codes, atom.arguments[column]) {
+            keys.push(Key { place: move place, term: atom.arguments[column] })
+        } else {
+            pending.push(Key { place: move place, term: atom.arguments[column] })
+        }
+    }
+    while pending.try_pop() is .Some(open) {
+        if open.place.steps.len() == DEPTH_MAX { continue }
+        let shape = planner.shape_of(codes, open.term)
+        let .Function { name, arity } = codes.top(shape) else { continue }
+        let operands = codes.operands(shape)
+        for argument in 0..operands.len() {
+            let steps = open.place.steps.clone()
+            steps.push(PathStep { name, arity, argument: argument.to_u32() })
+            let inner = Key { place: KeyPlace { column: open.place.column, steps: move steps }, term: operands[argument] }
+            if !planner.is_bound(codes, inner.term) {
+                pending.push(move inner)
+            } else if keys.len() < std.num.max(KEYS_MAX, atom.arguments.len()) {
+                keys.push(move inner)
+            }
+        }
+    }
+    keys
+}
+
+/// The term itself, or what an equation says about an open variable.
+priv fn Planner.shape_of(planner: Planner, codes: Codes, term: Term) -> Term {
+    let .Variable(variable) = codes.top(term) else { return term }
+    planner.equations.shapes[variable.to_u64()] ?? term
+}
+
+/// The next step on the way to the only open variable of a sum: the operand with it, and the other one.
+@derive(Copy)
+priv struct OpenOperand {
+    open: Term
+    other: Option<Term>
+    is_left: bool
+}
+
+priv fn Planner.open_operand(planner: Planner, codes: Codes, term: Term) -> Option<OpenOperand> {
+    match codes.top(term) {
+        .Unary(operator) => {
+            if !(operator is .Negate) { return .None }
+            .Some(OpenOperand { open: codes.operands(term)[0], other: .None, is_left: false })
+        }
+        .Binary(operator) => {
+            if !(operator is .Add | .Subtract) { return .None }
+            let operands = codes.operands(term)
+            let is_left = planner.is_bound(codes, operands[1])
+            if !is_left && !planner.is_bound(codes, operands[0]) { return .None }
+            let open: u64 = if is_left { 0 } else { 1 }
+            .Some(OpenOperand { open: operands[open], other: .Some(operands[1 - open]), is_left })
+        }
+        _ => .None
+    }
+}
+
+/// Whether an equation with a known value for `term` gives the only open variable in it a value: `X - Y` with X or Y known.
+/// Sums wrap around, so there is exactly one.
+pub fn Planner.can_solve(planner: Planner, codes: Codes, term: Term) -> bool {
+    if planner.is_strict || planner.is_bound(codes, term) { return false }
+    let open = term
+    while !(codes.top(open) is .Variable(_)) {
+        let .Some(next) = planner.open_operand(codes, open) else { return false }
+        open = next.open
+    }
+    codes.top(open) is .Variable(variable) && planner.equations.is_generated[variable.to_u64()]
+}
+
+/// Gives the variable that value. `register` holds the one of `term`.
+pub fn Planner.solve(mut planner: Planner, codes: Codes, term: Term, register: u32) {
+    let open = term
+    let known = register
+    while planner.open_operand(codes, open) is .Some(next) {
+        let target = if codes.top(next.open) is .Variable(variable) { variable } else { planner.plan.fresh() }
+        if next.other is .Some(other) {
+            let value = planner.value(codes, other)
+            let is_sum = codes.top(open) is .Binary(operator) && operator is .Add
+            // `known = V - value`, `known = value - V`, or `known = V + value`.
+            planner.plan.add(if !is_sum && next.is_left {
+                .Rearrange { operator: .Add, left: known, right: value, target }
+            } else if !is_sum {
+                .Rearrange { operator: .Subtract, left: value, right: known, target }
+            } else {
+                .Rearrange { operator: .Subtract, left: known, right: value, target }
+            })
+        } else {
+            let zero = planner.plan.constant(0)
+            planner.plan.add(.Rearrange { operator: .Subtract, left: zero, right: known, target })
+        }
+        known = target
+        open = next.open
+    }
+    let .Variable(variable) = codes.top(open) else {
+        assert false
+        return
+    }
+    assert known == variable
+    planner.bound[variable.to_u64()] = true
+}

@@ -73,6 +73,8 @@ that types cannot express:
 - **Every auxiliary atom of the grounder is determined by the atoms of the program**, else answers would repeat.
 - Outputs are numbered over all steps. The solver answers with these numbers, the runner turns them into text through `Names`,
   and only then is a symbol written out. An answer of 100,000 atoms that `-q` hides costs nothing.
+- A step after which no other comes, searched once and with options that are known, goes in through `Solver.extend_only`: only then may the solver leave
+  out what the search does not need (§3.2). `Solver.extend` promises nothing and leaves out nothing.
 - `solver/solver.blood`, `grounder/grounder.blood`: call order at the top of each file, asserted by a phase.
 
 Size: a rule is 40 bytes plus 4 per literal. The largest program of `corpus/bench.txt` that has bodies (640,000 rules, 1.1 million
@@ -91,12 +93,13 @@ Variable `v`, literal `2v+sign`, `u32`. All per-literal and per-variable tables 
 |---|---|---|---|
 | `value` | literal | 1 (open, true, false) | always. By literal, so no sign arithmetic and no branch |
 | `reason`, `level` | variable | 4 + 4, one struct | on implication and analysis |
-| `watch` list head | literal | 12 (start, length, capacity) into one pool | once per propagated literal |
+| `pairs`, `watch` list heads | literal | 12 each (start, length, capacity), each with a pool | once per propagated literal |
+| pair | entry | 4: the other literal of a clause of two | sequentially |
 | watch | entry | 8: other literal of the clause (*blocker*), clause reference | sequentially |
 | clause | arena `Vec<u32>` | header 8 (size, tier, used mark, LBD) + 4 per literal | only when the blocker is not true |
 
-- Binary clauses live only in watch entries: the top bit of the reference says so, the blocker is the implied literal and the
-  reason. After completion 60 to 80 % of all clauses are binary, so most propagation never touches the arena.
+- Clauses of two literals are only in `pairs`, half the size of a watch, and never move. For each literal of the trail they come first. After completion
+  60 to 80 % of all clauses are such, so most propagation never touches the arena. Lists of their own: 7 % less time per propagation than among the watches.
 - `reason` has two tag bits: clause, binary (holds the other literal), sum constraint, or component of the unfounded-set check.
 - One arena, compacted when a quarter is waste. References are offsets, so 32 bits are 16 GB of clauses.
 - Watch pool: lists double in place at the end of the pool; the holes are removed together with the arena. `Vec<Vec<..>>`
@@ -125,7 +128,23 @@ In one pass over a step, then one over its atoms:
    programs with three seeds each take 1.14 times as long, and `hard_0028` 1.6 times: a watch list prunes more cheaply than a counter, and learnt clauses go through
    single clauses instead of the whole count. 600 instead of 60: no gain.
 
-Reason for doing it natively and not by translation to clauses: a sum over 1,000 literals with bound 500 needs 10^5 to 10^6
+What does not have to be there is not. That is worth more than any trick in the search: `wfcgargle.lp` has 6,000 variables and not 280,000.
+8. **Folded bodies** (`fold.blood`): a body that only one atom refers to, outside of components, gets no variable; the clauses of the atom name its literals, as long
+   as that makes no more clauses. `h ← x,y` and `h ← z` become `¬h ∨ x ∨ z`, `¬h ∨ y ∨ z`, and one clause per rule. Frame axioms are like that: the asprilo program has
+   31,000 variables and not 91,000. 26 programs with four seeds, geometric mean: 0.67 instead of 0.79 s.
+9. **Excluded atoms**: with `:- a.` the rules for `a` are constraints themselves.
+
+And if the step is the only one (`extend_only`, `derived.blood`):
+
+10. **Derived atoms**: what no constraint, choice, cost or option looks at is no part of the search. Its rules say what it is once there is an answer; only those that outputs
+    depend on are kept, and from the second answer on only those are looked at again whose sources have changed (`derived_changes.blood`).
+11. **Upper atoms**: of an atom that only constraints look at, and only without `not`, it is enough that it is not false when a rule derives it. So it gets one direction
+    of its rules, no support, and no loop clauses. The search may then find one answer several times, with different upper atoms, so this needs a search for one
+    answer, for better and better ones, or for consequences. Answers show such atoms by their rules, too.
+
+Eliminating variables by resolution (Eén & Biere 2005) finds next to nothing after that: 0 to 14 % more variables, 30 % in one program, measured on eleven of `bench.txt`.
+
+Reason for doing sums natively and not by translation to clauses: a sum over 1,000 literals with bound 500 needs 10^5 to 10^6
 clauses, or a 12 KB record.
 
 ### 3.3 Sum constraints
@@ -138,14 +157,24 @@ total. Start with counters: grounded sums have few literals (sudoku, queens: 9 t
 watched form if `hard.txt` shows it. Reasons are computed on demand from the trail position: true (or false) literals before the
 implication, largest weight first, until they suffice; that gives short clauses.
 
+Bounds that are decided on level 0 make most of this needless (`trim_sums.blood`). A sum that must not reach its bound only looks at literals that become true, one that must
+reach it only at those that become false; of all decided bounds only the highest that holds and the lowest that is refused stay. If a refused bound leaves room for
+one literal, that literal alone is the reason, kept like that of a clause of two. A new bound brings everything back. A conflict of the magic square in `bench.txt` costs
+15 µs instead of 23.
+
 ### 3.4 Search
 CDCL (Marques-Silva & Sakallah; Eén & Sörensson 2003): first unique implication point, clause minimization with an explicit stack,
 literal block distance (Audemard & Simon 2009).
 
-- **Decision**: exponential VSIDS in a binary heap of (score `f64`, variable), decay 0.9; 0.95 left one more program unsolved. ASP programs have decisions
+- **Shorter clauses** (`shrink.blood`): all literals that a learnt clause has of one level give way to the one that implies them, if what else that takes follows from the clause
+  (Fleury & Biere 2021). Clauses of `ae-fire.lp` have 230 literals instead of 930, those of `sudoku.lp` 14 instead of 25.
+
+- **Decision**: exponential VSIDS in a heap with four children of (score `f64`, variable), decay 0.9; 0.95 left one more program unsolved. ASP programs have decisions
   that matter (choices) and many derived atoms; scores find them, a static preference is not needed.
 - **Phase**: true at first. A true atom of a choice implies more than a false one, and with false ones twice as many of the
-  satisfiable programs stayed unsolved. Objective literals: the cheap sign. Then saved phases. When the mode changes, all phases are set anew every second time,
+  satisfiable programs stayed unsolved. Objective literals: the cheap sign. Then the *target* (Biere & Fleury 2020): the longest assignment
+  without a conflict since the phases were last set anew, and saved phases for what it lacks. In both modes: 0.76 instead of 1.26 s on 26 programs with four seeds; in the stable
+  mode only, as the authors have it, 0.98. When the mode changes, all phases are set anew every second time,
   to false and to true in turn, because the saved ones may keep the search in a region without answers.
 - **Two modes in turns** (Oh 2015): *focused*, restarts when the short average of LBD (32 conflicts) is above 1.1 times the long one (8,192), and
   *stable*, restarts by reluctant doubling with unit 1,024. One finds refutations, the other answers. Turns are measured in
@@ -166,16 +195,17 @@ Work unit: one watch entry or one occurrence. `advance` checks the budget once p
 compares levels only if the program has such directives (one flag, two instances of the compare function).
 
 **Inprocessing**: vivification of learnt clauses with LBD ≤ 4 after each reduction, with 10 % of the work (`vivify.blood`), and dropping what
-level 0 has decided. No probing and no elimination of variables: atoms are needed for answers, projections, costs and later steps, so most variables would be frozen.
+level 0 has decided. No probing, and no elimination of variables (§3.2).
 
-**What it amounts to**, one thread, solving time on the 59 programs of `bench.txt` and `hard.txt` that clingo or we finish in 20 s, a program not finished counting as
-20 s: geometric mean 0.52, 0.70 and 0.51 s with seeds 0, 1 and 2, clingo 1.26 s. On the 46 that clingo finishes: 0.38, 0.50, 0.42 against 0.58 s.
-Tried without gain: an initial order by occurrences, the phases of the longest trail without conflict, beginning in the stable mode, a shorter first turn.
-What stays slower than clingo:
-- `hard_0028`, a proof of 220,000 to 265,000 conflicts in both: 13 to 15 s against 9. A conflict costs 55 µs against 41, nearly all of it in the watch lists.
-- `hard_0048`: 13 to 15 s against 5, with 1 to 2 times the conflicts.
-- `hard_0011` (partner units, satisfiable) depends on luck: 0.6 to 60 s over ten seeds. So does clingo once its search is stirred with 0.5 % random decisions: 5 to 35 s
-  over five seeds, against 2 s without.
+**What it amounts to**, whole programs, one core, against clingo, geometric mean: 8.1 times as fast on the 23 programs of `bench.txt` (seed 0), and 4.2 times on the 33 of
+`hard_quick.txt`, where all are done within 10 s and clingo leaves 11 undone. The solver alone, 24 programs with eight seeds: 0.57 s.
+Seeds matter: with seeds 0 to 3 the solver's part of the gain on `bench.txt` over the version before was 1.40, 1.35, 1.62 and 2.01.
+Tried without gain since clauses are short and phases aim at a target: any other pace of restarts, turns or reductions, more or less vivification, LBD 3 for good, clauses of two
+literals in the minimization, reason-side bumping, a new target after each answer or every 4,096 conflicts, false as the first phase; `--opt 3`, `--lto full` and `--pgo` (1 %).
+Not built: chronological backtracking (Nadel & Ryvchin 2018). Jumps over more than 50 levels undo 5 to 40 % of all literals in programs with long trails and many conflicts,
+up to 74 % in some with few, so it may pay there; but then levels on the trail are out of order, which sums, sources and explanations rely on.
+What stays: `hard_0028`, a long proof, takes 6 to 27 s over four seeds, clingo 13; `GHZ_d4_n4_0.lp` about 20 against 13; satisfiable programs like `sudoku.lp` with a magic square,
+`graceful-graphs-0044.lp` and `ae-fire.lp` vary several times with the seed.
 
 ### 3.5 Unfounded sets
 Only positive cycles need more than completion. Tarjan's algorithm (iterative) over atoms → positive body atoms; programs
@@ -261,8 +291,10 @@ hashing look at one word, and the order (§1) is walked only for `<`, `#min` and
 and written out on output only.
 
 A *relation* is the table of the possible atoms of a predicate, row by row, with a hash table against repetitions. Rows are only added, so
-*old*, *new* and *all* of semi-naive evaluation are three row numbers, and an index (for one set of bound columns: first row, next row) is
-extended when a plan needs it. An atom is a fact, or has a number for the solver; facts get none, since rules leave them out.
+*old*, *new* and *all* of semi-naive evaluation are three row numbers, and an index is
+extended when a plan needs it. It is made for one list of *places*, which are columns or arguments within the terms of a column: for `at(pos(X,Y),T)` with
+X known, the index is on the first argument of `pos`. Each group of rows with equal values knows its first and its last row, so that a search for new rows
+ends at once where there are none. An atom is a fact, or has a number for the solver; facts get none, since rules leave them out.
 
 ### 4.2 From tree to normal rules
 Lowering reads the flat tree in a loop. Then, in this order: constants are replaced; pools multiply rules, or elements within a set;
@@ -289,9 +321,14 @@ the rule; if it is never derived it has no rule, which means the same.
 ### 4.4 Plans and frames
 A plan is a list of operations over registers (`scan`, `probe`, `lookup`, `compare`, `calculate`, `range`, `unpack` ..), and a frame runs it in
 one loop: enter an operation, or step back and ask for its next match. That needs no recursion, allocates nothing per row, and can stop
-between any two rows. The next goal is always the one with the fewest expected matches (rows divided by the distinct values of the bound columns), tests as
-soon as their inputs are bound. Planning happens when a component starts, when all sizes below it are known. In a recursive
-component each rule has one plan for each goal that may be the new one.
+between any two rows. Planning happens when a component starts, when all sizes below it are known. In a recursive
+component each rule has one plan for each goal that may be the new one. What keeps the number of rows small:
+- **Order** (`order_goals`, `search_order`): the next goal is the one with the fewest expected matches (rows divided by the distinct values at the bound
+  places), tests as soon as their inputs are bound. If that looks at 2,000 rows or more, other orders are tried by branch and bound, with a limit
+  that grows with the rows at stake; another order is taken only if it promises 30 % less, because the numbers are estimates.
+- **Equations** (`patterns`): from `S = f(X,Y)` the goals that contain S know its shape, and are found by X or Y before S is known. `Z = X2-X1` with
+  two of the three known gives the third, if an atom or an interval confirms it. The *safety* check does not know these ways, so what is unsafe stays so.
+- **Known terms** (`Planner.recall`): a term that a goal has matched is in a register already, and is not built again.
 
 ### 4.5 Sets, conditions, and rules that wait
 An aggregate or a conditional literal is a `special` operation: the frame stops, and the `Evaluator` runs the plans of the elements for the
@@ -302,7 +339,9 @@ current values, collects tuples (`Collector`), and answers with literals, one so
   number once that is smaller. n equal weights take log n shifts. The rules for a value are written when it is its turn, because there can be millions.
 - **Sets that depend on the head's component** cannot be written while the component grows. Such a rule runs without the set and
   remembers its matches. After each round the sets are only asked whether they *can* hold (`Certainty.Growing`), which derives atoms but
-  writes nothing; when nothing is new, all matches are written (`Certainty.Recursive`).
+  writes nothing; when nothing is new, all matches are written (`Certainty.Recursive`). From the second time on, a match is asked only if a new row
+  has the values of the match in an atom of the set (`matches.blood`): the new rows are looked up in an index of the matches. The other way round,
+  asking each match for new rows, costs as much as it saves.
 
 **Portions**: rows, tuples and the items of sums count as work. Within one rule, collecting a set, the head's set, finding the values
 of a sum and writing them can be left and entered again. Not interruptible: reading and planning, one disjunction or conditional literal, the outputs at the end of a step.
@@ -343,7 +382,7 @@ Its text is not clingo's, but means the same.
 - **Options**: number of models, `-c`, `--outf=0..3`, `-q`, `-V`, `--stats`, `--time-limit`, `--opt-mode` with bounds, `-e`, `--project`, `--text`, `--mode`, `-W`, `--help`, `--version`. A known option that only tunes clasp's search: ignored, said once
   on stderr. Unknown options, bad values, repeated single options: exit 1. Input with `asp 1 0 0` at its start is `aspif`, whatever the mode (`--mode=clasp`).
   Outputs of one text are then one, as in clingo; with `--mode=clasp`, and in incremental `aspif`, which clingo only reads in that mode, each is shown for itself.
-- **Loop**: ground, extend, begin, advance in portions of 10^6 units (some ms); between portions look at the signal flag and the clock. Answers are written as they come, through one buffer, flushed before
+- **Loop**: ground, extend, begin, advance in portions of 10^6 units (some ms); between portions look at the signal flag and the clock. Answers are written as they come, value by value, through one buffer, flushed before
   every wait for more than a portion.
 - **Text**: `Answer: n (Time: ..)`, atoms on one line, `Optimization: ..`, `Consequences: [sure;open]`; at the end the verdict, `Models : n+` (with `+` unless exhausted), `Optimum`, `Optimal`, `Optimization`, `Calls`, times. **JSON**: keys as in clingo, `Costs`,
   `Consequences: {True, Open}`; messages never go into it (clingo mixes them in when stderr is the same file).
@@ -361,7 +400,8 @@ Its text is not clingo's, but means the same.
 2. **In Blood** with `verify.property`: random `Step`s, all answers of the solver against a loop over all subsets with the table of §1 (up to 10 atoms); costs, projections, consequences computed from that same list. Shrinks to a small program.
 3. **Invariants on demand**: a checker called by tests after each `advance`: watches, counters against recomputation, sources without cycle, every learnt clause implied (for small programs, by enumeration), every answer again checked rule by rule.
    `random_programs.py` (options, exit codes) and `random_steps.py` (incremental programs) in `tests/semantics` compare with clingo, `CLINGO=path`;
-   where the two differ in an incremental program, the definition decides.
+   where the two differ in an incremental program, the definition decides. `random_joins.py ORACLE BINARY SEED COUNT` grounds joins with equations, nested terms and
+   comparisons; the oracle may be an older clingore, because clingo calls some programs unsafe that we accept (§4.8).
 4. **Independence**: same answers as a set for any portion size, seed, order of rules, and names; `verify.spec` for the phases: extend, begin, advance, stop in any legal order equals solving from scratch.
 5. **Grounder**: `tests/grounder/answers.txt` has what clingo answers to 330 programs of one line, one for each thing that surprised us; `cases.py` asks
    it again. Random programs against themselves with every rule written out for all values, in other orders and portions, through `--text`, and in steps.
@@ -374,21 +414,21 @@ Its text is not clingo's, but means the same.
 |---|---|---|---|
 | `src/program` | `step` `builder` `literal` `codes` `theory` `names` `merge_outputs` | 560 (done) | architect; change only by agreement of both |
 | `src/aspif` | `reader` `writer` | 500 (done) | architect |
-| `src/solver` | `solver` `options` (seam) `drive` (main loop) `pace` (when to restart, reduce, change the mode) | 610 | solver |
-| | `search` `lists` `clauses` `propagate` `analyze` `minimize` `order` `vivify` | 1,340 | solver |
-| | `program` `truths` `bodies` `body_table` `complete` `small_counts` | 1,040 | solver |
-| | `sums` `explain_sums` | 460 | solver |
+| `src/solver` | `solver` `options` (seam) `drive` (main loop) `pace` (when to restart, reduce, change the mode) | 630 | solver |
+| | `search` `lists` `clauses` `propagate` `analyze` `minimize` `shrink` `order` `target` `vivify` | 1,690 | solver |
+| | `program` `truths` `bodies` `body_table` `complete` `fold` `small_counts` `derived` `derived_changes` | 1,730 | solver |
+| | `sums` `trim_sums` `explain_sums` | 560 | solver |
 | | `components` `build_founded` `founded` `unfounded` (sources, loop clauses) | 740 | solver |
 | | `minimality` (disjunction) | 300 | solver |
 | | `costs` `cores` | 460 | solver |
-| | `enumerate` `consequences` `hints` `acyclic` | 570 | solver |
-| `src/grounder` | `grounder` `files` (seam) | 270 | grounder |
-| | `symbols` `arithmetic` `slots` `collector` `relation` | 910 | grounder |
+| | `enumerate` `consequences` `hints` `acyclic` | 580 | solver |
+| `src/grounder` | `grounder` `files` (seam) | 260 | grounder |
+| | `symbols` `arithmetic` `symbol_text` `slots` `collector` `relation` `index` | 1,030 | grounder |
 | | `read` `program` `rules` `lower_terms` `lower_rules` `lower_statements` `constants` | 1,480 | grounder |
 | | `normal` `normalize` `normalize_terms` `normalize_heads` `check` | 1,270 | grounder |
-| | `components` `plan` `planner` `order_goals` `bounds` `rule_plan` | 1,570 | grounder |
-| | `frame` `ground` `instantiation` `evaluator` `remembered` `conclude` `finish` | 1,850 | grounder |
-| | `emitter` `weights` `measure` `reach` | 940 | grounder |
+| | `components` `plan` `planner` `order_goals` `search_order` `patterns` `bounds` `rule_plan` | 2,020 | grounder |
+| | `frame` `ground` `instantiation` `matches` `evaluator` `remembered` `conclude` `finish` | 2,070 | grounder |
+| | `emitter` `weights` `measure` `reach` | 880 | grounder |
 | | `theory` `theory_rules` `theory_atoms` `text` | 1,300 | grounder |
 | `src/run` | `run` `options` `text` `json` `incremental` `signals` | 900 | runner |
 

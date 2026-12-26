@@ -45,11 +45,11 @@ pub struct Occurrence {
     pub weight: u32
 }
 
-priv const EVENT_TAG: u32 = 3 << 30
-priv const EVENT_GAIN: u32 = 0
-priv const EVENT_LOSS: u32 = 1 << 30
-priv const EVENT_HELD: u32 = 2 << 30
-priv const EVENT_REFUSED: u32 = 3 << 30
+pub const EVENT_TAG: u32 = 3 << 30
+pub const EVENT_GAIN: u32 = 0
+pub const EVENT_LOSS: u32 = 1 << 30
+pub const EVENT_HELD: u32 = 2 << 30
+pub const EVENT_REFUSED: u32 = 3 << 30
 
 /// What a bound that became true or false has changed.
 @derive(Copy)
@@ -74,9 +74,9 @@ pub fn Search.add_sum(mut search: Search, entries: [SumEntry]) -> u32 {
     sorted.sort_by { a, b => b.weight.cmp(a.weight) }
     for entry in sorted {
         search.sum_entries.push(entry)
-        search.occurrences.push(entry.literal, Occurrence { sum: index | EVENT_GAIN, weight: entry.weight })
-        search.occurrences.push(entry.literal ^ 1, Occurrence { sum: index | EVENT_LOSS, weight: entry.weight })
+        search.count_entry(index, entry, MUTE_BOTH)
     }
+    search.sum_mutes.push(MUTE_NONE)
     search.sums.push(Sum {
         entries_start: start.to_u32(), entries_end: search.sum_entries.len().to_u32()
         bounds_start: 0, bounds_count: 0, bounds_capacity: 0, reached: 0, possible: 0, held: 0, refused: 0
@@ -96,6 +96,7 @@ pub fn Search.add_bound(mut search: Search, sum: u32, bound: i64, literal: u32) 
         let found = search.bound_at(record, place)
         if found.bound == bound { return found.literal }
     }
+    search.unmute(sum)
     search.reserve_bound(sum)
     let start = search.sums[sum.to_u64()].bounds_start
     for index in 0..record.bounds_count - place {
@@ -187,7 +188,7 @@ pub fn Search.settle_sums(mut search: Search) -> bool {
         for index in record.refused..record.bounds_count {
             ok = ok && search.enforce(sum, search.bound_at(record, index).literal ^ 1)
         }
-        ok = ok && search.raise_entries(sum) && search.lower_entries(sum)
+        ok = ok && search.raise_entries(sum) && search.lower_entries(sum, REASON_SUM | sum)
     }
     ok
 }
@@ -215,7 +216,7 @@ pub fn Search.visit_sums(mut search: Search, trigger: u32) -> bool {
         let sum = occurrence.sum & ~EVENT_TAG
         let tag = occurrence.sum & EVENT_TAG
         if tag == EVENT_GAIN {
-            ok = search.gain(sum, occurrence.weight.to_i64(), ok)
+            ok = search.gain(sum, occurrence.weight.to_i64(), trigger, ok)
         } else if tag == EVENT_LOSS {
             ok = search.lose(sum, occurrence.weight.to_i64(), ok)
         } else {
@@ -227,7 +228,7 @@ pub fn Search.visit_sums(mut search: Search, trigger: u32) -> bool {
 }
 
 @inline
-priv fn Search.gain(mut search: Search, sum: u32, weight: i64, is_ok: bool) -> bool {
+priv fn Search.gain(mut search: Search, sum: u32, weight: i64, trigger: u32, is_ok: bool) -> bool {
     let place = sum.to_u64()
     let lowest = search.sums[place].lowest + weight
     search.sums[place].lowest = lowest
@@ -239,7 +240,15 @@ priv fn Search.gain(mut search: Search, sum: u32, weight: i64, is_ok: bool) -> b
     }
     search.sums[place].reached = reached
     if !ok || search.sums[place].refused == search.sums[place].bounds_count { return ok }
-    search.lower_entries(sum)
+    search.lower_entries(sum, if lowest == weight { search.lone_reason(sum, trigger) } else { REASON_SUM | sum })
+}
+
+/// The reason for all that a refused bound implies when `trigger` is the only true literal. If the bound is refused for good,
+/// that is the literal alone.
+@inline
+priv fn Search.lone_reason(search: Search, sum: u32, trigger: u32) -> u32 {
+    let record = search.sums[sum.to_u64()]
+    if search.is_fixed_false(search.bound_at(record, record.refused).literal) { REASON_BINARY | trigger ^ 1 } else { REASON_SUM | sum }
 }
 
 @inline
@@ -279,7 +288,7 @@ priv fn Search.decide_bound(mut search: Search, sum: u32, bound: i64, is_held: b
             ok = ok && search.enforce_order(search.bound_at(record, higher).literal ^ 1, literal ^ 1)
         }
         search.sums[sum.to_u64()].refused = index
-        ok && search.lower_entries(sum)
+        ok && search.lower_entries(sum, REASON_SUM | sum)
     }
 }
 
@@ -304,29 +313,29 @@ priv fn Search.raise_entries(mut search: Search, sum: u32) -> bool {
     let slack = record.highest - held.bound
     if slack < 0 { return search.enforce(sum, held.literal ^ 1) }
     if slack >= record.weight_max.to_i64() { return true }
-    search.imply_entries(sum, slack, 0)
+    search.imply_entries(sum, slack, 0, REASON_SUM | sum)
 }
 
 /// Literals that would reach a bound that is refused have to be false.
-priv fn Search.lower_entries(mut search: Search, sum: u32) -> bool {
+priv fn Search.lower_entries(mut search: Search, sum: u32, reason: u32) -> bool {
     let record = search.sums[sum.to_u64()]
     if record.refused == record.bounds_count { return true }
     let refused = search.bound_at(record, record.refused)
     let slack = refused.bound - 1 - record.lowest
     if slack < 0 { return search.enforce(sum, refused.literal) }
     if slack >= record.weight_max.to_i64() { return true }
-    search.imply_entries(sum, slack, 1)
+    search.imply_entries(sum, slack, 1, reason)
 }
 
 /// All open literals that weigh more than `slack`, or their negations. A literal that has its value but was not visited yet
 /// is left to the visit.
-priv fn Search.imply_entries(mut search: Search, sum: u32, slack: i64, sign: u32) -> bool {
+priv fn Search.imply_entries(mut search: Search, sum: u32, slack: i64, sign: u32, reason: u32) -> bool {
     let record = search.sums[sum.to_u64()]
     for index in record.entries_start..record.entries_end {
         let entry = search.sum_entries[index.to_u64()]
         search.work += 1
         if entry.weight.to_i64() <= slack { break }
-        if search.is_open(entry.literal) { search.imply(entry.literal ^ sign, REASON_SUM | sum) }
+        if search.is_open(entry.literal) { search.imply(entry.literal ^ sign, reason) }
     }
     true
 }

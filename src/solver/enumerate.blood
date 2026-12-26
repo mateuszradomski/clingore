@@ -67,6 +67,7 @@ priv fn Solver.release(mut solver: Solver) {
 pub fn Solver.accept_answer(mut solver: Solver) -> Event {
     solver.has_answer = true
     solver.summary.answer_count += 1
+    if solver.derived.is_shown { solver.derived.evaluate(solver.search) }
     if solver.stage is .Collecting && solver.options.optimization is .AllOptimal { solver.summary.optimal_count += 1 }
     if solver.collects_consequences() {
         let outputs = solver.program.output_literals
@@ -119,7 +120,7 @@ pub fn Solver.leave_answer(mut solver: Solver) -> bool {
     solver.has_answer = false
     let is_counted = !(solver.stage is .Improving && solver.options.optimization is .AllOptimal)
     solver.is_enough = is_counted && solver.summary.answer_count == solver.options.answers_max
-    if solver.is_enough && solver.search.level().to_u64() == solver.assumptions.len() { return false }
+    if solver.is_enough && solver.is_only_answer() { return false }
     if solver.stage is .Improving {
         if solver.is_enough { return true }
         solver.collect_best()
@@ -142,6 +143,16 @@ pub fn Solver.leave_answer(mut solver: Solver) -> bool {
     if !(solver.options.projection is .None) { solver.stand_on_projection() }
     solver.floor = .Some(solver.search.level())
     solver.retreat()
+}
+
+/// Whether nothing was decided but upper atoms, and that had no influence on others.
+priv fn Solver.is_only_answer(solver: Solver) -> bool {
+    if solver.search.level().to_u64() == solver.assumptions.len() { return true }
+    for index in solver.search.level_starts[solver.assumptions.len()].to_u64()..solver.search.trail_length {
+        let variable = (solver.search.trail[index] >> 1).to_u64()
+        if variable >= solver.search.is_upper.len() || !solver.search.is_upper[variable] { return false }
+    }
+    true
 }
 
 priv fn Solver.collect_best(mut solver: Solver) {

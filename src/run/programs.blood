@@ -13,6 +13,7 @@ fn Session.run_ground<S: Search>(mut session: Session<S>, source: [u8]) -> bool
             fail clingore.aspif.AspifError { line: 1, message: "--text needs a program that is not ground" }
         }
         let reader = clingore.aspif.Reader.open(source)?
+        session.is_incremental = reader.is_incremental
         let step = clingore.program.Step.new()
         if session.request.goal is .WriteGround { clingore.aspif.push_header(mut session.printer.out, reader.is_incremental) }
         // clingo keeps equal texts apart in incremental programs, and in all with --mode=clasp.
@@ -74,6 +75,7 @@ fn Session.run_sources<S: Search>(mut session: Session<S>, mut messenger: Messen
     messenger.report(mut grounder.messages, grounder.sources)
     if !is_ready { return false }
     if session.request.goal is .WriteGround { clingore.aspif.push_header(mut session.printer.out, grounder.is_incremental) }
+    session.is_incremental = grounder.is_incremental
     if grounder.is_incremental { return session.run_steps(mut messenger, mut grounder)? }
 
     let step = clingore.program.Step.new()

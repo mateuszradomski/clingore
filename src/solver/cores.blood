@@ -18,6 +18,8 @@ priv struct Counter {
     sum: u32
     bound: u32
     size: u32
+    /// Of the last bound.
+    literal: u32
 }
 
 @derive(Copy)
@@ -44,8 +46,10 @@ pub struct Cores {
     /// Only literals of at least this weight are assumed false.
     weight_min: i64
     counters: Vec<Counter>
-    /// By literal: the counter of whose last bound it is the literal, or `NO_COUNTER`.
+    /// By literal: the counter of whose bound it is the literal, or `NO_COUNTER`.
     counter_of: Vec<u32>
+    /// By literal of a bound: that of the next bound, or `NO_LITERAL`. The sum forgets bounds that are decided.
+    next_literals: Vec<u32>
     /// Cores without a sum yet. As long as others are found, that can wait.
     pending: Vec<PendingCore>
     pending_literals: Vec<u32>
@@ -62,7 +66,7 @@ priv const NO_COUNTER: u32 = std.u32.MAX
 pub fn Cores.new() -> Cores {
     Cores {
         is_active: false, turn_end_work: 0, turn_work: 0, last_core_work: 0, priority: 0, is_loaded: false, lower: 0
-        weights: [], costly: [], weight_min: 1, counters: [], counter_of: [], pending: [], pending_literals: []
+        weights: [], costly: [], weight_min: 1, counters: [], counter_of: [], next_literals: [], pending: [], pending_literals: []
         core: [], others: [], proven: [], core_count: 0
     }
 }
@@ -83,6 +87,7 @@ priv fn Cores.unload(mut cores: Cores) {
     cores.costly.clear()
     cores.counters.clear()
     cores.counter_of.clear()
+    cores.next_literals.clear()
     cores.pending.clear()
     cores.pending_literals.clear()
 }
@@ -105,6 +110,7 @@ priv fn Cores.add_weight(mut cores: Cores, literal: u32, weight: i64) {
     while cores.weights.len() <= literal.to_u64() {
         cores.weights.push(0)
         cores.counter_of.push(NO_COUNTER)
+        cores.next_literals.push(NO_LITERAL)
     }
     if cores.weights[literal.to_u64()] == 0 { cores.costly.push(literal) }
     cores.weights[literal.to_u64()] += weight
@@ -194,7 +200,7 @@ priv fn Cores.add_sums(mut cores: Cores, mut search: Search) {
         }
         if entries.len() < 2 { continue }
         let number = cores.counters.len().to_u32()
-        cores.counters.push(Counter { sum: search.add_sum(entries), bound: 1, size: entries.len().to_u32() })
+        cores.counters.push(Counter { sum: search.add_sum(entries), bound: 1, size: entries.len().to_u32(), literal: NO_LITERAL })
         cores.add_bound(mut search, number, core.weight)
     }
 }
@@ -204,20 +210,9 @@ priv fn Cores.extend_counter(mut cores: Cores, mut search: Search, literal: u32,
     let number = cores.counter_of[literal.to_u64()]
     if number == NO_COUNTER { return }
     let counter = cores.counters[number.to_u64()]
-    let place = counter.next_of(literal, search)
-    if place is .Some(next) { return cores.add_weight(next, weight) }
+    let next = cores.next_literals[literal.to_u64()]
+    if next != NO_LITERAL { return cores.add_weight(next, weight) }
     if counter.bound < counter.size { cores.add_bound(mut search, number, weight) }
-}
-
-/// The literal of the bound behind the one of `literal`, if it has one.
-priv fn Counter.next_of(counter: Counter, literal: u32, search: Search) -> Option<u32> {
-    let record = search.sums[counter.sum.to_u64()]
-    for index in record.bounds_start..record.bounds_start + record.bounds_count - 1 {
-        if search.sum_bounds[index.to_u64()].literal == literal {
-            return .Some(search.sum_bounds[index.to_u64() + 1].literal)
-        }
-    }
-    .None
 }
 
 priv fn Cores.add_bound(mut cores: Cores, mut search: Search, number: u32, weight: i64) {
@@ -227,6 +222,8 @@ priv fn Cores.add_bound(mut cores: Cores, mut search: Search, number: u32, weigh
     let found = search.add_bound(counter.sum, counter.bound.to_i64() + 1, literal)
     assert found == literal
     cores.counters[number.to_u64()].bound = counter.bound + 1
+    cores.counters[number.to_u64()].literal = literal
+    if counter.literal != NO_LITERAL { cores.next_literals[counter.literal.to_u64()] = literal }
     cores.add_weight(literal, weight)
     cores.counter_of[literal.to_u64()] = number
 }

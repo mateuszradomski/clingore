@@ -33,8 +33,12 @@ pub enum Operation {
     Unnegate { source: u32, target: u32 }
     /// `source = factor * target + offset`
     Solve { source: u32, target: u32, factor: i32, offset: i32 }
+    /// Like `Calculate`, but a term that is no number is no mistake: the program says it the other way round.
+    Rearrange { operator: Operator, left: u32, right: u32, target: u32 }
     Compare { comparator: Comparator, left: u32, right: u32 }
     Same { left: u32, right: u32 }
+    /// `!=` needs no order: equal terms are one symbol.
+    Different { left: u32, right: u32 }
     Copy { source: u32, target: u32 }
     /// A term that never has a value.
     Undefined

@@ -20,6 +20,8 @@ pub struct Session<S> {
     deadline_ns: Option<u64>
     /// When the call before ended, or everything began.
     ready_ns: u64
+    /// More steps may come.
+    is_incremental: bool = false
     has_objective: bool = false
     has_projection: bool = false
     call_count: u64 = 0
@@ -64,23 +66,23 @@ fn Session.solve<S: Search>(
     let is_first = session.call_count == 0
     session.names.extend(step)
     session.work.add_step(step)
-    session.search.extend(step)
     session.has_objective = session.has_objective || step.objectives.len() > 0
     session.has_projection = session.has_projection || step.has_projection
+    let options = solver_options(session.request, session.has_objective, session.has_projection)
+    if session.is_incremental { session.search.extend(step) } else { session.search.extend_only(step, options) }
     if is_first { warn_about(session.request, session.has_objective) }
 
     let begin_ns = std.sys.Clock.now()
     session.call_count += 1
     session.answer = Answer.new()
     session.printer.begin_call(begin_ns - session.start_ns, .Some(begin_ns - session.ready_ns))
-    let options = solver_options(session.request, session.has_objective, session.has_projection)
     session.search.begin(move options, step.assumptions)
     let outcome = session.find_answers(push_symbol, begin_ns)?
     session.printer.end_search()
     let is_repeated = outcome.answer_count > 0 && !session.is_one_of_the_last(session.answer_is_optimal(outcome))
     if is_repeated && session.printer.has_to_repeat(session.answer) {
         let shown = session.printer.shown_at_end()
-        session.print_answer(shown, push_symbol)
+        session.print_answer(shown, push_symbol)?
     }
     session.end_call(outcome)
 }
@@ -113,7 +115,7 @@ fn Session.find_answers<S: Search>(
             session.answer.time_ns = answer_ns - session.start_ns
             session.look_at_answer(is_optimal)
             let shown = session.printer.shown_at_once(session.is_one_of_the_last(is_optimal))
-            session.print_answer(shown, push_symbol)
+            session.print_answer(shown, push_symbol)?
             if session.printer.out.len() >= BUFFER_BYTES_MAX { session.flush()? }
             if outcome.answer_count % ANSWERS_PER_LOOK != 0 { continue }
         }
@@ -153,15 +155,26 @@ fn Session.look_at_answer<S: Search>(mut session: Session<S>, is_optimal: bool) 
 
 fn Session.print_answer<S: Search>(
     mut session: Session<S>, shown: Shown, push_symbol: (u32, mut std.bytes.Bytes) -> (),
-) {
-    session.answer.values.clear()
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !session.printer.begin_answer(session.answer, shown) { return }
     if shown.has_values {
-        for output in session.outputs {
-            session.names.push(output, mut session.answer.values.texts) { symbol, mut out => push_symbol(symbol, mut out) }
-            session.answer.values.end_value()
+        let is_quoted = session.printer.quotes_values()
+        let value = std.bytes.Bytes.new()
+        for index in 0..session.outputs.len() {
+            let output = session.outputs[index]
+            session.printer.begin_value(index == 0)
+            if is_quoted {
+                value.clear()
+                session.names.push(output, mut value) { symbol, mut out => push_symbol(symbol, mut out) }
+                session.printer.quoted_value(value)
+            } else {
+                session.names.push(output, mut session.printer.out) { symbol, mut out => push_symbol(symbol, mut out) }
+            }
+            session.printer.end_value()
+            if session.printer.out.len() >= BUFFER_BYTES_MAX { session.flush()? }
         }
     }
-    session.printer.answer(session.answer, shown)
+    session.printer.end_answer(session.answer, shown)
 }
 
 /// What the end of the search says about the answers.

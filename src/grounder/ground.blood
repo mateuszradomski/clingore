@@ -27,7 +27,8 @@ pub fn Ground.add_relations(mut ground: Ground) {
 /// The atom may hold. Its number is what the rules about it use.
 pub fn Ground.derive(mut ground: Ground, predicate: u32, arguments: [u32]) -> Derived {
     let relation = predicate.to_u64()
-    let row = ground.relations[relation].find(arguments)
+    let hash = hash_of_row(arguments)
+    let row = ground.relations[relation].find_hashed(arguments, hash)
     if row != NOTHING {
         let code = ground.relations[relation].atoms[row.to_u64()]
         let number = code >> 1
@@ -36,7 +37,7 @@ pub fn Ground.derive(mut ground: Ground, predicate: u32, arguments: [u32]) -> De
     }
     let number = ground.relations[relation].mentioned(arguments)
     if number == 0 { number = ground.emitter.fresh_atom() }
-    let _ = ground.relations[relation].add(arguments, number << 1)
+    let _ = ground.relations[relation].add_hashed(arguments, hash, number << 1)
     Derived { number, is_fact: false }
 }
 
@@ -45,11 +46,12 @@ pub fn Ground.derive_fact(
     mut ground: Ground, predicate: u32, arguments: [u32], mut step: clingore.program.Step,
 ) {
     let relation = predicate.to_u64()
-    let row = ground.relations[relation].find(arguments)
+    let hash = hash_of_row(arguments)
+    let row = ground.relations[relation].find_hashed(arguments, hash)
     let number: u32 = 0
     if row == NOTHING {
         number = ground.relations[relation].mentioned(arguments)
-        let _ = ground.relations[relation].add(arguments, number << 1 | FACT)
+        let _ = ground.relations[relation].add_hashed(arguments, hash, number << 1 | FACT)
     } else {
         let code = ground.relations[relation].atoms[row.to_u64()]
         if code & FACT == FACT { return }
@@ -91,7 +93,7 @@ pub fn Ground.decide_open(
 /// Indices are only complete up to the last time they were used.
 pub fn Ground.extend_indices(mut ground: Ground, plan: Plan) {
     for operation in plan.operations {
-        if operation is .Probe { relation, index, .. } { ground.relations[relation.to_u64()].extend_index(index) }
+        if operation is .Probe { relation, index, .. } { ground.relations[relation.to_u64()].extend_index(ground.program.symbols, index) }
     }
 }
 

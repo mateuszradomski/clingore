@@ -13,6 +13,12 @@ pub struct Planner {
     /// Where the values stand that aggregates are compared with, in the order of their guards.
     pub guards: Vec<GuardValue>
     pub range_tests: Vec<RangeTest>
+    /// Terms whose value is in a register already. Later operations only run when this value is right.
+    pub known: Vec<KnownTerm>
+    /// Of the goals that are planned.
+    pub equations: Equations
+    /// Whether to find out if the rule is safe. That does not depend on tricks that give a variable its value sooner.
+    pub is_strict: bool = false
 }
 
 /// The variable has to lie between two registers.
@@ -21,6 +27,12 @@ pub struct RangeTest {
     pub variable: u32
     pub low: u32
     pub high: u32
+}
+
+@derive(Copy)
+pub struct KnownTerm {
+    pub term: Term
+    pub register: u32
 }
 
 @derive(Copy)
@@ -41,7 +53,8 @@ pub struct Assignment {
 pub fn Planner.new(variable_count: u64) -> Planner {
     Planner {
         plan: Plan.new(variable_count.to_u32()), bound: Vec.filled<bool>(variable_count, false)
-        uses: Vec.filled<u32>(variable_count, 2), assignments: [], guards: [], range_tests: []
+        uses: Vec.filled<u32>(variable_count, 2), assignments: [], guards: [], range_tests: [], known: []
+        equations: Equations.none(variable_count)
     }
 }
 
@@ -128,27 +141,81 @@ pub fn Planner.can_match(planner: Planner, codes: Codes, symbols: Symbols, term:
     true
 }
 
+/// More would take longer to compare than they save.
+priv const KNOWN_MAX: u64 = 32
+
+/// Only terms that take a calculation are worth it.
+priv fn Planner.remember(mut planner: Planner, codes: Codes, term: Term, register: u32) {
+    if codes.top(term).arity() == 0 || planner.known.len() == KNOWN_MAX { return }
+    planner.known.push(KnownTerm { term, register })
+}
+
+/// The register that has the value of the term already, or `NOTHING`.
+priv fn Planner.recall(planner: Planner, codes: Codes, term: Term) -> u32 {
+    for known in planner.known {
+        if known.term.end - known.term.start == term.end - term.start && codes.of(known.term) == codes.of(term) { return known.register }
+    }
+    NOTHING
+}
+
+/// Of each operand that ends at a code of the term, a register that has its value already. Only the largest ones.
+priv fn Planner.recall_operands(planner: Planner, codes: Codes, term: Term) -> Vec<KnownTerm> {
+    let found: Vec<KnownTerm> = []
+    if planner.known.len() == 0 { return found }
+    let end = term.end
+    while end > term.start {
+        end -= 1
+        if codes.codes[end.to_u64()].arity() == 0 { continue }
+        let operand = Term { start: codes.start_of(end + 1), end: end + 1 }
+        let register = planner.recall(codes, operand)
+        if register == NOTHING { continue }
+        found.push(KnownTerm { term: operand, register })
+        end = operand.start
+    }
+    found
+}
+
 /// The register that holds the value of a term whose variables are bound.
 pub fn Planner.value(mut planner: Planner, codes: Codes, term: Term) -> u32 {
-    let stack: Vec<u32> = []
-    for code in codes.of(term) {
-        let first = stack.len() - code.arity().to_u64()
-        let result = match code {
-            .Symbol(symbol) => {
-                if symbol == UNDEFINED { planner.plan.add(.Undefined) }
-                planner.plan.constant(symbol)
-            }
-            .Variable(variable) => {
-                assert planner.bound[variable.to_u64()]
-                variable
-            }
-            _ => planner.calculated(code, stack.view_of()[first..].to_vec())
+    // The last one is the leftmost.
+    let recalled = planner.recall_operands(codes, term)
+    let stack: Vec<KnownTerm> = []
+    let at = term.start
+    while at < term.end {
+        if recalled.len() > 0 && recalled[recalled.len() - 1].term.start == at {
+            stack.push(recalled[recalled.len() - 1])
+            at = recalled[recalled.len() - 1].term.end
+            recalled.truncate(recalled.len() - 1)
+            continue
         }
+        let code = codes.codes[at.to_u64()]
+        at += 1
+        let first = stack.len() - code.arity().to_u64()
+        let operands: Vec<u32> = []
+        for operand in stack.view_of()[first..] { operands.push(operand.register) }
+        let start = if code.arity() == 0 { at - 1 } else { stack[first].term.start }
+        let result = KnownTerm { term: Term { start, end: at }, register: planner.value_of(code, operands) }
+        planner.remember(codes, result.term, result.register)
         stack.truncate(first)
         stack.push(result)
     }
+    assert recalled.len() == 0
     assert stack.len() == 1
-    stack[0]
+    stack[0].register
+}
+
+priv fn Planner.value_of(mut planner: Planner, code: Code, operands: Vec<u32>) -> u32 {
+    match code {
+        .Symbol(symbol) => {
+            if symbol == UNDEFINED { planner.plan.add(.Undefined) }
+            planner.plan.constant(symbol)
+        }
+        .Variable(variable) => {
+            assert planner.bound[variable.to_u64()]
+            variable
+        }
+        _ => planner.calculated(code, operands)
+    }
 }
 
 priv fn Planner.calculated(mut planner: Planner, code: Code, operands: Vec<u32>) -> u32 {
@@ -184,6 +251,7 @@ pub fn Planner.match_term(mut planner: Planner, codes: Codes, symbols: Symbols, 
                 planner.bound[variable.to_u64()] = true
             }
             .Function { name, arity } => {
+                planner.remember(codes, next, source)
                 let operands = codes.operands(next)
                 let loads: Vec<Load> = []
                 for index in 0..operands.len() { planner.load(codes, mut loads, mut pending, operands[index], index.to_u32()) }
@@ -226,22 +294,23 @@ priv fn Planner.load(
 pub fn Planner.join(
     mut planner: Planner, codes: Codes, symbols: Symbols, mut relation: Relation, atom: NormalAtom, rows: Rows,
 ) -> u32 {
-    let columns: Vec<u32> = []
+    let places: Vec<KeyPlace> = []
     let keys: Vec<u32> = []
-    for column in 0..atom.arguments.len() {
-        if !planner.is_bound(codes, atom.arguments[column]) { continue }
-        columns.push(column.to_u32())
-        keys.push(planner.value(codes, atom.arguments[column]))
+    let is_known = Vec.filled<bool>(atom.arguments.len(), false)
+    for key in planner.keys_of(codes, atom) {
+        keys.push(planner.value(codes, key.term))
+        if key.place.steps.len() == 0 { is_known[key.place.column.to_u64()] = true }
+        places.push(key.place.clone())
     }
     let key_span = planner.plan.add_list(keys)
-    if keys.len() == atom.arguments.len() {
+    if !is_known.contains(false) {
         planner.plan.add(.Lookup { relation: atom.predicate, rows, keys: key_span })
         return planner.plan.operations.len().to_u32() - 1
     }
     let loads: Vec<Load> = []
     let pending: Vec<(Term, u32)> = []
     for column in 0..atom.arguments.len() {
-        if columns.contains(column.to_u32()) { continue }
+        if is_known[column] { continue }
         planner.load(codes, mut loads, mut pending, atom.arguments[column], column.to_u32())
     }
     let load_span = planner.plan.add_loads(loads)
@@ -249,7 +318,7 @@ pub fn Planner.join(
     if keys.len() == 0 {
         planner.plan.add(.Scan { relation: atom.predicate, rows, loads: load_span, is_once })
     } else {
-        let index = relation.index_on(columns)
+        let index = relation.index_on(places)
         planner.plan.add(.Probe { relation: atom.predicate, index, rows, keys: key_span, loads: load_span, is_once })
     }
     let joined = planner.plan.operations.len().to_u32() - 1

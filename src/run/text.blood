@@ -27,26 +27,16 @@ priv fn push_header(mut out: std.bytes.Bytes, style: TextStyle, inputs: [str]) {
     push_comment(mut out, style, "Reading from ${inputs[0]}${if inputs.len() > 1 { " ..." } else { "" }}")
 }
 
-/// `has_number` is false for `--verbose=0`, which leaves the bare answer.
-priv fn push_answer(mut out: std.bytes.Bytes, style: TextStyle, answer: Answer, shown: Shown, has_number: bool) {
-    if has_number {
-        out.push_str(style.comment)
-        out.push_str("Answer: ")
-        out.push_u64(answer.number)
-        out.push_str(" (Time: ")
-        push_seconds(mut out, answer.time_ns, 3)
-        out.push_str("s)\n")
-    }
-    if shown.has_values {
-        if style.is_competition { out.push_str("ANSWER\n") }
-        for index in 0..answer.values.len() {
-            if index > 0 { out.push_byte(' ') }
-            out.push_bytes(answer.values.text(index))
-            if style.is_competition { out.push_byte('.') }
-        }
-        out.push_byte('\n')
-    }
-    if !shown.has_costs { return }
+priv fn push_answer_number(mut out: std.bytes.Bytes, style: TextStyle, answer: Answer) {
+    out.push_str(style.comment)
+    out.push_str("Answer: ")
+    out.push_u64(answer.number)
+    out.push_str(" (Time: ")
+    push_seconds(mut out, answer.time_ns, 3)
+    out.push_str("s)\n")
+}
+
+priv fn push_answer_costs(mut out: std.bytes.Bytes, style: TextStyle, answer: Answer) {
     if answer.consequences is .Some(consequences) {
         let possible_count = consequences.sure_count + consequences.open_count
         push_comment(mut out, style, "Consequences: [${consequences.sure_count};$possible_count]")

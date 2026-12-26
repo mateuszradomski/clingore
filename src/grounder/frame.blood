@@ -32,11 +32,13 @@ pub struct Frame {
     is_forward: bool = true
     /// Whether some operation had no value, so that an instance was dropped.
     pub has_undefined: bool = false
+    /// The arguments of the term that is being built.
+    priv built: Vec<u32>
     /// Rows and numbers looked at.
     pub work: u64 = 0
 }
 
-pub fn Frame.new() -> Frame { Frame { registers: [], literals: [], second_literals: [], cursors: [], counts: [] } }
+pub fn Frame.new() -> Frame { Frame { registers: [], literals: [], second_literals: [], cursors: [], counts: [], built: [] } }
 
 /// Prepares to run a plan from its beginning. The registers of variables that are bound from outside have to be set after this.
 pub fn Frame.start(mut frame: Frame, plan: Plan) {
@@ -86,26 +88,24 @@ pub fn Frame.run(
                 frame.is_forward = false
                 return .Match
             }
-            let operation = operations[at.to_u64()]
-            if operation is .Special { .. } | .Open { .. } {
+            if operations[at.to_u64()] is .Special { .. } | .Open { .. } {
                 frame.position = at
                 frame.is_forward = true
                 return .Special
             }
-            is_forward = frame.enter(plan, relations, mut symbols, at, operation)
+            is_forward = frame.enter(plan, relations, mut symbols, at, operations[at.to_u64()])
         } else {
             if at == 0 {
                 frame.position = 0
                 return .Finished
             }
             at -= 1
-            let operation = operations[at.to_u64()]
-            if operation is .Special { .. } {
+            if operations[at.to_u64()] is .Special { .. } {
                 frame.position = at
                 frame.is_forward = false
                 return .Special
             }
-            is_forward = frame.advance(plan, relations, mut symbols, at, operation)
+            is_forward = frame.advance(plan, relations, mut symbols, at, operations[at.to_u64()])
         }
         if is_forward { at += 1 } else { at = plan.retreat_from(at) }
         if frame.work >= work_max {
@@ -120,12 +120,6 @@ pub fn Frame.run(
 /// Whether the caller sees a special operation for the first time, and not to find another solution.
 @inline
 pub fn Frame.is_entering(frame: Frame) -> bool { frame.is_forward }
-
-@inline(always)
-priv fn Frame.keys(frame: Frame, keys: [u32], mut values: Vec<u32>) {
-    values.clear()
-    for key in keys { values.push(frame.registers[key.to_u64()]) }
-}
 
 @inline(always)
 priv fn first_row(relation: Relation, rows: Rows) -> u32 { if rows is .New { relation.old_end } else { 0 } }
@@ -143,8 +137,9 @@ priv fn Frame.enter(
             frame.cursors[at.to_u64()] = first_row(relations[relation.to_u64()], rows)
             frame.advance(plan, relations, mut symbols, at, operation)
         }
-        .Probe { relation, index, keys, .. } => {
-            let found = relations[relation.to_u64()].first_match(index, frame.registers, plan.list(keys))
+        .Probe { relation, index, rows, keys, .. } => {
+            let start = first_row(relations[relation.to_u64()], rows)
+            let found = relations[relation.to_u64()].indices[index.to_u64()].first_match(frame.registers, plan.list(keys), start)
             frame.work += 1
             frame.cursors[at.to_u64()] = found
             found != NOTHING && frame.advance(plan, relations, mut symbols, at, operation)
@@ -158,12 +153,25 @@ priv fn Frame.enter(
             comparator.holds(symbols.compare(frame.registers[left.to_u64()], frame.registers[right.to_u64()]))
         }
         .Same { left, right } => frame.registers[left.to_u64()] == frame.registers[right.to_u64()]
+        .Different { left, right } => frame.registers[left.to_u64()] != frame.registers[right.to_u64()]
+        .Lookup { relation, rows, keys } => frame.enter_lookup(plan, relations, at, relation, rows, keys)
         .Copy { source, target } => {
             frame.registers[target.to_u64()] = frame.registers[source.to_u64()]
             true
         }
         _ => frame.enter_other(plan, relations, mut symbols, at, operation)
     }
+}
+
+priv fn Frame.enter_lookup(
+    mut frame: Frame, plan: Plan, relations: Vec<Relation>, at: u32, relation: u32, rows: Rows, keys: Span,
+) -> bool {
+    let found = relations[relation.to_u64()]
+    let row = frame.find_row(found, plan.list(keys))
+    frame.work += 1
+    if row == NOTHING || row < first_row(found, rows) || row >= end_row(found, rows) { return false }
+    frame.literals[at.to_u64()] = row_literal(found.atoms[row.to_u64()])
+    true
 }
 
 @inline(always)
@@ -176,14 +184,6 @@ priv fn Frame.enter_other(
     mut frame: Frame, plan: Plan, relations: Vec<Relation>, mut symbols: Symbols, at: u32, operation: Operation,
 ) -> bool {
     match operation {
-        .Lookup { relation, rows, keys } => {
-            let found = relations[relation.to_u64()]
-            let row = frame.find_row(found, plan.list(keys))
-            frame.work += 1
-            if row == NOTHING || row < first_row(found, rows) || row >= end_row(found, rows) { return false }
-            frame.literals[at.to_u64()] = row_literal(found.atoms[row.to_u64()])
-            true
-        }
         .Negative { relation, keys } => {
             // The caller has made sure that the relation is complete.
             let found = relations[relation.to_u64()]
@@ -205,6 +205,11 @@ priv fn Frame.enter_other(
             frame.cursors[at.to_u64()] = 0
             frame.counts[at.to_u64()] = std.num.clamp(count, 0, NOTHING.to_i64()).to_u32()
             frame.advance(plan, relations, mut symbols, at, operation)
+        }
+        .Rearrange { operator, left, right, target } => {
+            let result = apply(mut symbols, operator, frame.registers[left.to_u64()], frame.registers[right.to_u64()])
+            frame.registers[target.to_u64()] = result
+            result != UNDEFINED
         }
         .Within { value, low, high } => {
             let .Some(start) = frame.number_in(symbols, low) else { return false }
@@ -228,9 +233,12 @@ priv fn Frame.enter_term(mut frame: Frame, plan: Plan, mut symbols: Symbols, ope
             frame.load(plan.loads.view_of()[loads.start.to_u64()..loads.end.to_u64()], arguments)
         }
         .Build { name, arguments, target } => {
-            let values: Vec<u32> = []
-            frame.keys(plan.list(arguments), mut values)
-            frame.registers[target.to_u64()] = symbols.function(name, false, values)
+            frame.built.clear()
+            for argument in plan.list(arguments) { frame.built.push(frame.registers[argument.to_u64()]) }
+            // Often only what is bound later has changed since the last time.
+            if !symbols.is_application(frame.registers[target.to_u64()], name, frame.built) {
+                frame.registers[target.to_u64()] = symbols.function(name, false, frame.built)
+            }
             true
         }
         .CalculateUnary { operator, operand, target } => {
@@ -263,6 +271,7 @@ priv fn Frame.number_in(mut frame: Frame, symbols: Symbols, register: u32) -> Op
     number
 }
 
+@inline(always)
 pub fn Frame.find_row(frame: Frame, relation: Relation, keys: [u32]) -> u32 {
     let hash: u64 = hash_step(keys.len(), 0)
     for key in keys { hash = hash_step(hash, frame.registers[key.to_u64()]) }

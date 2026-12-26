@@ -178,7 +178,7 @@ pub fn Codes.operands(codes: Codes, term: Term) -> Vec<Term> {
 }
 
 /// Where the operand that ends at `end` begins.
-priv fn Codes.start_of(codes: Codes, end: u32) -> u32 {
+pub fn Codes.start_of(codes: Codes, end: u32) -> u32 {
     let missing: u32 = 1
     let at = end
     while missing > 0 {

@@ -1,0 +1,105 @@
+/// Puts one literal in the place of all that a learnt clause has of a level: the one that implies them, if what else it takes
+/// follows from the clause (Fleury & Biere 2021). In programs where a decision implies much, clauses get several times
+/// shorter by it.
+namespace clingore.solver
+
+pub struct Shrinking {
+    /// Level and place on the trail of the literals, as one number each.
+    priv keys: Vec<u64>
+    /// By variable: the literal is to be replaced by what implies it. All false between two calls.
+    priv is_met: Vec<bool>
+    priv met: Vec<u32>
+}
+
+pub fn Shrinking.new() -> Shrinking { Shrinking { keys: [], is_met: [], met: [] } }
+
+priv const LEVEL_UNIT: u64 = 1 << 32
+
+/// After `minimize`, whose marks it needs. From the highest level down, so that the literals of lower levels, on which the
+/// marks rely, are still there.
+pub fn Search.shrink(mut search: Search) {
+    if search.analysis.clause.len() < 3 { return }
+    let shrinking = std.mem.replace(mut search.analysis.shrinking, Shrinking.new())
+    shrinking.keys.clear()
+    for index in 1..search.analysis.clause.len() {
+        let cause = search.causes[(search.analysis.clause[index] >> 1).to_u64()]
+        shrinking.keys.push(cause.level.to_u64() * LEVEL_UNIT + cause.position.to_u64())
+    }
+    shrinking.keys.sort()
+    while shrinking.is_met.len() < search.variable_count() { shrinking.is_met.push(false) }
+    search.analysis.clause.truncate(1)
+    let end = shrinking.keys.len()
+    while end > 0 {
+        let start = end - 1
+        while start > 0 && shrinking.keys[start - 1] / LEVEL_UNIT == shrinking.keys[start] / LEVEL_UNIT { start -= 1 }
+        let found: Option<u64> = if end - start > 1 { shrinking.common_cause(mut search, start, end) } else { .None }
+        if found is .Some(place) {
+            search.analysis.clause.push(search.trail[place] ^ 1)
+        } else {
+            for index in start..end { search.analysis.clause.push(search.trail[shrinking.keys[index] % LEVEL_UNIT] ^ 1) }
+        }
+        end = start
+    }
+    search.analysis.shrinking = move shrinking
+}
+
+/// The place on the trail of the last literal that implies all from `start` to `end`, which are of one level.
+priv fn Shrinking.common_cause(mut shrinking: Shrinking, mut search: Search, start: u64, end: u64) -> Option<u64> {
+    assert shrinking.met.is_empty()
+    for index in start..end { shrinking.meet(search.trail[shrinking.keys[index] % LEVEL_UNIT] >> 1) }
+    let level = (shrinking.keys[start] / LEVEL_UNIT).to_u32()
+    let open = end - start
+    let place = shrinking.keys[end - 1] % LEVEL_UNIT
+    let found: Option<u64> = .None
+    while true {
+        let literal = search.trail[place]
+        search.work += 1
+        if shrinking.is_met[(literal >> 1).to_u64()] {
+            open -= 1
+            if open == 0 {
+                found = .Some(place)
+                break
+            }
+            let .Some(added) = shrinking.replace(mut search, literal, level) else { break }
+            open += added
+        }
+        assert place > 0
+        place -= 1
+    }
+    for variable in shrinking.met { shrinking.is_met[variable.to_u64()] = false }
+    shrinking.met.clear()
+    found
+}
+
+priv fn Shrinking.meet(mut shrinking: Shrinking, variable: u32) {
+    assert !shrinking.is_met[variable.to_u64()]
+    shrinking.is_met[variable.to_u64()] = true
+    shrinking.met.push(variable)
+}
+
+/// Meets what implies the literal, and counts it. `None` if some of that is of a lower level and says something new.
+priv fn Shrinking.replace(mut shrinking: Shrinking, mut search: Search, literal: u32, level: u32) -> Option<u64> {
+    let reason = search.causes[(literal >> 1).to_u64()].reason
+    // A decision that was turned over.
+    if reason == NO_REASON { return .None }
+    search.explain(literal)
+    // Looking for what follows from the clause explains other literals.
+    let others = std.mem.take(mut search.analysis.reason)
+    let count: u64 = 0
+    let is_possible = for other in others {
+        let variable = (other >> 1).to_u64()
+        let found = search.causes[variable].level
+        if found == level {
+            if !shrinking.is_met[variable] {
+                shrinking.meet(other >> 1)
+                count += 1
+            }
+        } else if found > 0 && !search.follows(other >> 1) {
+            break false
+        }
+    } else {
+        true
+    }
+    search.analysis.reason = move others
+    if is_possible { .Some(count) } else { .None }
+}

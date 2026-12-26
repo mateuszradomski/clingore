@@ -1,0 +1,110 @@
+/// Finds the rows of a relation that have certain values at certain places. A place may lie within a term: `state(S)` with
+/// `S = (P, Q)` and P known is found by the first argument of the first column.
+namespace clingore.grounder
+
+/// From a function term to one of its arguments. Other terms have no such place.
+@derive(Copy, Eq)
+pub struct PathStep {
+    pub name: u32
+    pub arity: u32
+    pub argument: u32
+}
+
+/// Where a value stands in a row.
+@derive(Eq)
+pub struct KeyPlace {
+    pub column: u32
+    pub steps: Vec<PathStep>
+}
+
+pub struct Index {
+    pub places: Vec<KeyPlace>
+    /// From the hash of the values to one of `groups`.
+    priv slots: Slots
+    /// Of each group, its values.
+    priv values: Vec<u32>
+    /// Of each group, its first row and its last one.
+    priv groups: Vec<Group>
+    /// For each row, the next one with the same values, or `NOTHING`. Rows rise along the chain.
+    pub next: Vec<u32>
+}
+
+@derive(Copy)
+priv struct Group {
+    first: u32
+    last: u32
+}
+
+pub fn Index.new(places: Vec<KeyPlace>) -> Index {
+    assert places.len() > 0
+    Index { places: places.clone(), slots: Slots.new(), values: [], groups: [], next: [] }
+}
+
+/// What stands at the place in a row, or `UNDEFINED` if the terms there have another shape.
+@inline(always)
+pub fn KeyPlace.value_in(place: KeyPlace, symbols: Symbols, row: [u32]) -> u32 {
+    let value = row[place.column.to_u64()]
+    for step in place.steps {
+        if !symbols.is_function(value, step.name, false, step.arity) { return UNDEFINED }
+        value = symbols.arguments_of(value)[step.argument.to_u64()]
+    }
+    value
+}
+
+/// Takes in the rows that have come since the last time.
+pub fn Index.extend(mut index: Index, symbols: Symbols, cells: [u32], arity: u64, count: u64) {
+    let width = index.places.len()
+    index.next.reserve(count - index.next.len())
+    for row in index.next.len()..count {
+        let start = row * arity
+        let first_value = index.values.len()
+        let hash: u64 = width
+        let is_complete = true
+        for place in index.places {
+            let value = place.value_in(symbols, cells[start..start + arity])
+            is_complete = is_complete && value != UNDEFINED
+            index.values.push(value)
+            hash = hash_step(hash, value)
+        }
+        index.next.push(NOTHING)
+        if !is_complete {
+            index.values.truncate(first_value)
+            continue
+        }
+        index.enter(hash_end(hash), row.to_u32(), first_value)
+    }
+    assert index.next.len() == count
+}
+
+/// The values of the row stand at the end of `values`, and stay there if they are new.
+@inline(always)
+priv fn Index.enter(mut index: Index, hash: u32, row: u32, first_value: u64) {
+    let width = index.places.len()
+    let values = index.values.view_of()
+    let known = index.slots.find(hash, { group => same_words(values, group.to_u64() * width, values[first_value..]) })
+    if known == NOTHING {
+        index.slots.insert(hash, index.groups.len().to_u32())
+        index.groups.push(Group { first: row, last: row })
+        assert index.values.len() == index.groups.len() * width
+        return
+    }
+    index.values.truncate(first_value)
+    index.next[index.groups[known.to_u64()].last.to_u64()] = row
+    index.groups[known.to_u64()].last = row
+}
+
+/// The first row with these values, which lie in `registers` in the order of the places. `NOTHING` also if all of them stand
+/// before `start`.
+@inline(always)
+pub fn Index.first_match(index: Index, registers: [u32], keys: [u32], start: u32) -> u32 {
+    assert index.places.len() == keys.len()
+    let hash: u64 = keys.len()
+    for key in keys { hash = hash_step(hash, registers[key.to_u64()]) }
+    let group = index.slots.find(hash_end(hash), { group =>
+        let first_value = group.to_u64() * keys.len()
+        let is_same = true
+        for at in 0..keys.len() { is_same = is_same && index.values[first_value + at] == registers[keys[at].to_u64()] }
+        is_same
+    })
+    if group == NOTHING || index.groups[group.to_u64()].last < start { NOTHING } else { index.groups[group.to_u64()].first }
+}

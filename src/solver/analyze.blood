@@ -23,13 +23,14 @@ pub struct Analysis {
     priv level_notes: Vec<LevelNote>
     /// The literals of a reason that has to be looked up, without the one it implies.
     pub reason: Vec<u32>
+    pub shrinking: Shrinking
     /// By level: the last count that has met it.
     priv level_stamps: Vec<u32>
     priv stamp: u32
 }
 
 pub fn Analysis.new() -> Analysis {
-    Analysis { marks: [], marked: [], clause: [], lbd: 0, frames: [], reasons: [], level_notes: [], reason: [], level_stamps: [], stamp: 0 }
+    Analysis { marks: [], marked: [], clause: [], lbd: 0, frames: [], reasons: [], level_notes: [], reason: [], shrinking: Shrinking.new(), level_stamps: [], stamp: 0 }
 }
 
 pub fn push_all(mut target: Vec<u32>, source: [u32]) {
@@ -113,6 +114,7 @@ pub fn Search.analyze(mut search: Search) {
     search.analysis.clause[0] = literal ^ 1
     search.order.bump(search.analysis.marked)
     search.minimize()
+    search.shrink()
     search.finish_clause()
     for variable in search.analysis.marked { search.analysis.marks[variable.to_u64()] = MARK_NONE }
     search.analysis.marked.clear()

@@ -1,18 +1,26 @@
 /// The main loop: propagate, learn from a conflict or decide, until everything has a value.
 namespace clingore.solver
 
-/// The rules of a step, as constraints of the search.
-pub fn Solver.add_rules(mut solver: Solver, step: clingore.program.Step) {
+/// The rules of a step, as constraints of the search. `purpose` is that of the only search, if there is no
+/// other step.
+pub fn Solver.add_rules(mut solver: Solver, step: clingore.program.Step, purpose: Option<Purpose>) {
     let truths = Truths.find(solver.program, solver.search, step)
+    let unneeded: Option<Unneeded> = .None
+    if purpose is .Some(wishes) {
+        let found = Unneeded.find(mut truths, step, wishes)
+        found.name_atoms(mut solver.program)
+        unneeded = .Some(move found)
+    }
     let atom_count = step.atom_max.to_u64() + 1
     let completion = Completion.new(RuleSet.build(truths, step), atom_count)
     completion.assign_literals(mut solver.program, mut solver.search, truths)
     solver.program.close_atoms(step)
     completion.mark_used()
-    completion.emit(solver.program, mut solver.search)
     let components = Components.find(completion.set, atom_count)
+    completion.emit(components, solver.program, mut solver.search)
     let checks = solver.founded.add_components(completion.set, components, solver.program, mut solver.search)
     for check in move checks { solver.checks.push(move check) }
+    if unneeded is .Some(found) { solver.derived = found.collect(mut solver.program, step) }
 }
 
 /// Goes on until something happens or the work is used up.
@@ -59,7 +67,7 @@ pub fn Solver.run(mut solver: Solver, work_end: u64) -> Event {
             is_possible = solver.cores.assume(mut solver.search) || solver.take_core()
             continue
         }
-        match solver.search.decide_next(solver.assumptions, solver.advice) {
+        match solver.search.decide_next(solver.assumptions, solver.advice, solver.target) {
             .Decided => {}
             .Refuted => is_possible = false
             .Complete => match solver.check_minimality(work_end) {
@@ -75,7 +83,7 @@ pub fn Solver.run(mut solver: Solver, work_end: u64) -> Event {
 /// Drops what new facts have made superfluous, when that costs less than the search since the last time.
 priv fn Solver.simplify(mut solver: Solver) {
     if solver.search.trail_length == solver.simplified_length { return }
-    if solver.search.work < solver.simplified_work + solver.search.arena.len() { return }
+    if solver.search.work < solver.simplified_work + solver.search.arena.len() * 4 { return }
     solver.search.simplify()
     solver.simplified_length = solver.search.trail_length
     solver.simplified_work = solver.search.work
@@ -124,7 +132,7 @@ pub enum Decision {
 }
 
 /// The next decision; the assumptions come first, on one level each.
-pub fn Search.decide_next(mut search: Search, assumptions: [u32], advice: Advice) -> Decision {
+pub fn Search.decide_next(mut search: Search, assumptions: [u32], advice: Advice, target: Target) -> Decision {
     while search.level().to_u64() < assumptions.len() {
         let literal = assumptions[search.level().to_u64()]
         if search.is_false(literal) { return .Refuted }
@@ -138,7 +146,7 @@ pub fn Search.decide_next(mut search: Search, assumptions: [u32], advice: Advice
     while search.order.take() is .Some(variable) {
         if !search.is_open(variable * 2) { continue }
         search.statistics.decision_count += 1
-        search.decide(advice.phase(variable, search.phases[variable.to_u64()]))
+        search.decide(advice.phase(variable, target.phase(variable, search.phases[variable.to_u64()])))
         return .Decided
     }
     assert search.trail_length == search.variable_count()
@@ -156,10 +164,14 @@ priv fn Solver.top_level(solver: Solver) -> u32 {
 /// Once in a while all decisions prefer the other side, because the last values may keep the search in a region without
 /// answers: false, then what it has learnt since, then true, and so on.
 priv fn Solver.rephase(mut solver: Solver) {
+    solver.target.clear()
     let round = solver.pace.turn_count % 4
     if round % 2 == 0 { return }
     let sign: u32 = if round == 1 { 1 } else { 0 }
     for variable in 0..solver.search.phases.len() { solver.search.phases[variable] = variable.to_u32() * 2 + sign }
+    for variable in 0..solver.search.is_upper.len() {
+        if solver.search.is_upper[variable] { solver.search.phases[variable] = variable.to_u32() * 2 + 1 }
+    }
     if solver.stage is .Improving { solver.objective.prefer_cheap(mut solver.search) }
 }
 
@@ -205,6 +217,7 @@ priv fn Solver.learn(mut solver: Solver) -> bool {
         solver.search.is_contradictory = true
         return false
     }
+    solver.target.note(solver.search, level)
     solver.search.backtrack(level)
     solver.search.learn(solver.lowest_level())
     solver.pace.note_conflict(solver.search.analysis.lbd)

@@ -155,7 +155,7 @@ priv fn Check.add_terms(
     let entries: Vec<SumEntry> = []
     for index in body.start..body.end {
         let literal = set.literals[index.to_u64()]
-        let weight = set.weights[index.to_u64()]
+        let weight = set.weight_at(body, index)
         let atom = if literal.is_negative() { OUTSIDE } else { numbers[literal.atom().to_u64()] }
         let original = program.literal(literal)
         let entry = if atom == OUTSIDE { check.copy_of(mut copier, original) } else { stays[atom.to_u64()] }
@@ -223,7 +223,7 @@ priv fn Check.step(mut check: Check) -> Option<bool> {
         check.pace.note_reduction()
         check.search.reduce()
     }
-    match check.search.decide_next(check.assumptions, check.advice) {
+    match check.search.decide_next(check.assumptions, check.advice, Target.new()) {
         .Decided => .None
         .Refuted => .Some(false)
         .Complete => .Some(true)

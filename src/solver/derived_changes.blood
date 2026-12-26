@@ -1,0 +1,81 @@
+/// From one answer to the next few atoms change. From the second answer on, derived atoms are only looked at again when
+/// something that their rules mention has changed.
+namespace clingore.solver
+
+/// What rules of derived atoms mention, their *sources*: the derived atoms first, by place, then the variables of the search.
+pub struct Changes {
+    /// By source: a range of `users`, up to the start of the next one. Empty before the second answer.
+    starts: Vec<u32>
+    /// Places of derived atoms.
+    users: Vec<u32>
+    /// The variables among the sources, and what they were in the last answer.
+    inputs: Vec<u32>
+    was_true: Vec<bool>
+    /// By place of a derived atom.
+    is_stale: Vec<bool>
+}
+
+pub fn Changes.new() -> Changes { Changes { starts: [], users: [], inputs: [], was_true: [], is_stale: [] } }
+
+pub fn Changes.is_ready(changes: Changes) -> bool { changes.starts.len() > 0 }
+
+/// For values that are of the assignment on which the search stands.
+pub fn Changes.build(derived: Derived, search: Search) -> Changes {
+    let atom_count = derived.atoms.len()
+    let counts: Vec<u32> = Vec.filled(atom_count + search.variable_count() + 1, 0u32)
+    for literal in derived.literals { counts[source_of(literal, atom_count) + 1] += 1 }
+    for index in 1..counts.len() { counts[index] += counts[index - 1] }
+    let ends = counts.clone()
+    let users: Vec<u32> = Vec.filled(derived.literals.len(), 0u32)
+    for atom in 0..atom_count {
+        for body in derived.atoms[atom].start..derived.atoms[atom].end {
+            let literals = derived.bodies[body.to_u64()].literals
+            for index in literals.start..literals.end {
+                let source = source_of(derived.literals[index.to_u64()], atom_count)
+                users[ends[source].to_u64()] = atom.to_u32()
+                ends[source] += 1
+            }
+        }
+    }
+    let changes = Changes {
+        starts: move counts, users: move users, inputs: [], was_true: [], is_stale: Vec.filled(atom_count, false)
+    }
+    for variable in 0..search.variable_count() {
+        if changes.starts[atom_count + variable] == changes.starts[atom_count + variable + 1] { continue }
+        changes.inputs.push(variable.to_u32())
+        changes.was_true.push(search.is_true(variable.to_u32() * 2))
+    }
+    changes
+}
+
+@inline
+priv fn source_of(literal: u32, atom_count: u64) -> u64 {
+    if literal >= DERIVED_LITERAL { ((literal - DERIVED_LITERAL) >> 1).to_u64() } else { atom_count + (literal >> 1).to_u64() }
+}
+
+/// Marks what depends on variables that have another value than in the last answer.
+pub fn Changes.note_inputs(mut changes: Changes, search: Search) {
+    let atom_count = changes.is_stale.len()
+    for index in 0..changes.inputs.len() {
+        let variable = changes.inputs[index]
+        let is_true = search.is_true(variable * 2)
+        if is_true == changes.was_true[index] { continue }
+        changes.was_true[index] = is_true
+        changes.note(atom_count + variable.to_u64())
+    }
+}
+
+/// The source has changed.
+pub fn Changes.note(mut changes: Changes, source: u64) {
+    for index in changes.starts[source]..changes.starts[source + 1] {
+        changes.is_stale[changes.users[index.to_u64()].to_u64()] = true
+    }
+}
+
+/// Whether the atom has to be looked at. Asking takes the mark away.
+@inline
+pub fn Changes.take_stale(mut changes: Changes, atom: u64) -> bool {
+    let is_stale = changes.is_stale[atom]
+    changes.is_stale[atom] = false
+    is_stale
+}

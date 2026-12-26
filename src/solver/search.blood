@@ -53,8 +53,12 @@ pub struct Search {
     pub clause_head: u64
     pub sum_head: u64
 
-    /// By literal: what to look at when it becomes true.
+    /// By literal: what has to be true when it is, because of clauses of two literals.
+    pub pairs: Lists<u32>
+    /// By literal: the longer clauses to look at when it becomes true.
     pub watches: Lists<Watch>
+    /// Of the trail on level 0, when `pairs` were last looked through.
+    pub swept_length: u64
     pub arena: Vec<u32>
     pub arena_waste: u64
     /// References of learnt clauses in the arena.
@@ -63,6 +67,8 @@ pub struct Search {
     pub incoming: Vec<u32>
 
     pub sums: Vec<Sum>
+    /// By sum: which changes it does not count.
+    pub sum_mutes: Vec<u8>
     pub sum_entries: Vec<SumEntry>
     pub sum_bounds: Vec<SumBound>
     /// By literal: the sums that change when it becomes true.
@@ -76,6 +82,10 @@ pub struct Search {
     pub order: Order
     /// By variable: the literal to decide for. At first the positive one: a true atom of a choice implies more than a false one.
     pub phases: Vec<u32>
+
+    /// By variable, though maybe shorter: it stands for an upper atom. If it is open when all others have a value, it can be
+    /// false.
+    pub is_upper: Vec<bool>
 
     /// Literals that are all false though one must be true. Filled whenever a conflict is reported.
     pub conflict: Vec<u32>
@@ -93,9 +103,9 @@ pub struct Search {
 pub fn Search.new() -> Search {
     let search = Search {
         values: [], causes: [], trail: [], trail_length: 0, trail_length_min: 0, level_starts: [], shared_starts: [], shared_reasons: []
-        clause_head: 0, sum_head: 0, watches: Lists.new(), arena: [], arena_waste: 0, learnt: [], incoming: []
-        sums: [], sum_entries: [], sum_bounds: [], occurrences: Lists.new(), sum_undos: [], bound_numbers: [], fresh_sums: []
-        order: Order.new(), phases: [], conflict: [], conflict_reference: NO_REASON, analysis: Analysis.new()
+        clause_head: 0, sum_head: 0, pairs: Lists.new(), swept_length: 0, watches: Lists.new(), arena: [], arena_waste: 0, learnt: [], incoming: []
+        sums: [], sum_mutes: [], sum_entries: [], sum_bounds: [], occurrences: Lists.new(), sum_undos: [], bound_numbers: [], fresh_sums: []
+        order: Order.new(), phases: [], is_upper: [], conflict: [], conflict_reference: NO_REASON, analysis: Analysis.new()
         is_contradictory: false, work: 0, statistics: Statistics {}
     }
     let constant = search.add_variable()
@@ -116,9 +126,19 @@ pub fn Search.add_variable(mut search: Search) -> u32 {
     search.analysis.marks.push(0)
     search.order.add_variable()
     let values = search.values.len()
+    search.pairs.extend(values)
     search.watches.extend(values)
     search.occurrences.extend(values)
     variable.to_u32() * 2
+}
+
+/// Returns the positive literal of a new variable for an upper atom.
+pub fn Search.add_upper_variable(mut search: Search) -> u32 {
+    let literal = search.add_variable()
+    while search.is_upper.len() < search.variable_count() { search.is_upper.push(false) }
+    search.is_upper[(literal >> 1).to_u64()] = true
+    search.phases[(literal >> 1).to_u64()] = literal ^ 1
+    literal
 }
 
 @inline

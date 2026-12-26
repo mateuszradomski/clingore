@@ -43,6 +43,7 @@ impl Search for Script {
         if search.phase is .Finished { search.call_index += 1 }
         search.phase = .Loading
     }
+    fn extend_only(mut search: Self, step: clingore.program.Step, options: clingore.solver.Options) { search.extend(step) }
     fn begin(mut search: Self, move options: clingore.solver.Options, assumptions: [clingore.program.Literal]) {
         assert search.phase is .Loading
         search.phase = .Searching

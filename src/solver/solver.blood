@@ -62,7 +62,11 @@ pub struct Solver {
     summary: Summary
     step_count: u64 = 0
 
+    /// Nothing can be added: `extend_only` was called.
+    is_complete: bool = false
+
     program: Program
+    derived: Derived
     search: Search
     founded: Founded
     acyclic: Acyclic
@@ -71,6 +75,7 @@ pub struct Solver {
     /// The next one to run on the current total assignment.
     check_index: u64 = 0
     pace: Pace
+    target: Target
     objective: Objective
     cores: Cores
     consequences: Consequences
@@ -103,8 +108,8 @@ pub fn Solver.new() -> Solver {
         statistics: Statistics {}
         options: Options.new()
         summary: Summary { reason: .Stopped, answer_count: 0, optimal_count: 0, is_optimum: false }
-        program: Program.new(), search: Search.new(), founded: Founded.new(), acyclic: Acyclic.new(), advice: Advice.new()
-        checks: [], pace: Pace.new()
+        program: Program.new(), derived: Derived.new(), search: Search.new(), founded: Founded.new(), acyclic: Acyclic.new(), advice: Advice.new()
+        checks: [], pace: Pace.new(), target: Target.new()
         objective: Objective.new(), cores: Cores.new(), consequences: Consequences.new(), best_costs: []
         step_assumptions: [], given: []
         assumptions: [], floor: .None, units: [], simplified_length: 0, simplified_work: 0, vivify_work: 0
@@ -114,13 +119,26 @@ pub fn Solver.new() -> Solver {
 /// Adds a step. It is not needed afterwards. Rules for an atom come in one step only; until then the atom is false, or
 /// external. This holds for steps from the grounder; a caller that reads `aspif` calls `first_redefined` before.
 pub fn Solver.extend(mut solver: Solver, step: clingore.program.Step) {
+    solver.add_step(step, .None)
+}
+
+/// Adds the only step of a program that is searched once, with these options and no other assumptions than those of the
+/// step. What this search does not need to know can be left out then.
+pub fn Solver.extend_only(mut solver: Solver, step: clingore.program.Step, options: Options) {
+    assert solver.step_count == 0
+    solver.add_step(step, .Some(Purpose.of(options, step)))
+    solver.is_complete = true
+}
+
+priv fn Solver.add_step(mut solver: Solver, step: clingore.program.Step, purpose: Option<Purpose>) {
     assert !(solver.phase is .Searching)
+    assert !solver.is_complete
     assert step.rules.len() < std.u32.MAX.to_u64()
     solver.phase = .Loading
     solver.step_count += 1
     solver.search.backtrack(0)
     solver.program.reserve_atoms(step.atom_max)
-    solver.add_rules(step)
+    solver.add_rules(step, purpose)
     solver.program.close_atoms(step)
     solver.program.update_externals(mut solver.search, step)
     solver.program.add_directives(mut solver.search, step)
@@ -146,6 +164,7 @@ pub fn Solver.begin(mut solver: Solver, move options: Options, assumptions: [cli
     assert !(solver.phase is .Searching)
     assert solver.step_count > 0
     for literal in assumptions { assert literal.atom() > 0 }
+    if solver.is_complete { assert solver.phase is .Loading }
     solver.options = options
     solver.summary = Summary { reason: .Stopped, answer_count: 0, optimal_count: 0, is_optimum: false }
     solver.phase = .Searching
@@ -185,7 +204,7 @@ pub fn Solver.collect_outputs(solver: Solver, mut outputs: Vec<u32>) {
     outputs.clear()
     let is_set = solver.collects_consequences()
     for output in 0..solver.program.conditions.len() {
-        let is_shown = if is_set { solver.consequences.is_in[output] } else { solver.program.is_shown(solver.search, output) }
+        let is_shown = if is_set { solver.consequences.is_in[output] } else { solver.program.is_shown(solver.derived, solver.search, output) }
         if is_shown { outputs.push(output.to_u32()) }
     }
 }

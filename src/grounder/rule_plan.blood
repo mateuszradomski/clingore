@@ -188,6 +188,8 @@ pub struct RulePlanner {
     pub scoping: Scoping
     /// Variables of the rule without a binding, each once.
     pub unsafe_variables: Vec<u32>
+    /// Whether this is only to find them.
+    pub is_check: bool = false
 }
 
 pub fn RulePlanner.new(program: Program, rule: NormalRule) -> RulePlanner {
@@ -225,6 +227,7 @@ pub fn RulePlanner.plan(
     mut planner: RulePlanner, mut program: Program, mut relations: Vec<Relation>, rule: NormalRule, request: PlanRequest,
 ) -> RulePlan {
     let main = Planner.new(rule.variables.len())
+    main.is_strict = planner.is_check
     main.uses = planner.scoping.uses.clone()
     main.bound = request.bound.clone()
     let conjunction = Conjunction.new(rule.goals)
@@ -349,6 +352,7 @@ pub fn RulePlanner.globals_in(planner: RulePlanner, seen: Scoping) -> Vec<u32> {
 /// The planner for something within the rule: what the rule binds is there already.
 pub fn RulePlanner.inner(planner: RulePlanner, main: Planner) -> Planner {
     let inner = Planner.new(main.bound.len())
+    inner.is_strict = planner.is_check
     inner.uses = planner.scoping.uses.clone()
     for variable in 0..main.bound.len() { inner.bound[variable] = main.bound[variable] && planner.scoping.is_global[variable] }
     inner

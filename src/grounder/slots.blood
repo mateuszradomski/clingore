@@ -14,6 +14,8 @@ priv struct Slot {
 
 priv const EMPTY_SLOT: Slot = Slot { hash: 0, value: NOTHING }
 priv const SLOTS_MIN: u64 = 16
+priv const SLOTS_KEPT: u64 = 256
+priv const SPARSE_FACTOR: u64 = 16
 
 pub struct Slots {
     /// A power of two, or none.
@@ -22,9 +24,6 @@ pub struct Slots {
 }
 
 pub fn Slots.new() -> Slots { Slots { slots: [] } }
-
-@inline(always)
-pub fn Slots.len(slots: Slots) -> u64 { slots.count }
 
 /// The number for which `is_same` holds, or `NOTHING`.
 @inline(always)
@@ -74,7 +73,12 @@ pub fn Slots.grow(mut slots: Slots, count: u64) {
 
 pub fn Slots.clear(mut slots: Slots) {
     if slots.count == 0 { return }
-    for slot in mut slots.slots { slot = EMPTY_SLOT }
+    // One large set must not make the many small ones after it dear.
+    if slots.slots.len() > slots.count * SPARSE_FACTOR && slots.slots.len() > SLOTS_KEPT {
+        slots.slots = []
+    } else {
+        for slot in mut slots.slots { slot = EMPTY_SLOT }
+    }
     slots.count = 0
 }
 

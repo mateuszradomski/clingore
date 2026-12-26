@@ -20,7 +20,7 @@ pub const SUPREMUM: u32 = TERM_BASE + 1
 pub enum SymbolKind { Infimum, Number, String, Function, Supremum }
 
 @derive(Copy)
-priv struct SymbolTerm {
+struct SymbolTerm {
     kind: SymbolKind
     is_negative: bool = false
     /// Of `texts`. For a number, its bits.
@@ -31,8 +31,8 @@ priv struct SymbolTerm {
 }
 
 pub struct Symbols {
-    priv terms: Vec<SymbolTerm>
-    priv arguments: Vec<u32>
+    terms: Vec<SymbolTerm>
+    arguments: Vec<u32>
     priv slots: Slots
     /// Names of functions and predicates, and contents of strings.
     pub texts: Texts
@@ -42,6 +42,8 @@ pub struct Symbols {
 pub struct Texts {
     priv bytes: Vec<u8>
     priv ends: Vec<u32>
+    /// By text: whether a string with this content is written as it is.
+    priv is_plain: Vec<bool>
     priv slots: Slots
 }
 
@@ -49,7 +51,7 @@ pub struct Texts {
 pub const NO_NAME: u32 = 0
 
 pub fn Texts.new() -> Texts {
-    let texts = Texts { bytes: [], ends: [], slots: Slots.new() }
+    let texts = Texts { bytes: [], ends: [], is_plain: [], slots: Slots.new() }
     let empty: Vec<u8> = []
     let first = texts.intern(empty)
     assert first == NO_NAME
@@ -69,8 +71,17 @@ pub fn Texts.intern(mut texts: Texts, bytes: [u8]) -> u32 {
     assert texts.bytes.len() < NOTHING.to_u64()
     texts.ends.push(texts.bytes.len().to_u32())
     texts.slots.insert(hash, id)
+    let is_plain = true
+    for byte in bytes { is_plain = is_plain && !has_escape(byte) }
+    texts.is_plain.push(is_plain)
     id
 }
+
+@inline(always)
+pub fn has_escape(byte: u8) -> bool { byte == '\n' || byte == '\\' || byte == '"' }
+
+@inline(always)
+pub fn Texts.is_plain(texts: Texts, id: u32) -> bool { texts.is_plain[id.to_u64()] }
 
 pub fn Texts.bytes_of(texts: Texts, id: u32) -> [u8] from { texts } {
     let start: u32 = if id == 0 { 0 } else { texts.ends[id.to_u64() - 1] }
@@ -102,7 +113,7 @@ pub fn is_small_number(symbol: u32) -> bool {
 priv fn is_term(symbol: u32) -> bool { symbol >> 30 == 1 }
 
 @inline(always)
-priv fn Symbols.term(symbols: Symbols, symbol: u32) -> SymbolTerm {
+fn Symbols.term(symbols: Symbols, symbol: u32) -> SymbolTerm {
     assert is_term(symbol)
     symbols.terms[(symbol - TERM_BASE).to_u64()]
 }
@@ -217,6 +228,15 @@ pub fn Symbols.is_function(symbols: Symbols, symbol: u32, name: u32, is_negative
     term.kind is .Function && term.name == name && term.arity == arity && term.is_negative == is_negative
 }
 
+/// Whether the symbol is this function of these arguments.
+@inline(always)
+pub fn Symbols.is_application(symbols: Symbols, symbol: u32, name: u32, arguments: [u32]) -> bool {
+    if !is_term(symbol) { return false }
+    let term = symbols.term(symbol)
+    if !(term.kind is .Function) || term.name != name || term.is_negative { return false }
+    term.arity.to_u64() == arguments.len() && same_words(symbols.arguments, term.start.to_u64(), arguments)
+}
+
 @inline(always)
 pub fn Symbols.arguments_of(symbols: Symbols, symbol: u32) -> [u32] from { symbols } {
     let term = symbols.term(symbol)
@@ -234,9 +254,15 @@ pub fn Symbols.negated(mut symbols: Symbols, symbol: u32) -> u32 {
 }
 
 /// Below 0, 0 or above 0. The order of the language: `DESIGN.md` §1.
+@inline(always)
 pub fn Symbols.compare(symbols: Symbols, left: u32, right: u32) -> i32 {
     if left == right { return 0 }
     if is_small_number(left) && is_small_number(right) { return if left.to_i32() < right.to_i32() { -1 } else { 1 } }
+    symbols.compare_terms(left, right)
+}
+
+@inline(never)
+priv fn Symbols.compare_terms(symbols: Symbols, left: u32, right: u32) -> i32 {
     let pending: Vec<(u32, u32)> = [(left, right)]
     while pending.try_pop() is .Some((a, b)) {
         if a == b { continue }
@@ -284,63 +310,4 @@ priv fn Symbols.order_class(symbols: Symbols, symbol: u32) -> u32 {
         .String => 4
         .Supremum => 7
     }
-}
-
-@derive(Copy)
-priv enum Piece { Symbol(u32), Byte(u8) }
-
-/// As a program would write it.
-pub fn Symbols.push(symbols: Symbols, symbol: u32, mut out: std.bytes.Bytes) {
-    let pending: Vec<Piece> = [.Symbol(symbol)]
-    while pending.try_pop() is .Some(piece) {
-        match piece {
-            .Byte(byte) => out.push_byte(byte)
-            .Symbol(next) => symbols.push_head(next, mut out, mut pending)
-        }
-    }
-}
-
-priv fn Symbols.push_head(symbols: Symbols, symbol: u32, mut out: std.bytes.Bytes, mut pending: Vec<Piece>) {
-    if symbols.number_of(symbol) is .Some(number) {
-        out.push_i64(number.to_i64())
-        return
-    }
-    let term = symbols.term(symbol)
-    match term.kind {
-        .Infimum => out.push_str("#inf")
-        .Supremum => out.push_str("#sup")
-        .Number => assert false
-        .String => push_quoted(mut out, symbols.texts.bytes_of(term.name))
-        .Function => {
-            if term.is_negative { out.push_byte('-') }
-            out.push_bytes(symbols.texts.bytes_of(term.name))
-            if term.arity == 0 && term.name != NO_NAME { return }
-            out.push_byte('(')
-            pending.push(.Byte(')'))
-            // `(a,)` is not `a`.
-            if term.arity == 1 && term.name == NO_NAME { pending.push(.Byte(',')) }
-            push_arguments(mut pending, symbols.arguments_of(symbol))
-        }
-    }
-}
-
-priv fn push_arguments(mut pending: Vec<Piece>, arguments: [u32]) {
-    for index in 0..arguments.len() {
-        let at = arguments.len() - 1 - index
-        pending.push(.Symbol(arguments[at]))
-        if at > 0 { pending.push(.Byte(',')) }
-    }
-}
-
-priv fn push_quoted(mut out: std.bytes.Bytes, text: [u8]) {
-    out.push_byte('"')
-    for byte in text {
-        match byte {
-            '\n' => out.push_str("\\n")
-            '\\' => out.push_str("\\\\")
-            '"' => out.push_str("\\\"")
-            _ => out.push_byte(byte)
-        }
-    }
-    out.push_byte('"')
 }

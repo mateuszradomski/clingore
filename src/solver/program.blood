@@ -175,10 +175,10 @@ pub fn Search.define_conjunction(mut search: Search, all: u32, literals: [u32]) 
 }
 
 /// Whether the output is shown in the current answer.
-pub fn Program.is_shown(program: Program, search: Search, output: u64) -> bool {
+pub fn Program.is_shown(program: Program, derived: Derived, search: Search, output: u64) -> bool {
     let condition = program.conditions[output]
     for index in condition.start..condition.end {
-        if !search.is_true(program.condition_literals[index.to_u64()]) { return false }
+        if !derived.holds(search, program.condition_literals[index.to_u64()]) { return false }
     }
     true
 }

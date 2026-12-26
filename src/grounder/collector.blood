@@ -50,8 +50,11 @@ pub fn Collector.key(collector: Collector, entry: u32) -> [u32] from { collector
 pub fn Collector.is_certain(collector: Collector, entry: u32) -> bool { collector.entries[entry.to_u64()].is_certain }
 
 /// The entry with this key, or `NOTHING`.
-pub fn Collector.find(collector: Collector, key: [u32]) -> u32 {
-    collector.slots.find(hash_words(0, key), { index =>
+pub fn Collector.find(collector: Collector, key: [u32]) -> u32 { collector.find_hashed(key, hash_words(0, key)) }
+
+@inline(always)
+priv fn Collector.find_hashed(collector: Collector, key: [u32], hash: u32) -> u32 {
+    collector.slots.find(hash, { index =>
         let entry = collector.entries[index.to_u64()]
         (entry.end - entry.start).to_u64() == key.len() && same_words(collector.words, entry.start.to_u64(), key)
     })
@@ -59,13 +62,14 @@ pub fn Collector.find(collector: Collector, key: [u32]) -> u32 {
 
 /// The entry with this key. A new one has the next number.
 pub fn Collector.entry(mut collector: Collector, key: [u32]) -> u32 {
-    let known = collector.find(key)
+    let hash = hash_words(0, key)
+    let known = collector.find_hashed(key, hash)
     if known != NOTHING { return known }
     let index = collector.len()
     let start = collector.words.len().to_u32()
     for word in key { collector.words.push(word) }
     collector.entries.push(Entry { start, end: collector.words.len().to_u32() })
-    collector.slots.insert(hash_words(0, key), index)
+    collector.slots.insert(hash, index)
     index
 }
 
@@ -92,6 +96,11 @@ pub fn Collector.literal(
 ) -> u32 {
     let found = collector.entries[entry.to_u64()]
     if found.is_certain { return NO_LITERAL }
+    if found.condition != NOTHING {
+        // Most tuples are there for one reason.
+        let only = collector.conditions[found.condition.to_u64()]
+        if only.next == NOTHING && only.end - only.start == 1 { return collector.literals[only.start.to_u64()] }
+    }
     let ways: Vec<u32> = []
     let next = found.condition
     while next != NOTHING {

@@ -4,6 +4,7 @@ namespace clingore.grounder
 /// A variable that nothing binds could be anything.
 pub fn check_safety(mut ground: Ground, rule: NormalRule) {
     let planner = RulePlanner.new(ground.program, rule)
+    planner.is_check = true
     let _ = planner.plan(mut ground.program, mut ground.relations, rule, PlanRequest.whole(rule, 0))
     if planner.unsafe_variables.len() == 0 { return }
     let names: Vec<str> = []

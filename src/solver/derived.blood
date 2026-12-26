@@ -1,0 +1,403 @@
+/// Atoms that nothing depends on: no constraint, no choice, no cost, no rule for an atom that matters. The search need not
+/// know them, because their rules say what they are in each answer. In programs that define atoms only to show them, or
+/// only to exclude some of them, these are most of all rules.
+///
+/// Of others all that matters is that they are not false when a rule derives them: constraints exclude them, but nothing asks
+/// for them. These *upper* atoms stay in the search, which only knows one direction of their rules and may take more of
+/// them for true than there are. Answers show them by their rules, too.
+///
+/// Only for a program that is complete: a later step could make them matter.
+namespace clingore.solver
+
+/// Literals from here on are of derived atoms: twice the place in `Derived.atoms`. All of the search are smaller.
+pub const DERIVED_LITERAL: u32 = 1 << 30
+
+@derive(Copy)
+priv struct DerivedBody {
+    /// Of `literals`.
+    literals: Span
+    /// What the weights have to reach, or `None` if all literals have to hold.
+    bound: Option<i64>
+}
+
+pub struct Derived {
+    /// In the order of `atoms`, for the last answer.
+    pub values: Vec<bool>
+    /// Ranges of `bodies`. An atom comes after those that it depends on, but the first ones, upper atoms, may depend on each
+    /// other in any way.
+    atoms: Vec<Span>
+    bodies: Vec<DerivedBody>
+    literals: Vec<u32>
+    weights: Vec<u32>
+    upper_count: u64
+    /// An output shows one, so the values are of interest.
+    pub is_shown: bool
+    /// The values are those of an answer.
+    has_values: bool
+    changes: Changes
+}
+
+pub fn Derived.new() -> Derived {
+    Derived { values: [], atoms: [], bodies: [], literals: [], weights: [], upper_count: 0, is_shown: false, has_values: false, changes: Changes.new() }
+}
+
+/// What a search, the only one, has to know beside the rules.
+@derive(Copy)
+pub struct Purpose {
+    /// The literals of outputs take part in the search.
+    needs_outputs: bool
+    /// No matter if the search finds an answer twice, with different upper atoms.
+    allows_copies: bool
+}
+
+pub fn Purpose.of(options: Options, step: clingore.program.Step) -> Purpose {
+    let is_plain = options.enumeration is .Answers && options.projection is .None
+    // Each answer is better than the one before.
+    let improves = step.objectives.len() > 0 && options.optimization is .Optimum
+    Purpose {
+        needs_outputs: !(options.enumeration is .Answers) || options.projection is .Outputs
+        allows_copies: !is_plain || improves || options.answers_max == 1
+    }
+}
+
+priv const NO_RULE: u32 = std.u32.MAX
+
+/// The search for such atoms.
+pub struct Unneeded {
+    /// By atom: how often something needs it.
+    uses: Vec<u32>
+    /// By atom, and by rule: the rules that have only this atom in the head, as a chain.
+    first_rules: Vec<u32>
+    next_rules: Vec<u32>
+    /// Those found. None is needed by a later one.
+    atoms: Vec<u32>
+    uppers: Vec<u32>
+}
+
+/// Finds them and marks their rules as dead.
+pub fn Unneeded.find(mut truths: Truths, step: clingore.program.Step, purpose: Purpose) -> Unneeded {
+    let count = truths.values.len()
+    let unneeded = Unneeded {
+        uses: Vec.filled(count, 0u32), first_rules: Vec.filled(count, NO_RULE)
+        next_rules: Vec.filled(step.rules.len(), NO_RULE), atoms: [], uppers: []
+    }
+    unneeded.count_directives(step, purpose)
+    let is_exact: Vec<bool> = Vec.filled(count, false)
+    for atom in 0..count { is_exact[atom] = unneeded.uses[atom] > 0 }
+    unneeded.count_rules(truths, step)
+    for atom in 1..count {
+        if unneeded.uses[atom] > 0 || unneeded.first_rules[atom] == NO_RULE { continue }
+        if truths.values[atom] == OPEN && !truths.is_free[atom] { unneeded.atoms.push(atom.to_u32()) }
+    }
+    let next: u64 = 0
+    while next < unneeded.atoms.len() {
+        unneeded.drop_atom(mut truths, step, unneeded.atoms[next])
+        next += 1
+    }
+    if purpose.allows_copies { unneeded.find_uppers(mut truths, step, mut is_exact) }
+    unneeded
+}
+
+/// Those that only constraints, and rules for other upper atoms, have in their bodies, without `not`.
+priv fn Unneeded.find_uppers(
+    mut unneeded: Unneeded, mut truths: Truths, step: clingore.program.Step, mut is_exact: Vec<bool>,
+) {
+    let pending: Vec<u32> = []
+    for atom in 1..is_exact.len() {
+        if is_exact[atom] { pending.push(atom.to_u32()) }
+    }
+    for index in 0..step.rules.len() {
+        if truths.is_dead[index] { continue }
+        let rule = step.rules[index]
+        let heads = step.atoms_of(rule.head)
+        let is_upward = rule.kind is .Disjunction && heads.len() < 2
+        if !is_upward {
+            for atom in heads { mark_atom(atom, mut is_exact, mut pending) }
+        }
+        mark_body(step, rule.body, is_upward, mut is_exact, mut pending)
+    }
+    while pending.try_pop() is .Some(atom) {
+        let index = unneeded.first_rules[atom.to_u64()]
+        while index != NO_RULE {
+            mark_body(step, step.rules[index.to_u64()].body, false, mut is_exact, mut pending)
+            index = unneeded.next_rules[index.to_u64()]
+        }
+    }
+    for atom in 1..is_exact.len() {
+        if is_exact[atom] || truths.is_free[atom] || truths.values[atom] != OPEN { continue }
+        if unneeded.first_rules[atom] == NO_RULE { continue }
+        unneeded.uppers.push(atom.to_u32())
+        truths.is_upper[atom] = !unneeded.is_same_as_literal(truths, step, atom)
+    }
+}
+
+/// Whether the atom has one rule with one literal. Then it needs no variable of its own.
+priv fn Unneeded.is_same_as_literal(unneeded: Unneeded, truths: Truths, step: clingore.program.Step, atom: u64) -> bool {
+    let index = unneeded.first_rules[atom].to_u64()
+    if unneeded.next_rules[index] != NO_RULE { return false }
+    let .Every(range) = step.rules[index].body else { return false }
+    let open_count: u64 = 0
+    for literal in step.literals_of(range) {
+        if truths.of(literal) == OPEN { open_count += 1 }
+    }
+    open_count == 1
+}
+
+priv fn mark_atom(atom: u32, mut is_exact: [bool], mut pending: Vec<u32>) {
+    if is_exact[atom.to_u64()] { return }
+    is_exact[atom.to_u64()] = true
+    pending.push(atom)
+}
+
+/// The atoms of the body, or only those behind `not`.
+priv fn mark_body(
+    step: clingore.program.Step, body: clingore.program.Body, only_negative: bool, mut is_exact: [bool], mut pending: Vec<u32>,
+) {
+    match body {
+        .Every(range) => {
+            for literal in step.literals_of(range) {
+                if !only_negative || literal.is_negative() { mark_atom(literal.atom(), mut is_exact, mut pending) }
+            }
+        }
+        .AtLeast { bound, weighted } => {
+            for item in step.weighted_of(weighted) {
+                if !only_negative || item.literal.is_negative() { mark_atom(item.literal.atom(), mut is_exact, mut pending) }
+            }
+        }
+    }
+}
+
+priv fn Unneeded.count_rules(mut unneeded: Unneeded, truths: Truths, step: clingore.program.Step) {
+    for index in 0..step.rules.len() {
+        if truths.is_dead[index] { continue }
+        let rule = step.rules[index]
+        let heads = step.atoms_of(rule.head)
+        if rule.kind is .Disjunction && heads.len() == 1 {
+            let atom = heads[0].to_u64()
+            unneeded.next_rules[index] = unneeded.first_rules[atom]
+            unneeded.first_rules[atom] = index.to_u32()
+        } else {
+            for atom in heads { unneeded.uses[atom.to_u64()] += 1 }
+        }
+        match rule.body {
+            .Every(range) => for literal in step.literals_of(range) { unneeded.uses[literal.atom().to_u64()] += 1 }
+            .AtLeast { bound, weighted } => {
+                for item in step.weighted_of(weighted) { unneeded.uses[item.literal.atom().to_u64()] += 1 }
+            }
+        }
+    }
+}
+
+/// What the search has to know for other reasons than rules.
+priv fn Unneeded.count_directives(mut unneeded: Unneeded, step: clingore.program.Step, purpose: Purpose) {
+    for objective in step.objectives {
+        for item in step.weighted_of(objective.weighted) { unneeded.uses[item.literal.atom().to_u64()] += 1 }
+    }
+    for atom in step.projected { unneeded.uses[atom.to_u64()] += 1 }
+    for literal in step.assumptions { unneeded.uses[literal.atom().to_u64()] += 1 }
+    for external in step.externals { unneeded.uses[external.atom.to_u64()] += 1 }
+    for theory_atom in step.theory.atoms { unneeded.uses[theory_atom.atom.to_u64()] += 1 }
+    for edge in step.edges {
+        for literal in step.literals_of(edge.condition) { unneeded.uses[literal.atom().to_u64()] += 1 }
+    }
+    for heuristic in step.heuristics {
+        unneeded.uses[heuristic.atom.to_u64()] += 1
+        for literal in step.literals_of(heuristic.condition) { unneeded.uses[literal.atom().to_u64()] += 1 }
+    }
+    if !purpose.needs_outputs { return }
+    for output in step.outputs {
+        for literal in step.literals_of(output.condition) { unneeded.uses[literal.atom().to_u64()] += 1 }
+    }
+}
+
+/// Its rules do not need their bodies any more, which may leave other atoms without a use.
+priv fn Unneeded.drop_atom(mut unneeded: Unneeded, mut truths: Truths, step: clingore.program.Step, atom: u32) {
+    // Its value is known from elsewhere, for whoever resolves the literals.
+    truths.is_free[atom.to_u64()] = true
+    let index = unneeded.first_rules[atom.to_u64()]
+    while index != NO_RULE {
+        assert !truths.is_dead[index.to_u64()]
+        truths.is_dead[index.to_u64()] = true
+        match step.rules[index.to_u64()].body {
+            .Every(range) => for literal in step.literals_of(range) { unneeded.release(truths, literal.atom()) }
+            .AtLeast { bound, weighted } => {
+                for item in step.weighted_of(weighted) { unneeded.release(truths, item.literal.atom()) }
+            }
+        }
+        index = unneeded.next_rules[index.to_u64()]
+    }
+}
+
+priv fn Unneeded.release(mut unneeded: Unneeded, truths: Truths, atom: u32) {
+    let place = atom.to_u64()
+    assert unneeded.uses[place] > 0
+    unneeded.uses[place] -= 1
+    if unneeded.uses[place] > 0 || unneeded.first_rules[place] == NO_RULE { return }
+    if truths.values[place] == OPEN && !truths.is_free[place] { unneeded.atoms.push(atom) }
+}
+
+/// Gives the atoms their literals, before those of the search are known. Upper atoms come first, but the search needs them:
+/// `collect` names them.
+pub fn Unneeded.name_atoms(unneeded: Unneeded, mut program: Program) {
+    let count = unneeded.uppers.len() + unneeded.atoms.len()
+    assert count < (DERIVED_LITERAL / 4).to_u64()
+    for index in 0..unneeded.atoms.len() {
+        let place = count - 1 - index
+        assert program.literals[unneeded.atoms[index].to_u64()] == NO_LITERAL
+        program.literals[unneeded.atoms[index].to_u64()] = DERIVED_LITERAL + place.to_u32() * 2
+    }
+}
+
+/// Copies the rules that outputs depend on, with the literals that atoms have got in the meantime. From now on
+/// upper atoms are what their rules say.
+pub fn Unneeded.collect(unneeded: Unneeded, mut program: Program, step: clingore.program.Step) -> Derived {
+    for index in 0..unneeded.uppers.len() {
+        program.literals[unneeded.uppers[index].to_u64()] = DERIVED_LITERAL + index.to_u32() * 2
+    }
+    let derived = Derived.new()
+    derived.upper_count = unneeded.uppers.len()
+    for output in step.outputs {
+        for literal in step.literals_of(output.condition) {
+            derived.is_shown = derived.is_shown || program.literal(literal) >= DERIVED_LITERAL
+        }
+    }
+    if !derived.is_shown { return derived }
+    let is_relevant = unneeded.find_relevant(program, step)
+    for atom in unneeded.uppers { unneeded.copy_rules(mut derived, program, step, atom, is_relevant) }
+    for back in 1..unneeded.atoms.len() + 1 {
+        unneeded.copy_rules(mut derived, program, step, unneeded.atoms[unneeded.atoms.len() - back], is_relevant)
+    }
+    derived
+}
+
+/// By atom: whether an output depends on it, directly or through the rules of derived atoms.
+priv fn Unneeded.find_relevant(unneeded: Unneeded, program: Program, step: clingore.program.Step) -> Vec<bool> {
+    let is_relevant: Vec<bool> = Vec.filled(unneeded.uses.len(), false)
+    let pending: Vec<u32> = []
+    for output in step.outputs {
+        for literal in step.literals_of(output.condition) { mark_atom(literal.atom(), mut is_relevant, mut pending) }
+    }
+    while pending.try_pop() is .Some(atom) {
+        if program.literals[atom.to_u64()] < DERIVED_LITERAL || program.literals[atom.to_u64()] == NO_LITERAL { continue }
+        let index = unneeded.first_rules[atom.to_u64()]
+        while index != NO_RULE {
+            mark_body(step, step.rules[index.to_u64()].body, false, mut is_relevant, mut pending)
+            index = unneeded.next_rules[index.to_u64()]
+        }
+    }
+    is_relevant
+}
+
+priv fn Unneeded.copy_rules(
+    unneeded: Unneeded, mut derived: Derived, program: Program, step: clingore.program.Step, atom: u32
+    is_relevant: [bool],
+) {
+    assert program.literals[atom.to_u64()] == DERIVED_LITERAL + derived.atoms.len().to_u32() * 2
+    let start = derived.bodies.len().to_u32()
+    // One without rules counts as false, but nobody asks.
+    let index = if is_relevant[atom.to_u64()] { unneeded.first_rules[atom.to_u64()] } else { NO_RULE }
+    while index != NO_RULE {
+        derived.add_body(program, step, step.rules[index.to_u64()].body)
+        index = unneeded.next_rules[index.to_u64()]
+    }
+    derived.atoms.push(Span { start, end: derived.bodies.len().to_u32() })
+    derived.values.push(false)
+}
+
+priv fn Derived.add_body(
+    mut derived: Derived, program: Program, step: clingore.program.Step, body: clingore.program.Body,
+) {
+    let start = derived.literals.len().to_u32()
+    let reached: Option<i64> = .None
+    match body {
+        .Every(range) => {
+            for literal in step.literals_of(range) {
+                derived.literals.push(program.literal(literal))
+                derived.weights.push(1)
+            }
+        }
+        .AtLeast { bound, weighted } => {
+            reached = .Some(bound)
+            for item in step.weighted_of(weighted) {
+                derived.literals.push(program.literal(item.literal))
+                derived.weights.push(item.weight.to_u32())
+            }
+        }
+    }
+    derived.bodies.push(DerivedBody { literals: Span { start, end: derived.literals.len().to_u32() }, bound: reached })
+}
+
+/// For an answer on which the search stands.
+pub fn Derived.evaluate(mut derived: Derived, search: Search) {
+    if derived.changes.is_ready() { return derived.update(search) }
+    derived.evaluate_uppers(search)
+    for index in derived.upper_count..derived.atoms.len() { derived.values[index] = derived.is_derived(search, index) }
+    // Most searches end with their first answer.
+    if derived.has_values { derived.changes = Changes.build(derived, search) }
+    derived.has_values = true
+}
+
+/// The least that the rules of upper atoms derive. Each pass but the last one adds an atom.
+priv fn Derived.evaluate_uppers(mut derived: Derived, search: Search) {
+    for index in 0..derived.upper_count { derived.values[index] = false }
+    let is_changed = derived.upper_count > 0
+    while is_changed {
+        is_changed = false
+        for index in 0..derived.upper_count {
+            if derived.values[index] || !derived.is_derived(search, index) { continue }
+            derived.values[index] = true
+            is_changed = true
+        }
+    }
+}
+
+/// The same as `evaluate`, from the values of the last answer.
+priv fn Derived.update(mut derived: Derived, search: Search) {
+    derived.changes.note_inputs(search)
+    let had_values: Vec<bool> = []
+    for index in 0..derived.upper_count { had_values.push(derived.values[index]) }
+    derived.evaluate_uppers(search)
+    for index in 0..derived.upper_count {
+        if derived.values[index] != had_values[index] { derived.changes.note(index) }
+    }
+    for index in derived.upper_count..derived.atoms.len() {
+        if !derived.changes.take_stale(index) { continue }
+        let value = derived.is_derived(search, index)
+        if value == derived.values[index] { continue }
+        derived.values[index] = value
+        derived.changes.note(index)
+    }
+}
+
+/// Whether one of its bodies holds.
+priv fn Derived.is_derived(derived: Derived, search: Search, index: u64) -> bool {
+    let bodies = derived.atoms[index]
+    for body in bodies.start..bodies.end {
+        if derived.body_holds(search, derived.bodies[body.to_u64()], std.num.max(index, derived.upper_count)) { return true }
+    }
+    false
+}
+
+/// `known` atoms have a value to look at.
+priv fn Derived.body_holds(derived: Derived, search: Search, body: DerivedBody, known: u64) -> bool {
+    let sum: i64 = 0
+    for index in body.literals.start..body.literals.end {
+        let literal = derived.literals[index.to_u64()]
+        assert literal < DERIVED_LITERAL + known.to_u32() * 2
+        if derived.holds(search, literal) {
+            sum += derived.weights[index.to_u64()].to_i64()
+        } else if body.bound is .None {
+            return false
+        }
+    }
+    let .Some(bound) = body.bound else { return true }
+    sum >= bound
+}
+
+/// Whether a literal of the search or of a derived atom holds.
+@inline
+pub fn Derived.holds(derived: Derived, search: Search, literal: u32) -> bool {
+    assert literal != NO_LITERAL
+    if literal < DERIVED_LITERAL { return search.is_true(literal) }
+    derived.values[((literal - DERIVED_LITERAL) >> 1).to_u64()] == (literal & 1 == 0)
+}

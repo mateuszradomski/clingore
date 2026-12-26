@@ -1,0 +1,80 @@
+/// Terms as a program would write them. An answer can have millions, so this allocates nothing for terms of usual depth.
+namespace clingore.grounder
+
+/// The arguments that are still to come of a term whose text has begun.
+@derive(Copy)
+priv struct OpenTerm {
+    /// Of `Symbols.arguments`, like the others.
+    start: u32 = 0
+    next: u32 = 0
+    end: u32 = 0
+    /// `(a,)` is not `a`.
+    is_single_tuple: bool = false
+}
+
+priv const DEPTH_USUAL: u64 = 8
+
+pub fn Symbols.push(symbols: Symbols, symbol: u32, mut out: std.bytes.Bytes) {
+    let outer: [OpenTerm; 8] = [OpenTerm {}; 8]
+    let deep: Vec<OpenTerm> = []
+    let depth: u64 = 0
+    let next = symbol
+    while true {
+        if symbols.push_head(next, mut out) is .Some(opened) {
+            if depth < DEPTH_USUAL { outer[depth] = opened } else { deep.push(opened) }
+            depth += 1
+        }
+        while true {
+            if depth == 0 { return }
+            let open = if depth <= DEPTH_USUAL { outer[depth - 1] } else { deep[depth - 1 - DEPTH_USUAL] }
+            if open.next < open.end {
+                if open.next > open.start { out.push_byte(',') }
+                next = symbols.arguments[open.next.to_u64()]
+                open.next += 1
+                if depth <= DEPTH_USUAL { outer[depth - 1] = open } else { deep[depth - 1 - DEPTH_USUAL] = open }
+                break
+            }
+            if open.is_single_tuple { out.push_byte(',') }
+            out.push_byte(')')
+            depth -= 1
+            if depth >= DEPTH_USUAL { deep.truncate(depth - DEPTH_USUAL) }
+        }
+    }
+}
+
+/// Everything up to the arguments, which are still to come.
+@inline(always)
+priv fn Symbols.push_head(symbols: Symbols, symbol: u32, mut out: std.bytes.Bytes) -> Option<OpenTerm> {
+    if is_small_number(symbol) {
+        out.push_i64(symbol.to_i32().to_i64())
+        return .None
+    }
+    let term = symbols.term(symbol)
+    match term.kind {
+        .Infimum => out.push_str("#inf")
+        .Supremum => out.push_str("#sup")
+        .Number => out.push_i64(term.name.to_i32().to_i64())
+        .String => {
+            let text = symbols.texts.bytes_of(term.name)
+            out.push_byte('"')
+            if symbols.texts.is_plain(term.name) { out.push_bytes(text) } else { push_escaped(mut out, text) }
+            out.push_byte('"')
+        }
+        .Function => {
+            if term.is_negative { out.push_byte('-') }
+            out.push_bytes(symbols.texts.bytes_of(term.name))
+            if term.arity == 0 && term.name != NO_NAME { return .None }
+            out.push_byte('(')
+            let is_single_tuple = term.arity == 1 && term.name == NO_NAME
+            return .Some(OpenTerm { start: term.start, next: term.start, end: term.start + term.arity, is_single_tuple })
+        }
+    }
+    .None
+}
+
+priv fn push_escaped(mut out: std.bytes.Bytes, text: [u8]) {
+    for byte in text {
+        if has_escape(byte) { out.push_byte('\\') }
+        out.push_byte(if byte == '\n' { 'n' } else { byte })
+    }
+}

@@ -1,0 +1,37 @@
+/// The longest assignment without a conflict since the phases were set anew. Decisions lead back to it:
+/// an answer is more likely near to what almost was one than near to where the search has been last (Biere & Fleury 2020).
+namespace clingore.solver
+
+pub struct Target {
+    /// By variable, though maybe shorter: its literal in that assignment, or `NO_LITERAL`.
+    literals: Vec<u32>
+    /// Of the trail then.
+    length: u64
+}
+
+pub fn Target.new() -> Target { Target { literals: [], length: 0 } }
+
+pub fn Target.clear(mut target: Target) {
+    target.literals.clear()
+    target.length = 0
+}
+
+/// After a conflict on `level`. Everything below it was without one.
+pub fn Target.note(mut target: Target, search: Search, level: u32) {
+    assert level > 0
+    let length = search.level_starts[level.to_u64() - 1].to_u64()
+    if length <= target.length { return }
+    target.length = length
+    while target.literals.len() < search.variable_count() { target.literals.push(NO_LITERAL) }
+    for index in 0..length {
+        let literal = search.trail[index]
+        target.literals[(literal >> 1).to_u64()] = literal
+    }
+}
+
+@inline
+pub fn Target.phase(target: Target, variable: u32, saved: u32) -> u32 {
+    if variable.to_u64() >= target.literals.len() { return saved }
+    let literal = target.literals[variable.to_u64()]
+    if literal == NO_LITERAL { saved } else { literal }
+}

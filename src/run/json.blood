@@ -91,21 +91,20 @@ fn JsonWriter.header(mut json: JsonWriter, mut out: std.bytes.Bytes, inputs: [st
     json.open(mut out, '[')
 }
 
-fn JsonWriter.answer(mut json: JsonWriter, mut out: std.bytes.Bytes, answer: Answer, shown: Shown) {
+fn JsonWriter.begin_answer(mut json: JsonWriter, mut out: std.bytes.Bytes, answer: Answer) {
     json.begin_item(mut out)
     json.open(mut out, '{')
     json.seconds(mut out, "Time", answer.time_ns)
-    if shown.has_values {
-        json.name(mut out, "Value")
-        json.open(mut out, '[')
-        json.begin_item(mut out)
-        for index in 0..answer.values.len() {
-            if index > 0 { out.push_str(", ") }
-            std.json.push_str_bytes(mut out, answer.values.text(index))
-        }
-        json.close(mut out, ']')
-    }
-    if shown.has_costs {
+}
+
+fn JsonWriter.begin_values(mut json: JsonWriter, mut out: std.bytes.Bytes) {
+    json.name(mut out, "Value")
+    json.open(mut out, '[')
+    json.begin_item(mut out)
+}
+
+fn JsonWriter.end_answer(mut json: JsonWriter, mut out: std.bytes.Bytes, answer: Answer, has_costs: bool) {
+    if has_costs {
         if answer.consequences is .Some(consequences) { json.consequences(mut out, consequences) }
         if answer.costs.len() > 0 { json.costs(mut out, answer.costs) }
     }

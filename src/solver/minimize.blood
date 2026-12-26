@@ -9,8 +9,17 @@ pub struct Frame {
     variable: u32
     next: u64
     end: u64
-    /// The reason is in `Analysis.reasons`, not in the arena.
-    is_collected: bool
+    source: ReasonSource
+}
+
+/// Where a frame reads the literals of the reason.
+@derive(Copy, Eq)
+priv enum ReasonSource {
+    Arena
+    /// `Analysis.reasons`.
+    Collected
+    /// There is only one, and it is `next` itself.
+    Lone
 }
 
 /// By level: whether the clause has literals of it, and the first of them on the trail.
@@ -69,7 +78,11 @@ priv fn Search.is_redundant(mut search: Search, variable: u32) -> bool {
             search.analysis.frames.truncate(top)
             continue
         }
-        let literal = if frame.is_collected { search.analysis.reasons[frame.next] } else { search.arena[frame.next] }
+        let literal = match frame.source {
+            .Arena => search.arena[frame.next]
+            .Collected => search.analysis.reasons[frame.next]
+            .Lone => frame.next.to_u32()
+        }
         search.analysis.frames[top].next = frame.next + 1
         let other = literal >> 1
         let mark = search.analysis.marks[other.to_u64()]
@@ -77,13 +90,19 @@ priv fn Search.is_redundant(mut search: Search, variable: u32) -> bool {
         let cause = search.causes[other.to_u64()]
         if cause.level == 0 { continue }
         if mark == MARK_NEEDED || search.is_hopeless(cause) {
-            for needed in search.analysis.frames.clone() { search.mark(needed.variable, MARK_NEEDED) }
+            for index in 0..search.analysis.frames.len() { search.mark(search.analysis.frames[index].variable, MARK_NEEDED) }
             search.analysis.frames.clear()
             return false
         }
         search.enter(other)
     }
     true
+}
+
+/// Whether the variable is one of the clause, or follows from it.
+pub fn Search.follows(mut search: Search, variable: u32) -> bool {
+    let mark = search.analysis.marks[variable.to_u64()]
+    if mark == MARK_NONE { search.is_redundant(variable) } else { mark != MARK_NEEDED }
 }
 
 /// Literals of the clause keep the mark they have.
@@ -99,12 +118,17 @@ priv fn Search.enter(mut search: Search, variable: u32) {
     if reason & REASON_TAG == REASON_CLAUSE {
         let start = reason.to_u64() + HEADER_WORDS
         let end = start + search.clause_size(reason)
-        search.analysis.frames.push(Frame { variable, next: start, end, is_collected: false })
+        search.analysis.frames.push(Frame { variable, next: start, end, source: .Arena })
+        return
+    }
+    if reason & REASON_TAG == REASON_BINARY {
+        let only = (reason & ~REASON_TAG).to_u64()
+        search.analysis.frames.push(Frame { variable, next: only, end: only + 1, source: .Lone })
         return
     }
     let start = search.analysis.reasons.len()
     search.explain(if search.is_true(variable * 2) { variable * 2 } else { variable * 2 + 1 })
     push_all(mut search.analysis.reasons, search.analysis.reason)
     let end = search.analysis.reasons.len()
-    search.analysis.frames.push(Frame { variable, next: start, end, is_collected: true })
+    search.analysis.frames.push(Frame { variable, next: start, end, source: .Collected })
 }

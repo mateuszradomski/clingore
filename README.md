@@ -407,18 +407,20 @@ How this is checked: against clingo as a black box, by sets of answers and never
 | 1,417 small programs, all answers | 1,410; 7 have scripts | 0 |
 | 1,500 public programs kept apart while writing it, all answers; one bug that they showed is fixed | 1,338; 158 have scripts or take clingo too long | 1, where clingo is wrong; 3 were not done after 2 s |
 
-Size and speed, against a release build of clingo 5.8.0 without scripts, on a Ryzen 5 5600H. Times are by the clock, and both
-use one thread:
+Size and speed, against a release build of clingo 5.8.0 without scripts, on a Ryzen 5 5600H. Times are processor
+time on one core:
 
 | | clingo | clingore |
 | --- | --- | --- |
-| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 1.71 MB, linter and formatter included |
-| Compressed with gzip | 1.83 MB; 2.23 MB | 0.89 MB |
+| Binary, stripped | 4.42 MB, and the C++ runtime; 5.54 MB with it linked in | 1.78 MB, linter and formatter included |
+| Compressed with gzip | 1.83 MB; 2.23 MB | 0.93 MB |
 | A program with one fact | 2.0 ms | 1.2 ms |
-| 23 public programs that take clingo 0.25 to 3 s | 27.8 s | 12.1 s |
-| Times as fast, geometric mean | | 2.6 |
+| 23 public programs that take clingo 0.25 to 3 s | 31.3 s | 5.6 s |
+| Times as fast, geometric mean | | 8.3 |
+| 55 others, from 17 repositories, that nobody tuned for: times as fast, each repository counted once | | 3.7 |
 
-A single program is between 0.8 and 12 times as fast. Memory is the same in the mean, and at most 2.3 times that of clingo.
+Not every program is faster: of the 55 two are slower, one of them (a pigeonhole proof) by five times, and times of hard searches depend on
+luck. Memory is two thirds of what clingo takes in the mean, and at most 1.9 times as much.
 
 ## Speed of the formatter and linter
 

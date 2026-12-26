@@ -175,7 +175,7 @@ priv fn GraphBuilder.add_needs(
         let atom = if is_inside { builder.numbers[literal.atom().to_u64()] } else { OUTSIDE }
         if is_sum {
             founded.terms.push(Term {
-                atom, literal: program.literal(literal), weight: set.weights[index.to_u64()], is_relied_on: false
+                atom, literal: program.literal(literal), weight: set.weight_at(base, index), is_relied_on: false
             })
         } else if is_inside {
             founded.links.push(atom)

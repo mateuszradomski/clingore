@@ -64,10 +64,10 @@ priv fn exchange_watch(mut arena: [u32], start: u64, implied: u32, lost: u32, va
 
 /// False if the list is full.
 @inline
-priv fn give_watch(list: u32, other: u32, reference: u32, mut heads: [ListHead], mut pool: [Watch]) -> bool {
+priv fn give_watch(list: u32, watch: Watch, mut heads: [ListHead], mut pool: [Watch]) -> bool {
     let head = heads[list.to_u64()]
     if head.length == head.capacity { return false }
-    pool[(head.start + head.length).to_u64()] = Watch { other, reference }
+    pool[(head.start + head.length).to_u64()] = watch
     heads[list.to_u64()].length = head.length + 1
     true
 }
@@ -79,15 +79,37 @@ priv fn move_down(mut pool: [Watch], read: u64, write: u64, end: u64) -> u64 {
     write + end - read
 }
 
+/// Makes an open literal true and puts it at the end of the trail.
+@inline(always)
+priv fn set_true(
+    literal: u32, level: u32, reason: u32, mut trail_length: u64, mut values: [u8], mut causes: [Cause], mut trail: [u32],
+) {
+    values[literal.to_u64()] = TRUE
+    values[(literal ^ 1).to_u64()] = FALSE
+    causes[(literal >> 1).to_u64()] = Cause { level, reason, position: trail_length.to_u32() }
+    trail[trail_length] = literal
+    trail_length += 1
+}
+
 /// Goes through the clauses that lose a literal because one on the trail became true, up to its end, which moves on meanwhile.
 @inline(never)
 priv fn visit_watches(
-    level: u32, mut visit: Visit, mut values: [u8], mut causes: [Cause], mut trail: [u32], mut heads: [ListHead]
-    mut pool: [Watch], mut arena: [u32],
+    level: u32, mut visit: Visit, mut values: [u8], mut causes: [Cause], mut trail: [u32], pair_heads: [ListHead]
+    pair_pool: [u32], mut heads: [ListHead], mut pool: [Watch], mut arena: [u32],
 ) -> VisitEnd {
     assert values.len() == heads.len()
+    assert values.len() == pair_heads.len()
     while visit.head < visit.trail_length {
         let trigger = trail[visit.head]
+        if visit.read == 0 {
+            let head = pair_heads[trigger.to_u64()]
+            visit.work += head.length.to_u64()
+            let others = pair_pool[head.start.to_u64()..head.start.to_u64() + head.length.to_u64()]
+            if visit_pairs(trigger, others, level, mut visit, mut values, mut causes, mut trail) is .Conflict {
+                visit.head += 1
+                return .Conflict
+            }
+        }
         let head = heads[trigger.to_u64()]
         let start = head.start.to_u64()
         let end = start + head.length.to_u64()
@@ -108,7 +130,29 @@ priv fn visit_watches(
     .Done
 }
 
-/// The list of one literal. Watches that stay move down in it.
+/// The clauses of two literals: all of `others` have to be true.
+@inline(always)
+priv fn visit_pairs(
+    trigger: u32, others: [u32], level: u32, mut visit: Visit, mut values: [u8], mut causes: [Cause], mut trail: [u32],
+) -> VisitEnd {
+    let trail_length = visit.trail_length
+    let outcome: VisitEnd = .Done
+    for other in others {
+        let known = values[other.to_u64()]
+        if known == TRUE { continue }
+        if known == FALSE {
+            visit.reference = BINARY
+            visit.other = other
+            outcome = .Conflict
+            break
+        }
+        set_true(other, level, REASON_BINARY | trigger ^ 1, mut trail_length, mut values, mut causes, mut trail)
+    }
+    visit.trail_length = trail_length
+    outcome
+}
+
+/// The longer clauses in the list of one literal. Watches that stay move down in it.
 @inline(always)
 priv fn visit_list(
     trigger: u32, start: u64, end: u64, level: u32, mut visit: Visit, mut values: [u8], mut causes: [Cause]
@@ -119,48 +163,47 @@ priv fn visit_list(
     let write = start + visit.kept
     let trail_length = visit.trail_length
     let outcome: VisitEnd = .Done
-    while read < end {
-        let watch = pool[read]
+    while true {
+        // Nearly all clauses are done with here.
+        while read < end {
+            let watch = pool[read]
+            if values[watch.other.to_u64()] != TRUE { break }
+            pool[write] = watch
+            read += 1
+            write += 1
+        }
+        if read >= end { break }
+        let reference = pool[read].reference
         read += 1
-        let implied = watch.other
-        let reason = REASON_BINARY | lost
+        let literals = reference.to_u64() + HEADER_WORDS
+        let implied = arena[literals] ^ arena[literals + 1] ^ lost
         let known = values[implied.to_u64()]
-        if known != TRUE && watch.reference != BINARY {
-            let literals = watch.reference.to_u64() + HEADER_WORDS
-            implied = arena[literals] ^ arena[literals + 1] ^ lost
-            reason = watch.reference
-            known = values[implied.to_u64()]
-            if known != TRUE {
-                if exchange_watch(mut arena, literals, implied, lost, values) is .Some(found) {
-                    if values[found.to_u64()] == TRUE {
-                        implied = found
-                        known = TRUE
-                    } else {
-                        if give_watch(found ^ 1, implied, watch.reference, mut heads, mut pool) { continue }
-                        // The exchange took place, so the clause belongs nowhere until the caller adds it there.
-                        visit.full = found ^ 1
-                        visit.other = implied
-                        visit.reference = watch.reference
-                        outcome = .ListFull
-                        break
-                    }
+        if known != TRUE {
+            if exchange_watch(mut arena, literals, implied, lost, values) is .Some(found) {
+                if values[found.to_u64()] == TRUE {
+                    implied = found
+                    known = TRUE
+                } else {
+                    if give_watch(found ^ 1, Watch { other: implied, reference }, mut heads, mut pool) { continue }
+                    // The exchange took place, so the clause belongs nowhere until the caller adds it there.
+                    visit.full = found ^ 1
+                    visit.other = implied
+                    visit.reference = reference
+                    outcome = .ListFull
+                    break
                 }
             }
         }
-        pool[write] = Watch { other: implied, reference: watch.reference }
+        pool[write] = Watch { other: implied, reference }
         write += 1
         if known == TRUE { continue }
         if known == FALSE {
-            visit.reference = watch.reference
+            visit.reference = reference
             visit.other = implied
             outcome = .Conflict
             break
         }
-        values[implied.to_u64()] = TRUE
-        values[(implied ^ 1).to_u64()] = FALSE
-        causes[(implied >> 1).to_u64()] = Cause { level, reason, position: trail_length.to_u32() }
-        trail[trail_length] = implied
-        trail_length += 1
+        set_true(implied, level, reference, mut trail_length, mut values, mut causes, mut trail)
     }
     visit.trail_length = trail_length
     visit.read = read - start
@@ -175,8 +218,8 @@ priv fn Search.visit_clauses(mut search: Search) -> bool {
     let outcome: VisitEnd = .ListFull
     while outcome is .ListFull {
         outcome = visit_watches(
-            level, mut visit, mut search.values, mut search.causes, mut search.trail, mut search.watches.heads
-            mut search.watches.pool, mut search.arena,
+            level, mut visit, mut search.values, mut search.causes, mut search.trail, search.pairs.heads
+            search.pairs.pool, mut search.watches.heads, mut search.watches.pool, mut search.arena,
         )
         if outcome is .ListFull {
             assert visit.full != search.trail[visit.head]

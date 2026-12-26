@@ -1,0 +1,158 @@
+/// The matches of a delayed rule, and which of them have to be looked at again after a round. A set gives the same as before
+/// unless one of its atoms is new. With hundreds of rounds that is so for few matches in each, so they are found from the
+/// new rows, not by asking every match.
+namespace clingore.grounder
+
+pub struct Matches {
+    /// Of each match, the values of all variables.
+    priv values: Vec<u32>
+    priv literals: Vec<u32>
+    priv literal_ends: Vec<u32>
+    priv variable_count: u64
+    priv triggers: Vec<Trigger>
+    /// Set when some part of the rule is not covered by `triggers`, so that every match counts as changed.
+    priv is_unknown: bool = false
+    /// By match, whether it is on the list that `concerned` makes.
+    priv is_listed: Vec<bool>
+}
+
+/// A positive atom of the component that the rule still waits for.
+priv struct Trigger {
+    predicate: u32
+    /// Where a row has values that the match has, too.
+    places: Vec<KeyPlace>
+    /// Of the matches, by the variables with those values. `None` if there are none: then every row concerns every match.
+    index: Option<Index>
+}
+
+pub fn Matches.new(variable_count: u64) -> Matches {
+    Matches { values: [], literals: [], literal_ends: [], variable_count, triggers: [], is_listed: [] }
+}
+
+@inline
+pub fn Matches.len(matches: Matches) -> u64 { matches.literal_ends.len() }
+
+pub fn Matches.add(mut matches: Matches, frame: Frame, literals: Vec<u32>) {
+    for variable in 0..matches.variable_count { matches.values.push(frame.registers[variable]) }
+    for literal in literals { matches.literals.push(literal) }
+    matches.literal_ends.push(matches.literals.len().to_u32())
+    assert matches.values.len() == matches.len() * matches.variable_count
+}
+
+pub fn Matches.values_of(matches: Matches, index: u64) -> [u32] from { matches } {
+    matches.values.view_of()[index * matches.variable_count..(index + 1) * matches.variable_count]
+}
+
+pub fn Matches.literals_of(matches: Matches, index: u64) -> [u32] from { matches } {
+    let start = if index == 0 { 0 } else { matches.literal_ends[index - 1].to_u64() }
+    matches.literals.view_of()[start..matches.literal_ends[index].to_u64()]
+}
+
+/// `waiting` are the goals that the matches do not cover, `bound` the variables that they give a value.
+pub fn Matches.watch(
+    mut matches: Matches, planner: RulePlanner, program: Program, relations: Vec<Relation>, rule: NormalRule, waiting: Vec<u32>,
+    bound: Vec<bool>,
+) {
+    let goals: Vec<Goal> = []
+    for index in waiting {
+        let goal = rule.goals[index.to_u64()]
+        match goal {
+            .Atom { .. } => goals.push(goal.clone())
+            .Aggregate(at) => push_element_goals(mut goals, rule.aggregates[at.to_u64()].elements)
+            .Conditional(at) => {
+                push_goals(mut goals, rule.conditionals[at.to_u64()].condition)
+                for alternative in rule.conditionals[at.to_u64()].alternatives { push_goals(mut goals, alternative) }
+            }
+            .Theory(_) => matches.is_unknown = true
+            _ => ()
+        }
+    }
+    match rule.head {
+        .Choice(aggregate) | .Bounds(aggregate) => push_element_goals(mut goals, aggregate.elements)
+        .Disjunction(disjuncts) => push_element_goals(mut goals, disjunct_elements(disjuncts))
+        .Theory(_) => matches.is_unknown = true
+        _ => ()
+    }
+    let known = Planner.new(rule.variables.len())
+    for variable in 0..bound.len() { known.bound[variable] = bound[variable] && planner.scoping.is_global[variable] }
+    for goal in goals {
+        let .Atom { negation, atom, .. } = goal else { continue }
+        if !(negation is .None) || !relations[atom.predicate.to_u64()].is_current { continue }
+        matches.triggers.push(trigger_of(known, program.codes, atom))
+    }
+}
+
+priv fn push_goals(mut goals: Vec<Goal>, more: Vec<Goal>) {
+    for goal in more { goals.push(goal.clone()) }
+}
+
+priv fn push_element_goals(mut goals: Vec<Goal>, elements: Vec<NormalElement>) {
+    for element in elements { push_goals(mut goals, element.goals) }
+}
+
+/// Only variables count, not terms made of them: more matches than necessary do no harm.
+priv fn trigger_of(known: Planner, codes: Codes, atom: NormalAtom) -> Trigger {
+    let places: Vec<KeyPlace> = []
+    let variables: Vec<KeyPlace> = []
+    for key in known.keys_of(codes, atom) {
+        let .Variable(variable) = codes.top(key.term) else { continue }
+        places.push(key.place.clone())
+        variables.push(KeyPlace { column: variable, steps: [] })
+    }
+    let index: Option<Index> = if variables.len() > 0 { .Some(Index.new(variables)) } else { .None }
+    Trigger { predicate: atom.predicate, places: move places, index: move index }
+}
+
+/// Which of the first `count` matches the rows of the last round could matter to, each once. Answers the rows looked at.
+pub fn Matches.concerned(
+    mut matches: Matches, relations: Vec<Relation>, symbols: Symbols, count: u64, mut list: Vec<u32>,
+) -> u64 {
+    assert count <= matches.len()
+    let work: u64 = 0
+    let is_all = matches.is_unknown
+    list.clear()
+    for _ in matches.is_listed.len()..matches.len() { matches.is_listed.push(false) }
+    for at in 0..matches.triggers.len() {
+        let relation = relations[matches.triggers[at].predicate.to_u64()]
+        if is_all || relation.new_end == relation.old_end { continue }
+        if matches.triggers[at].index is .None {
+            is_all = true
+            continue
+        }
+        work += matches.follow(at, relation, symbols, count, mut list)
+    }
+    for index in list { matches.is_listed[index.to_u64()] = false }
+    if is_all {
+        list.clear()
+        for index in 0..count { list.push(index.to_u32()) }
+    }
+    work + list.len()
+}
+
+/// Adds the matches that share the values of a new row.
+priv fn Matches.follow(
+    mut matches: Matches, at: u64, relation: Relation, symbols: Symbols, count: u64, mut list: Vec<u32>,
+) -> u64 {
+    let taken = std.mem.replace(mut matches.triggers[at].index, .None)
+    let .Some(index) = move taken else { return 0 }
+    index.extend(symbols, matches.values, matches.variable_count, matches.len())
+    let places = matches.triggers[at].places
+    let keys: Vec<u32> = []
+    for key in 0..places.len() { keys.push(key.to_u32()) }
+    let values: Vec<u32> = []
+    for row in relation.old_end..relation.new_end {
+        values.clear()
+        for place in places { values.push(place.value_in(symbols, relation.row(row))) }
+        // `UNDEFINED` is in no match, so rows of another shape find nothing.
+        let next = index.first_match(values, keys, 0)
+        while next.to_u64() < count {
+            if !matches.is_listed[next.to_u64()] {
+                matches.is_listed[next.to_u64()] = true
+                list.push(next)
+            }
+            next = index.next[next.to_u64()]
+        }
+    }
+    matches.triggers[at].index = .Some(move index)
+    (relation.new_end - relation.old_end).to_u64()
+}

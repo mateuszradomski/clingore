@@ -4,6 +4,8 @@ namespace clingore.run
 pub trait Search {
     fn first_redefined(search: Self, step: clingore.program.Step) -> Option<u32>;
     fn extend(mut search: Self, step: clingore.program.Step);
+    /// For a program of one step.
+    fn extend_only(mut search: Self, step: clingore.program.Step, options: clingore.solver.Options);
     fn begin(mut search: Self, move options: clingore.solver.Options, assumptions: [clingore.program.Literal]);
     fn advance(mut search: Self, work_max: u64) -> clingore.solver.Event;
     fn stop(mut search: Self);
@@ -20,6 +22,9 @@ impl Search for clingore.solver.Solver {
         clingore.solver.Solver.first_redefined(search, step)
     }
     fn extend(mut search: Self, step: clingore.program.Step) { clingore.solver.Solver.extend(mut search, step) }
+    fn extend_only(mut search: Self, step: clingore.program.Step, options: clingore.solver.Options) {
+        clingore.solver.Solver.extend_only(mut search, step, options)
+    }
     fn begin(mut search: Self, move options: clingore.solver.Options, assumptions: [clingore.program.Literal]) {
         clingore.solver.Solver.begin(mut search, move options, assumptions)
     }

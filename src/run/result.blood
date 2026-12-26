@@ -1,13 +1,6 @@
 /// What there is to print, as plain data. Nothing here knows how it looks, or where it comes from.
 namespace clingore.run
 
-/// Texts one behind the other, so that an answer costs no allocation once its buffers have grown.
-pub struct Values {
-    pub texts: std.bytes.Bytes
-    /// Where each of them ends.
-    pub ends: Vec<u64>
-}
-
 @derive(Copy, Eq)
 pub struct Consequences {
     /// Known to be consequences.
@@ -16,12 +9,12 @@ pub struct Consequences {
     pub open_count: u64
 }
 
+/// All but its values, which go from where they are to the output one by one: there can be millions.
 pub struct Answer {
     /// From 1. The optimal answers of `--opt-mode=optN` are counted on their own.
     pub number: u64 = 0
     /// Since the start of the program.
     pub time_ns: u64 = 0
-    pub values: Values
     /// Empty without an objective.
     pub costs: Vec<i64>
     pub consequences: Option<Consequences> = .None
@@ -68,29 +61,7 @@ pub struct Outcome {
     pub times: Times
 }
 
-pub fn Values.new() -> Values { Values { texts: std.bytes.Bytes.new(), ends: [] } }
-
-pub fn Values.clear(mut values: Values) {
-    values.texts.clear()
-    values.ends.clear()
-}
-
-pub fn Values.len(values: Values) -> u64 { values.ends.len() }
-
-/// What was pushed to `texts` since the last call becomes a value.
-pub fn Values.end_value(mut values: Values) {
-    let end = values.texts.len()
-    if values.ends.len() > 0 { assert values.ends[values.ends.len() - 1] <= end }
-    values.ends.push(end)
-}
-
-pub fn Values.text(values: Values, index: u64) -> [u8] from { values } {
-    assert index < values.ends.len()
-    let start = if index == 0 { 0 } else { values.ends[index - 1] }
-    values.texts.view_of()[start..values.ends[index]]
-}
-
-pub fn Answer.new() -> Answer { Answer { values: Values.new(), costs: [] } }
+pub fn Answer.new() -> Answer { Answer { costs: [] } }
 
 pub fn Outcome.new() -> Outcome { Outcome { costs: [], times: Times {} } }
 

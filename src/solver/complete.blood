@@ -19,9 +19,13 @@ pub struct Completion {
 
 pub fn Completion.new(move set: RuleSet, atom_count: u64) -> Completion {
     let count = set.bodies.len()
+    let sum_count: u64 = 0
+    for body in set.bodies {
+        if body.kind is .Sum { sum_count += 1 }
+    }
     Completion {
         set: move set, is_own: Vec.filled(atom_count, false), is_used: Vec.filled(count, false)
-        sum_table: BodyTable.new(count), sums: Vec.filled(count, std.u32.MAX)
+        sum_table: BodyTable.new(sum_count), sums: Vec.filled(count, std.u32.MAX)
     }
 }
 
@@ -29,15 +33,15 @@ pub fn Completion.new(move set: RuleSet, atom_count: u64) -> Completion {
 pub fn Completion.assign_literals(
     mut completion: Completion, mut program: Program, mut search: Search, truths: Truths,
 ) {
-    let path: Vec<u32> = []
     for atom in 1..truths.values.len() {
         let known = program.literals[atom]
-        if known != NO_LITERAL {
-            // External up to now: other constraints know it by its literal already.
-            if truths.is_free[atom] { continue }
-            if truths.values[atom] == TRUE { search.add_clause([known]) } else { completion.is_own[atom] = true }
-            continue
-        }
+        if known == NO_LITERAL || truths.is_free[atom] { continue }
+        // External up to now: other constraints know it by its literal already.
+        if truths.values[atom] == TRUE { search.add_clause([known]) } else { completion.is_own[atom] = true }
+    }
+    let path: Vec<u32> = []
+    for atom in 1..truths.values.len() {
+        if program.literals[atom] != NO_LITERAL { continue }
         if truths.values[atom] == TRUE {
             program.literals[atom] = TRUE_LITERAL
         } else if truths.is_free[atom] {
@@ -92,6 +96,7 @@ priv fn Completion.base_literal(
     assert truths.values[atom.to_u64()] != TRUE
     if truths.is_free[atom.to_u64()] { return search.add_variable() }
     let supports = completion.set.supports_of(atom)
+    if truths.is_upper[atom.to_u64()] { return search.add_upper_variable() }
     if supports.is_empty() { return FALSE_LITERAL }
     if supports.len() == 1 && !supports[0].is_choice {
         let body = supports[0].body.to_u64()
@@ -105,29 +110,41 @@ priv fn Completion.base_literal(
 }
 
 /// Turns bodies, supports and constraints into clauses and sums.
-pub fn Completion.emit(mut completion: Completion, program: Program, mut search: Search) {
+pub fn Completion.emit(mut completion: Completion, components: Components, program: Program, mut search: Search) {
     let clause: Vec<u32> = []
+    let folding = Folding.new(completion.set)
+    for atom in 1..completion.is_own.len() {
+        // The bodies of a component are what its atoms are founded on.
+        if !completion.is_own[atom] || components.of_atom[atom] != NO_COMPONENT { continue }
+        folding.choose(completion.set, completion.set.supports_of(atom.to_u32()))
+    }
     for body in 0..completion.set.bodies.len() {
-        if completion.is_used[body] { completion.define_body(program, mut search, body, mut clause) }
+        if !completion.is_used[body] || folding.is_folded[body] { continue }
+        completion.define_body(program, mut search, body, mut clause)
     }
     for atom in 1..completion.is_own.len() {
         if !completion.is_own[atom] { continue }
-        let literal = program.literals[atom]
+        let supports = completion.set.supports_of(atom.to_u32())
+        folding.emit(completion.set, program, mut search, program.literals[atom], supports, mut clause)
+    }
+    for implication in completion.set.implications {
         clause.clear()
-        clause.push(literal ^ 1)
-        for support in completion.set.supports_of(atom.to_u32()) {
-            let body = completion.set.bodies[support.body.to_u64()].literal
-            assert body != NO_LITERAL
-            clause.push(body)
-            if !support.is_choice { search.add_clause([body ^ 1, literal]) }
+        for index in implication.start..implication.end {
+            clause.push(program.literal(completion.set.implied_literals[index.to_u64()]))
         }
         search.add_clause(clause)
+    }
+    for rule in completion.set.upper_sums {
+        let body = completion.set.bodies[rule.support.body.to_u64()].literal
+        assert body != NO_LITERAL
+        search.add_clause([body ^ 1, program.literals[rule.atom.to_u64()]])
     }
     for body in completion.set.constraints { completion.forbid(program, mut search, body.to_u64(), mut clause) }
 }
 
 /// Before `emit`: finds the bodies that need a literal.
 pub fn Completion.mark_used(mut completion: Completion) {
+    for rule in completion.set.upper_sums { completion.is_used[rule.support.body.to_u64()] = true }
     for support in completion.set.supports {
         completion.is_used[support.body.to_u64()] = true
         let body = completion.set.bodies[support.body.to_u64()]
@@ -191,14 +208,14 @@ pub fn Search.add_equality(mut search: Search, left: u32, right: u32) {
 
 priv fn Completion.is_disjunction(completion: Completion, body: RuleBody) -> bool {
     for place in body.start..body.end {
-        if completion.set.weights[place.to_u64()].to_i64() < body.bound { return false }
+        if completion.set.weight_at(body, place).to_i64() < body.bound { return false }
     }
     true
 }
 
 priv fn Completion.is_small_count(completion: Completion, body: RuleBody) -> bool {
     for place in body.start..body.end {
-        if completion.set.weights[place.to_u64()] != 1 { return false }
+        if completion.set.weight_at(body, place) != 1 { return false }
     }
     is_small_count((body.end - body.start).to_u64(), body.bound.to_u64())
 }
@@ -218,7 +235,7 @@ priv fn Completion.sum_of(mut completion: Completion, program: Program, mut sear
     let entries: Vec<SumEntry> = []
     for place in body.start..body.end {
         let literal = program.literal(completion.set.literals[place.to_u64()])
-        entries.push(SumEntry { literal, weight: completion.set.weights[place.to_u64()] })
+        entries.push(SumEntry { literal, weight: completion.set.weight_at(body, place) })
     }
     completion.sums[index.to_u64()] = search.add_sum(entries)
     completion.sums[index.to_u64()]
@@ -227,10 +244,10 @@ priv fn Completion.sum_of(mut completion: Completion, program: Program, mut sear
 priv fn Completion.has_same_content(completion: Completion, left: RuleBody, right: RuleBody) -> bool {
     if left.end - left.start != right.end - right.start { return false }
     for offset in 0..left.end - left.start {
-        let left_place = (left.start + offset).to_u64()
-        let right_place = (right.start + offset).to_u64()
-        if completion.set.literals[left_place] != completion.set.literals[right_place] { return false }
-        if completion.set.weights[left_place] != completion.set.weights[right_place] { return false }
+        let left_place = left.start + offset
+        let right_place = right.start + offset
+        if completion.set.literals[left_place.to_u64()] != completion.set.literals[right_place.to_u64()] { return false }
+        if completion.set.weight_at(left, left_place) != completion.set.weight_at(right, right_place) { return false }
     }
     true
 }

@@ -7,12 +7,15 @@ namespace clingore.solver
 priv const PASSES_MAX: u64 = 3
 
 pub struct Truths {
-    /// By atom. `TRUE` only for atoms that are derived, not for those that a constraint demands.
+    /// By atom. `TRUE` only for atoms that are derived, not for those that a constraint demands. `FALSE` also for those that a
+    /// constraint excludes: their rules become constraints.
     pub values: Vec<u8>
     /// By atom: rules that have it in the head and may apply.
     pub support_counts: Vec<u32>
     /// By atom: without a rule it is still not false.
     pub is_free: Vec<bool>
+    /// By atom: the search may take it for true without a reason. Such atoms have rules, but no support.
+    pub is_upper: Vec<bool>
     /// By rule.
     pub is_dead: Vec<bool>
 }
@@ -21,7 +24,7 @@ pub fn Truths.find(program: Program, search: Search, step: clingore.program.Step
     let count = step.atom_max.to_u64() + 1
     let truths = Truths {
         values: Vec.filled(count, OPEN), support_counts: Vec.filled(count, 0u32), is_free: Vec.filled(count, false)
-        is_dead: Vec.filled(step.rules.len(), false)
+        is_upper: Vec.filled(count, false), is_dead: Vec.filled(step.rules.len(), false)
     }
     for rule in step.rules {
         for atom in step.atoms_of(rule.head) { truths.support_counts[atom.to_u64()] += 1 }
@@ -59,11 +62,29 @@ priv fn Truths.pass(mut truths: Truths, step: clingore.program.Step) -> bool {
             truths.is_dead[index] = true
             for atom in heads { is_changed = truths.lose_support(atom) || is_changed }
         } else if value == TRUE && rule.kind is .Disjunction && is_one_atom(heads) {
-            is_changed = is_changed || truths.values[heads[0].to_u64()] != TRUE
+            // One that is excluded stays so: its rule contradicts the program.
+            if truths.values[heads[0].to_u64()] != OPEN { continue }
+            is_changed = true
             truths.values[heads[0].to_u64()] = TRUE
+        } else if rule.kind is .Disjunction && heads.len() == 0 && truths.only_open_atom(step, rule.body) is .Some(atom) {
+            truths.values[atom.to_u64()] = FALSE
+            truths.is_dead[index] = true
+            is_changed = true
         }
     }
     is_changed
+}
+
+/// The atom of this step that has to be false for the body not to hold.
+priv fn Truths.only_open_atom(truths: Truths, step: clingore.program.Step, body: clingore.program.Body) -> Option<u32> {
+    let .Every(range) = body else { return .None }
+    let found: Option<u32> = .None
+    for literal in step.literals_of(range) {
+        if truths.of(literal) == TRUE { continue }
+        if literal.is_negative() || truths.is_free[literal.atom().to_u64()] || !(found is .None) { return .None }
+        found = .Some(literal.atom())
+    }
+    found
 }
 
 /// Whether the rule says nothing because of a fact in its head.
@@ -86,7 +107,7 @@ priv fn Truths.lose_support(mut truths: Truths, atom: u32) -> bool {
     let place = atom.to_u64()
     assert truths.support_counts[place] > 0
     truths.support_counts[place] -= 1
-    if truths.support_counts[place] > 0 || truths.values[place] == TRUE { return false }
+    if truths.support_counts[place] > 0 || truths.values[place] != OPEN { return false }
     truths.values[place] = FALSE
     true
 }

@@ -1,0 +1,90 @@
+/// Sums whose bounds are decided on level 0 need less than half of the work: one that must not be reached is only of interest
+/// when a literal becomes true, one that must be reached only when one becomes false. That is what counts in rules are, once
+/// the rest is known.
+namespace clingore.solver
+
+/// Of `sum_mutes`: literals that become true, or false, do not count any more.
+pub const MUTE_NONE: u8 = 0
+priv const MUTE_GAIN: u8 = 1
+priv const MUTE_LOSS: u8 = 2
+pub const MUTE_BOTH: u8 = 3
+
+/// On level 0, when all that follows there is known.
+pub fn Search.trim_sums(mut search: Search) {
+    assert search.level() == 0
+    assert search.is_settled()
+    assert search.sum_mutes.len() == search.sums.len()
+    let has_news = false
+    for sum in 0..search.sums.len() {
+        search.drop_decided_bounds(sum)
+        let mute = search.mute_of(search.sums[sum])
+        if mute == search.sum_mutes[sum] { continue }
+        // What was muted for good reasons stays so, because nothing on level 0 is taken back.
+        assert mute & search.sum_mutes[sum] == search.sum_mutes[sum]
+        search.sum_mutes[sum] = mute
+        has_news = true
+    }
+    if has_news { search.drop_muted() }
+}
+
+/// Of all bounds that hold for good the highest implies the others, and of those that are refused the lowest.
+priv fn Search.drop_decided_bounds(mut search: Search, sum: u64) {
+    let record = search.sums[sum]
+    let first = if record.held > 0 { record.held - 1 } else { 0 }
+    let end = std.num.min(record.refused + 1, record.bounds_count)
+    assert first < end || record.bounds_count == 0
+    if first == 0 && end == record.bounds_count { return }
+    record.bounds_start += first
+    record.bounds_capacity -= first
+    record.bounds_count = end - first
+    record.held -= first
+    record.refused -= first
+    record.reached = std.num.min(std.num.max(record.reached, first) - first, record.bounds_count)
+    record.possible = std.num.min(std.num.max(record.possible, first) - first, record.bounds_count)
+    search.sums[sum] = record
+}
+
+/// `held` and `refused` are about level 0 here.
+priv fn Search.mute_of(search: Search, record: Sum) -> u8 {
+    if record.held < record.refused { return MUTE_NONE }
+    let gain = if record.refused == record.bounds_count { MUTE_GAIN } else { MUTE_NONE }
+    let loss = if record.held == 0 { MUTE_LOSS } else { MUTE_NONE }
+    gain | loss
+}
+
+priv fn Search.drop_muted(mut search: Search) {
+    for head in mut search.occurrences.heads {
+        let write = head.start.to_u64()
+        for read in head.start..head.start + head.length {
+            let occurrence = search.occurrences.pool[read.to_u64()]
+            let mute = search.sum_mutes[(occurrence.sum & ~EVENT_TAG).to_u64()]
+            let tag = occurrence.sum & EVENT_TAG
+            if tag == EVENT_GAIN && mute & MUTE_GAIN != 0 { continue }
+            if tag == EVENT_LOSS && mute & MUTE_LOSS != 0 { continue }
+            search.occurrences.pool[write] = occurrence
+            write += 1
+        }
+        head.length = (write - head.start.to_u64()).to_u32()
+    }
+}
+
+/// Before the sum gets a new bound: everything counts again. The caller counts anew.
+pub fn Search.unmute(mut search: Search, sum: u32) {
+    let mute = search.sum_mutes[sum.to_u64()]
+    if mute == MUTE_NONE { return }
+    search.sum_mutes[sum.to_u64()] = MUTE_NONE
+    let record = search.sums[sum.to_u64()]
+    for index in record.entries_start..record.entries_end {
+        search.count_entry(sum, search.sum_entries[index.to_u64()], mute)
+    }
+}
+
+/// From now on the sum counts the entry in the ways that `mute` names.
+pub fn Search.count_entry(mut search: Search, sum: u32, entry: SumEntry, mute: u8) {
+    if mute & MUTE_GAIN != 0 {
+        search.occurrences.push(entry.literal, Occurrence { sum: sum | EVENT_GAIN, weight: entry.weight })
+    }
+    if mute & MUTE_LOSS != 0 {
+        search.occurrences.push(entry.literal ^ 1, Occurrence { sum: sum | EVENT_LOSS, weight: entry.weight })
+    }
+}

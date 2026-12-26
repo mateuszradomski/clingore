@@ -33,13 +33,15 @@ pub fn plan_goals(
     conjunction: Conjunction,
 ) -> Vec<u32> {
     let waiting = conjunction.waiting.clone()
+    planner.equations = Equations.of_goals(program.codes, planned_goals(conjunction), planner.bound.len())
     if conjunction.first != NOTHING {
         planner.add_goal(program, aggregates, mut relations, conjunction, conjunction.first)
         waiting.retain { index => index != conjunction.first }
     }
+    let order = planner.search_order(program, aggregates, mut relations, conjunction, waiting)
     let has_bounds = false
     while waiting.len() > 0 {
-        let next = planner.choose(program, aggregates, mut relations, conjunction, waiting)
+        let next = planner.choose(program, aggregates, mut relations, conjunction, waiting, order)
         if next != NOTHING {
             planner.add_goal(program, aggregates, mut relations, conjunction, next)
             waiting.retain { index => index != next }
@@ -59,10 +61,17 @@ pub fn plan_goals(
     waiting
 }
 
-/// The cheapest goal that can be used now, or `NOTHING`. Tests come before everything that multiplies the work.
+priv fn planned_goals(conjunction: Conjunction) -> Vec<Goal> {
+    let goals: Vec<Goal> = []
+    for index in conjunction.waiting { goals.push(conjunction.goals[index.to_u64()].clone()) }
+    goals
+}
+
+/// The goal that comes next, or `NOTHING`. Tests come before everything that multiplies the work, then what `order` says, and
+/// without an order the cheapest one.
 priv fn Planner.choose(
     planner: Planner, program: Program, aggregates: Vec<NormalAggregate>, mut relations: Vec<Relation>,
-    conjunction: Conjunction, waiting: Vec<u32>,
+    conjunction: Conjunction, waiting: Vec<u32>, order: Vec<u32>,
 ) -> u32 {
     let best = NOTHING
     let best_cost: f64 = 0.0
@@ -76,8 +85,16 @@ priv fn Planner.choose(
         }
         if cost == 0.0 { break }
     }
+    if best == NOTHING || best_cost <= TEST_COST_MAX { return best }
+    for index in order {
+        if waiting.contains(index) { return index }
+    }
     best
 }
+
+/// A calculation is dearer than a test, but does not multiply the work either.
+priv const SOLVE_COST: f64 = 0.001
+pub const TEST_COST_MAX: f64 = SOLVE_COST
 
 /// Without a better guess, an interval has some elements.
 priv const INTERVAL_COST: f64 = 8.0
@@ -87,7 +104,7 @@ priv const SPECIAL_COST: f64 = 0.5
 priv const ROWS_UNKNOWN: f64 = 1_000.0
 
 /// About how many matches the goal has, 0 for a test, or a negative number if it has to wait.
-priv fn Planner.cost(
+pub fn Planner.cost(
     planner: Planner, program: Program, aggregates: Vec<NormalAggregate>, mut relations: Vec<Relation>, goal: Goal,
     needs: Vec<u32>,
 ) -> f64 {
@@ -99,7 +116,7 @@ priv fn Planner.cost(
             for argument in atom.arguments { has_all = has_all && planner.is_bound(codes, argument) }
             if has_all { return 0.0 }
             if !(negation is .None) { return -1.0 }
-            planner.matches(codes, mut relations[atom.predicate.to_u64()], atom)
+            planner.matches(program, mut relations[atom.predicate.to_u64()], atom)
         }
         .Compare { comparator, left, right } => {
             let has_left = planner.is_bound(codes, left)
@@ -108,11 +125,13 @@ priv fn Planner.cost(
             if !(comparator is .Equal) { return -1.0 }
             if has_left && planner.can_match(codes, program.symbols, right) { return 0.0 }
             if has_right && planner.can_match(codes, program.symbols, left) { return 0.0 }
+            if has_left && planner.can_solve(codes, right) { return SOLVE_COST }
+            if has_right && planner.can_solve(codes, left) { return SOLVE_COST }
             -1.0
         }
         .Interval { variable, low, high } => {
             if !planner.is_bound(codes, low) || !planner.is_bound(codes, high) { return -1.0 }
-            if planner.bound[variable.to_u64()] { 0.0 } else { INTERVAL_COST }
+            if planner.bound[variable.to_u64()] { 0.0 } else { interval_size(program, low, high) }
         }
         .Aggregate(_) | .Conditional(_) | .Theory(_) => {
             for variable in needs {
@@ -123,17 +142,26 @@ priv fn Planner.cost(
     }
 }
 
-/// Rows divided by the number of different values in each column that is known.
-priv fn Planner.matches(planner: Planner, codes: Codes, mut relation: Relation, atom: NormalAtom) -> f64 {
+/// How many numbers lie between two terms, as far as that can be told.
+priv fn interval_size(program: Program, low: Term, high: Term) -> f64 {
+    let .Symbol(first) = program.codes.top(low) else { return INTERVAL_COST }
+    let .Symbol(last) = program.codes.top(high) else { return INTERVAL_COST }
+    let .Some(start) = program.symbols.number_of(first) else { return MATCHES_MIN }
+    let .Some(end) = program.symbols.number_of(last) else { return MATCHES_MIN }
+    if end < start { MATCHES_MIN } else { (end.to_i64() - start.to_i64() + 1).to_f64() }
+}
+
+/// Never as cheap as a test, but ordered among each other.
+priv const MATCHES_MIN: f64 = 0.01
+
+/// Rows divided by the number of different values at each place that is known.
+pub fn Planner.matches(planner: Planner, program: Program, mut relation: Relation, atom: NormalAtom) -> f64 {
     let rows = relation.len().to_f64()
     if relation.is_open && rows < ROWS_UNKNOWN { rows = ROWS_UNKNOWN }
-    for column in 0..atom.arguments.len() {
-        if planner.is_bound(codes, atom.arguments[column]) {
-            rows /= relation.distinct_values(column.to_u32()).to_f64()
-        }
+    for key in planner.keys_of(program.codes, atom) {
+        rows /= relation.distinct_values(program.symbols, key.place).to_f64()
     }
-    // Never as cheap as a test, but ordered among each other.
-    0.01 + rows
+    MATCHES_MIN + rows
 }
 
 priv fn Planner.add_goal(
@@ -194,6 +222,8 @@ priv fn Planner.add_comparison(mut planner: Planner, program: Program, comparato
         let second = planner.value(codes, right)
         planner.plan.add(if comparator is .Equal {
             .Same { left: first, right: second }
+        } else if comparator is .NotEqual {
+            .Different { left: first, right: second }
         } else {
             .Compare { comparator, left: first, right: second }
         })
@@ -201,7 +231,12 @@ priv fn Planner.add_comparison(mut planner: Planner, program: Program, comparato
     }
     assert comparator is .Equal
     let known = planner.value(codes, if has_left { left } else { right })
-    planner.match_term(codes, program.symbols, if has_left { right } else { left }, known)
+    let open = if has_left { right } else { left }
+    if planner.can_match(codes, program.symbols, open) {
+        planner.match_term(codes, program.symbols, open, known)
+    } else {
+        planner.solve(codes, open, known)
+    }
 }
 
 /// The values that an aggregate is compared with stand in registers before it runs.

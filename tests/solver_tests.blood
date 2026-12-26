@@ -8,7 +8,7 @@ priv fn Solver.holds(solver: Solver, literal: clingore.program.Literal) -> bool 
     assert solver.has_answer
     let place = literal.atom().to_u64()
     let is_known = place < solver.program.literals.len() && solver.program.literals[place] != NO_LITERAL
-    let is_true = is_known && solver.search.is_true(solver.program.literals[place])
+    let is_true = is_known && solver.derived.holds(solver.search, solver.program.literals[place])
     is_true != literal.is_negative()
 }
 
@@ -160,9 +160,9 @@ priv fn collect_answers(mut solver: Solver, atom_max: u32, work_max: u64) -> Vec
 priv fn mistake_in_answers(mut t: std.Tape, features: Features) -> str {
     let step = random_step(mut t, features)
     let solver = Solver.new()
-    solver.extend(step)
     let options = Options.new()
     options.answers_max = 0
+    if t.pick(2) == 0 { solver.extend(step) } else { solver.extend_only(step, options) }
     let found = answers_of(mut solver, move options, features.atom_max, 1 + t.pick(200))
     let wanted = answers_by_definition(step, features.atom_max)
     if found == wanted { "" } else { "${found.len()} answers, not ${wanted.len()}\n${text_of(step)}" }
@@ -439,6 +439,7 @@ priv fn mistake_in_consequences(
 priv fn mistake_in_modes(mut t: std.Tape, features: Features) -> str {
     let step = random_step(mut t, features)
     add_extras(mut t, mut step, features)
+    if t.pick(2) == 0 { return mistake_in_only_search(mut t, mut step, features) }
     let all = answers_by_definition(step, features.atom_max)
     let solver = Solver.new()
     solver.extend(step)
@@ -452,12 +453,26 @@ priv fn mistake_in_modes(mut t: std.Tape, features: Features) -> str {
     ""
 }
 
+/// A search that knows it is the only one leaves out what it can. All atoms are shown, so that their values can be read.
+priv fn mistake_in_only_search(mut t: std.Tape, mut step: clingore.program.Step, features: Features) -> str {
+    step.projected.clear()
+    if step.has_projection { step.add_projection([1u32 + t.pick(features.atom_max.to_u64()).to_u32()]) }
+    for atom in 1..features.atom_max + 1 { step.add_output(.Symbol(100 + atom), [clingore.program.Literal.positive(atom)]) }
+    let all = answers_by_definition(step, features.atom_max)
+    let options = random_options(mut t, priorities_of(step).len())
+    let solver = Solver.new()
+    solver.extend_only(step, options)
+    let report = report_of(mut solver, options, features.atom_max, 1 + t.pick(200))
+    let mistake = mistake_of(step, options, report, all)
+    if mistake == "" { "" } else { "only search: $mistake\n${text_of(step)}" }
+}
+
 priv fn mistake_in_modes_with_all(mut t: std.Tape) -> str {
     mistake_in_modes(mut t, Features { sums: true, cycles: true, disjunctions: true })
 }
 
 test "costs, projections and consequences are those of the list of all answers" (seed: u64) {
-    clingore.testing.assert_holds("modes", seed, 2000, mistake_in_modes_with_all)
+    clingore.testing.assert_holds("modes", seed, 4000, mistake_in_modes_with_all)
 }
 
 priv fn has_answer(answers: [u64], answer: u64) -> bool {
@@ -465,4 +480,29 @@ priv fn has_answer(answers: [u64], answer: u64) -> bool {
         if other == answer { return true }
     }
     false
+}
+
+/// `u :- 2 { a; b }.` is needed by a constraint only, and the body of `h :- a, b.` is the same: it has to stay.
+test "a body that a rule for an upper atom shares with one other atom is not lost" {
+    let step = clingore.program.Step.new()
+    let atoms: Vec<clingore.program.Literal> = [
+        clingore.program.Literal.positive(1), clingore.program.Literal.positive(2), clingore.program.Literal.positive(3),
+    ]
+    step.add_rule(.Choice, [1, 2, 3], [])
+    let weighted: Vec<clingore.program.WeightedLiteral> = []
+    for literal in atoms[0..2] { weighted.push(clingore.program.WeightedLiteral { literal, weight: 1 }) }
+    step.add_sum_rule(.Disjunction, [4], 2, weighted)
+    step.add_rule(.Disjunction, [], [clingore.program.Literal.positive(4), atoms[2]])
+    step.add_rule(.Disjunction, [5], atoms[0..2])
+    step.add_rule(.Disjunction, [5], [atoms[2]])
+    step.add_rule(.Disjunction, [], [clingore.program.Literal.positive(5).negated()])
+    step.add_rule(.Choice, [6], [clingore.program.Literal.positive(5)])
+    for atom in 1u32..7 { step.add_output(.Symbol(atom), [clingore.program.Literal.positive(atom)]) }
+    let options = Options.new()
+    options.answers_max = 1
+    let solver = Solver.new()
+    solver.extend_only(step, options)
+    let report = report_of(mut solver, options, 6, 1000)
+    assert report.answers.len() == 1
+    assert answers_by_definition(step, 6).contains(report.answers[0])
 }

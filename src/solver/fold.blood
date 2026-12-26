@@ -1,0 +1,120 @@
+/// Bodies that only one atom refers to need no variable: the clauses of the atom can name their literals. That saves about
+/// half of the variables of programs about time, where nearly every atom has a rule of its own that carries it on.
+namespace clingore.solver
+
+/// By body: its atom reads the literals itself.
+pub struct Folding {
+    pub is_folded: Vec<bool>
+    /// By body: how many supports, constraints and rules for upper atoms refer to it.
+    priv uses: Vec<u32>
+    /// The folded bodies of one atom.
+    priv chosen: Vec<u32>
+    /// Beside `chosen`: which literal of each the next clause has.
+    priv picks: Vec<u32>
+}
+
+pub fn Folding.new(set: RuleSet) -> Folding {
+    let folding = Folding {
+        is_folded: Vec.filled(set.bodies.len(), false), uses: Vec.filled(set.bodies.len(), 0u32), chosen: [], picks: []
+    }
+    for support in set.supports { folding.uses[support.body.to_u64()] += 1 }
+    for body in set.constraints { folding.uses[body.to_u64()] += 1 }
+    for rule in set.upper_sums { folding.uses[rule.support.body.to_u64()] += 1 }
+    // A shift needs the literal of its base, besides whatever else does.
+    for rule in set.disjunctive { folding.uses[rule.body.to_u64()] += 2 }
+    folding
+}
+
+priv fn Folding.can_fold(folding: Folding, body: RuleBody, index: u32) -> bool {
+    if !(body.kind is .Every) || body.literal != NO_LITERAL { return false }
+    folding.uses[index.to_u64()] == 1 && body.end - body.start >= 2
+}
+
+/// Picks the bodies of an atom that is in no component, the short ones first, as long as that makes no more clauses: each
+/// body saves one for every literal and one that ties them together, but the one clause that says that the atom needs a
+/// body becomes one for every way to pick a literal from each.
+pub fn Folding.choose(mut folding: Folding, set: RuleSet, supports: [Support]) {
+    folding.chosen.clear()
+    for support in supports {
+        if folding.can_fold(set.bodies[support.body.to_u64()], support.body) { folding.chosen.push(support.body) }
+    }
+    folding.chosen.sort_by { left, right =>
+        let order = set.length_of(left).cmp(set.length_of(right))
+        if order is .Equal { left.cmp(right) } else { order }
+    }
+    let kept: u64 = 0
+    let saved: u64 = 1
+    let made: u64 = 1
+    while kept < folding.chosen.len() {
+        let length = set.length_of(folding.chosen[kept])
+        saved += length + 1
+        made *= length
+        if made > saved { break }
+        folding.is_folded[folding.chosen[kept].to_u64()] = true
+        kept += 1
+    }
+    folding.chosen.truncate(kept)
+}
+
+priv fn RuleSet.length_of(set: RuleSet, body: u32) -> u64 {
+    let record = set.bodies[body.to_u64()]
+    (record.end - record.start).to_u64()
+}
+
+/// The clauses that tie an atom to the bodies that support it. Those that are not folded have a literal.
+pub fn Folding.emit(
+    mut folding: Folding, set: RuleSet, program: Program, mut search: Search, literal: u32, supports: [Support]
+    mut clause: Vec<u32>,
+) {
+    folding.chosen.clear()
+    folding.picks.clear()
+    for support in supports {
+        let body = set.bodies[support.body.to_u64()]
+        if folding.is_folded[support.body.to_u64()] {
+            folding.chosen.push(support.body)
+            folding.picks.push(0)
+        }
+        if support.is_choice { continue }
+        clause.clear()
+        clause.push(literal)
+        if folding.is_folded[support.body.to_u64()] {
+            for item in set.literals_of(body) { clause.push(program.literal(item) ^ 1) }
+        } else {
+            assert body.literal != NO_LITERAL
+            clause.push(body.literal ^ 1)
+        }
+        search.add_clause(clause)
+    }
+    clause.clear()
+    clause.push(literal ^ 1)
+    for support in supports {
+        if folding.is_folded[support.body.to_u64()] { continue }
+        assert set.bodies[support.body.to_u64()].literal != NO_LITERAL
+        clause.push(set.bodies[support.body.to_u64()].literal)
+    }
+    folding.emit_picks(set, program, mut search, mut clause)
+}
+
+/// Completes the clause with one literal of each chosen body, in every way.
+priv fn Folding.emit_picks(
+    mut folding: Folding, set: RuleSet, program: Program, mut search: Search, mut clause: Vec<u32>,
+) {
+    let shared = clause.len()
+    while true {
+        clause.truncate(shared)
+        for index in 0..folding.chosen.len() {
+            let start = set.bodies[folding.chosen[index].to_u64()].start
+            clause.push(program.literal(set.literals[(start + folding.picks[index]).to_u64()]))
+        }
+        search.add_clause(clause)
+        // The next number, with one digit for each body.
+        let digit: u64 = 0
+        while digit < folding.picks.len() {
+            folding.picks[digit] += 1
+            if folding.picks[digit].to_u64() < set.length_of(folding.chosen[digit]) { break }
+            folding.picks[digit] = 0
+            digit += 1
+        }
+        if digit == folding.picks.len() { return }
+    }
+}

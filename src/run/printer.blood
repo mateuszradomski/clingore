@@ -92,11 +92,13 @@ pub fn Printer.has_to_repeat(printer: Printer, answer: Answer) -> bool {
 
 fn Answer.has_costs(answer: Answer) -> bool { answer.costs.len() > 0 || answer.consequences is .Some(_) }
 
-pub fn Printer.answer(mut printer: Printer, answer: Answer, shown: Shown) {
+/// False if there is nothing to print. Otherwise the values follow if they are to be shown, and then `end_answer`.
+pub fn Printer.begin_answer(mut printer: Printer, answer: Answer, shown: Shown) -> bool {
     assert printer.call_count > 0
-    if !shown.has_values && !(shown.has_costs && answer.has_costs()) { return }
+    if !shown.has_values && !(shown.has_costs && answer.has_costs()) { return false }
     if printer.text_style() is .Some(style) {
-        push_answer(mut printer.out, style, answer, shown, printer.verbosity > 0)
+        if printer.verbosity > 0 { push_answer_number(mut printer.out, style, answer) }
+        if shown.has_values && style.is_competition { printer.out.push_str("ANSWER\n") }
     }
     if printer.format is .Json {
         if !printer.has_witnesses {
@@ -104,7 +106,36 @@ pub fn Printer.answer(mut printer: Printer, answer: Answer, shown: Shown) {
             printer.json.open(mut printer.out, '[')
             printer.has_witnesses = true
         }
-        printer.json.answer(mut printer.out, answer, shown)
+        printer.json.begin_answer(mut printer.out, answer)
+        if shown.has_values { printer.json.begin_values(mut printer.out) }
+    }
+    true
+}
+
+/// Whether values have to go through `quoted_value`. The others are written to `out` as they are.
+pub fn Printer.quotes_values(printer: Printer) -> bool { printer.format is .Json }
+
+@inline
+pub fn Printer.begin_value(mut printer: Printer, is_first: bool) {
+    if is_first { return }
+    printer.out.push_str(if printer.format is .Json { ", " } else { " " })
+}
+
+pub fn Printer.quoted_value(mut printer: Printer, value: [u8]) { std.json.push_str_bytes(mut printer.out, value) }
+
+@inline
+pub fn Printer.end_value(mut printer: Printer) {
+    if printer.format is .Competition { printer.out.push_byte('.') }
+}
+
+pub fn Printer.end_answer(mut printer: Printer, answer: Answer, shown: Shown) {
+    if printer.text_style() is .Some(style) {
+        if shown.has_values { printer.out.push_byte('\n') }
+        if shown.has_costs { push_answer_costs(mut printer.out, style, answer) }
+    }
+    if printer.format is .Json {
+        if shown.has_values { printer.json.close(mut printer.out, ']') }
+        printer.json.end_answer(mut printer.out, answer, shown.has_costs)
     }
 }
 

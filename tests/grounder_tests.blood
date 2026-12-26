@@ -56,6 +56,21 @@ priv fn random_symbol(mut t: std.Tape, mut symbols: Symbols, known: Vec<u32>) ->
     }
 }
 
+/// Deeper than what is usual, with everything that needs care on the way.
+test "terms are written as a program would" {
+    let symbols = Symbols.new()
+    let text = symbols.string(std.bytes.of_str("a\"b\\c\nd"))
+    let nothing: Vec<u32> = []
+    let empty = symbols.function(NO_NAME, false, nothing)
+    let name = symbols.texts.intern(std.bytes.of_str("f"))
+    let symbol = symbols.function(NO_NAME, false, [text])
+    for level in 0i32..10 { symbol = symbols.function(name, level == 9, [symbol, symbols.number(level - 5), empty]) }
+    let out = std.bytes.Bytes.new()
+    symbols.push(symbol, mut out)
+    let inner = "(\"a\\\"b\\\\c\\nd\",)"
+    assert out.to_str()? == "-f(f(f(f(f(f(f(f(f(f($inner,-5,()),-4,()),-3,()),-2,()),-1,()),0,()),1,()),2,()),3,()),4,())"
+}
+
 priv fn mistake_in_order(mut t: std.Tape) -> str {
     let symbols = Symbols.new()
     let known: Vec<u32> = []

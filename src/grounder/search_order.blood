@@ -1,0 +1,171 @@
+/// Looks for an order of the goals that needs few rows. Always taking the goal with the fewest matches next can end up far from
+/// that: `R = 0..1000` has fewer than `p(X, Y)`, but with `R = X + Y` it costs nothing when it comes later.
+namespace clingore.grounder
+
+/// The first goals of an order, and what they bind.
+priv struct Prefix {
+    bound: Vec<bool>
+    waiting: Vec<u32>
+    /// Those that are no tests.
+    order: Vec<u32>
+    /// About how many matches it has.
+    matches: f64
+    /// About how many rows it looks at.
+    cost: f64
+}
+
+/// A search is not worth it below this many rows.
+priv const COST_MIN: f64 = 2_000.0
+/// It may look at one goal in some prefix for each of so many rows of the order that is already known.
+priv const ROWS_PER_LOOK: f64 = 100.0
+priv const LOOKS_MAX: f64 = 20_000.0
+/// Guesses are not good enough for less than this gain.
+priv const GAIN_MIN: f64 = 0.7
+
+/// How many matches a test leaves, if nothing better is known.
+priv const EQUAL_SHARE: f64 = 0.1
+priv const LESS_SHARE: f64 = 0.5
+
+/// The goals that bind variables, in a good order, or none if the obvious one is good enough.
+pub fn Planner.search_order(
+    mut planner: Planner, program: Program, aggregates: Vec<NormalAggregate>, mut relations: Vec<Relation>,
+    conjunction: Conjunction, waiting: Vec<u32>,
+) -> Vec<u32> {
+    if planner.is_strict || waiting.len() < 2 { return [] }
+    let bound_before = planner.bound.clone()
+    let prefixes: Vec<Prefix> = [Prefix { bound: planner.bound.clone(), waiting: waiting.clone(), order: [], matches: 1.0, cost: 0.0 }]
+    let best: Vec<u32> = []
+    let best_cost: f64 = -1.0
+    let looks: f64 = 0.0
+    let looks_max: f64 = 0.0
+    while prefixes.try_pop() is .Some(found) {
+        let prefix = move found
+        if best_cost >= 0.0 && prefix.cost >= best_cost { continue }
+        planner.bound = prefix.bound.clone()
+        planner.pass_tests(program, aggregates, mut relations, conjunction, mut prefix)
+        let choices = planner.choices(program, aggregates, mut relations, conjunction, prefix)
+        looks += waiting.len().to_f64()
+        if choices.len() == 0 {
+            if best_cost < 0.0 {
+                // The first order is the obvious one, because the goal with the fewest matches is tried first.
+                if prefix.cost < COST_MIN { break }
+                looks_max = std.num.min(prefix.cost / ROWS_PER_LOOK, LOOKS_MAX)
+                best_cost = prefix.cost * GAIN_MIN
+            } else if prefix.cost < best_cost {
+                best_cost = prefix.cost
+                best = prefix.order.clone()
+            }
+        }
+        if best_cost >= 0.0 && looks > looks_max { break }
+        for choice in choices { prefixes.push(planner.extended(program, aggregates, conjunction, prefix, choice)) }
+    }
+    planner.bound = move bound_before
+    best
+}
+
+@derive(Copy)
+priv struct Choice {
+    goal: u32
+    matches: f64
+}
+
+/// Those that can come next, the one with the fewest matches last.
+priv fn Planner.choices(
+    planner: Planner, program: Program, aggregates: Vec<NormalAggregate>, mut relations: Vec<Relation>, conjunction: Conjunction,
+    prefix: Prefix,
+) -> Vec<Choice> {
+    let choices: Vec<Choice> = []
+    for goal in prefix.waiting {
+        let matches = planner.cost(
+            program, aggregates, mut relations, conjunction.goals[goal.to_u64()], conjunction.needs[goal.to_u64()]
+        )
+        if matches < 0.0 { continue }
+        choices.push(Choice { goal, matches })
+        let at = choices.len() - 1
+        while at > 0 && choices[at - 1].matches <= matches {
+            choices.swap(at - 1, at)
+            at -= 1
+        }
+    }
+    choices
+}
+
+priv fn Planner.extended(
+    planner: Planner, program: Program, aggregates: Vec<NormalAggregate>, conjunction: Conjunction, prefix: Prefix, choice: Choice,
+) -> Prefix {
+    let next = Prefix {
+        bound: planner.bound.clone(), waiting: prefix.waiting.clone(), order: prefix.order.clone()
+        matches: prefix.matches * choice.matches, cost: prefix.cost + prefix.matches * (1.0 + choice.matches)
+    }
+    // A set does not multiply the matches, it only is dearer than a test.
+    if !(conjunction.goals[choice.goal.to_u64()] is .Atom { .. } | .Interval { .. }) { next.matches = prefix.matches }
+    next.waiting.retain { goal => goal != choice.goal }
+    next.order.push(choice.goal)
+    see_bound(program.codes, aggregates, conjunction.goals[choice.goal.to_u64()], mut next.bound)
+    next
+}
+
+/// Takes all goals that do not multiply the matches, as `plan_goals` does.
+priv fn Planner.pass_tests(
+    mut planner: Planner, program: Program, aggregates: Vec<NormalAggregate>, mut relations: Vec<Relation>, conjunction: Conjunction,
+    mut prefix: Prefix,
+) {
+    let at: u64 = 0
+    while at < prefix.waiting.len() {
+        let index = prefix.waiting[at]
+        let goal = conjunction.goals[index.to_u64()]
+        let needs = conjunction.needs[index.to_u64()]
+        let cost = planner.cost(program, aggregates, mut relations, goal, needs)
+        if cost < 0.0 || cost > TEST_COST_MAX {
+            at += 1
+            continue
+        }
+        if goal is .Atom { .. } { prefix.cost += prefix.matches }
+        prefix.matches *= planner.share_of(program, mut relations, goal)
+        see_bound(program.codes, aggregates, goal, mut planner.bound)
+        prefix.waiting.retain { other => other != index }
+        at = 0
+    }
+}
+
+/// About how many of the matches so far a test keeps.
+priv fn Planner.share_of(planner: Planner, program: Program, mut relations: Vec<Relation>, goal: Goal) -> f64 {
+    match goal {
+        .Atom { negation, atom, .. } => {
+            if !(negation is .None) { return 1.0 }
+            let relation = atom.predicate.to_u64()
+            std.num.min(planner.matches(program, mut relations[relation], atom), 1.0)
+        }
+        .Compare { comparator, left, right } => {
+            if comparator is .NotEqual { return 1.0 }
+            if !(comparator is .Equal) { return LESS_SHARE }
+            let is_test = planner.is_bound(program.codes, left) && planner.is_bound(program.codes, right)
+            if is_test { EQUAL_SHARE } else { 1.0 }
+        }
+        .Interval { .. } => LESS_SHARE
+        _ => 1.0
+    }
+}
+
+/// Every variable of a goal that was taken has a value.
+priv fn see_bound(codes: Codes, aggregates: Vec<NormalAggregate>, goal: Goal, mut bound: Vec<bool>) {
+    let terms: Vec<Term> = match goal {
+        .Atom { atom, .. } => atom.arguments.clone()
+        .Compare { left, right, .. } => [left, right]
+        .Interval { variable, .. } => {
+            bound[variable.to_u64()] = true
+            []
+        }
+        .Aggregate(at) => {
+            let guards: Vec<Term> = []
+            for guard in aggregates[at.to_u64()].guards { guards.push(guard.term) }
+            move guards
+        }
+        _ => []
+    }
+    for term in terms {
+        for code in codes.of(term) {
+            if code is .Variable(variable) { bound[variable.to_u64()] = true }
+        }
+    }
+}
